@@ -153,3 +153,16 @@ export function localInputToIso(v: string): string | undefined {
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
 }
+
+const ROLE_NAMES: Record<string, string> = { implementer: 'Claude', reviewer: 'Codex' };
+const PROVIDER_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+
+/**
+ * Display name of the agent that actually ran: the provider id when it names a vendor, else the
+ * active reviewer from /api/meta (AIDEV_REVIEWER, D-95), else the role default.
+ */
+export function agentName(role: string, providerId?: string, reviewer?: string): string {
+  if (providerId && PROVIDER_NAMES[providerId]) return PROVIDER_NAMES[providerId]!;
+  if (role === 'reviewer' && reviewer && PROVIDER_NAMES[reviewer]) return PROVIDER_NAMES[reviewer]!;
+  return ROLE_NAMES[role] ?? role;
+}

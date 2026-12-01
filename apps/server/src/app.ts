@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './origin.js';
-import { createProviders, parseFakeMode, type FakeMode, type Providers } from './providers.js';
+import { createProviders, parseFakeMode, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
 import type { SseConnection } from './sse.js';
@@ -32,6 +32,8 @@ export interface AppOptions {
   env?: NodeJS.ProcessEnv;
   /** Overrides AIDEV_FAKE. */
   fakeMode?: FakeMode | null;
+  /** Overrides AIDEV_REVIEWER (ignored in fake mode). */
+  reviewer?: ReviewerKind;
   /** Delay between fake agent events (ms). Default AIDEV_FAKE_DELAY_MS or 300. */
   fakeDelayMs?: number;
   /** Directory with the built web app; null disables static serving. Default: apps/web/dist next to this package. */
@@ -55,6 +57,8 @@ export interface AppContext {
   skills: FileSkillRegistry;
   settings: SettingsStore;
   fakeMode: FakeMode | null;
+  /** The active reviewer: 'codex' | 'claude', or 'fake' in fake mode. */
+  reviewer: ReviewerKind | 'fake';
   env: NodeJS.ProcessEnv;
   sseHeartbeatMs?: number;
   /** Open SSE connections, ended on shutdown. */
@@ -71,6 +75,8 @@ export function defaultWebDist(): string {
 export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyInstance; ctx: AppContext }> {
   const env = opts.env ?? process.env;
   const fakeMode = opts.fakeMode !== undefined ? opts.fakeMode : parseFakeMode(env.AIDEV_FAKE);
+  // AIDEV_REVIEWER is ignored (not even validated) in fake mode.
+  const reviewerKind = fakeMode ? undefined : (opts.reviewer ?? parseReviewer(env.AIDEV_REVIEWER));
   const db = openDatabase({ env });
   const projects = new ProjectStore(db);
   const tasks = new TaskStore(db);
@@ -87,6 +93,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       fakeMode,
       fakeDelayMs: opts.fakeDelayMs ?? (env.AIDEV_FAKE_DELAY_MS && Number.isFinite(delayRaw) ? delayRaw : 300),
       settings,
+      reviewer: reviewerKind,
     });
 
   const deps: OrchestratorDeps = {
@@ -105,7 +112,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();
 
-  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set(), deps };
+  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, reviewer: providers.fakeMode ? 'fake' : (providers.reviewerKind ?? reviewerKind ?? 'codex'), env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set(), deps };
 
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1024 * 1024 });
 

@@ -84,7 +84,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   // ------------------------------------------------------------ meta
 
-  app.get('/api/meta', async () => ({ name: 'aidev', fake: ctx.fakeMode !== null, fakeMode: ctx.fakeMode }));
+  app.get('/api/meta', async () => ({ name: 'aidev', fake: ctx.fakeMode !== null, fakeMode: ctx.fakeMode, reviewer: ctx.reviewer }));
 
   // ------------------------------------------------------------ projects
 

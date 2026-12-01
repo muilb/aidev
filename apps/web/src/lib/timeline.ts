@@ -39,7 +39,7 @@ export type TimelineItem =
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
-  | (Base & { kind: 'review'; attempt: number; verdict?: 'pass' | 'fail'; findings: FindingView[]; parseError?: string })
+  | (Base & { kind: 'review'; attempt: number; providerId?: string; verdict?: 'pass' | 'fail'; findings: FindingView[]; parseError?: string })
   | (Base & { kind: 'finding_check'; finding: FindingView; resolved: boolean; reason?: string })
   | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
   | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
@@ -189,6 +189,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         ...base,
         kind: 'review',
         attempt: d.attempt ?? 1,
+        providerId: typeof d.providerId === 'string' ? d.providerId : undefined,
         verdict: d.review?.verdict,
         findings: findings(d.review?.findings),
         parseError: d.parseError,

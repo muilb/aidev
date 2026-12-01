@@ -43,7 +43,7 @@ export type OrchestratorEventBody =
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
   | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'isFindingResolved'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
-  | { type: 'review'; taskId: string; iteration: number; attempt: number; review?: ReviewResult; parseError?: string }
+  | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; review?: ReviewResult; parseError?: string }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }

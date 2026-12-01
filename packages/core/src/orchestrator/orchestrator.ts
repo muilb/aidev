@@ -87,6 +87,14 @@ interface PendingApproval {
 
 const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 'codex' };
 
+/**
+ * Audit actor of an agent: the vendor that actually ran (claude / codex); the role stays in the
+ * payload (`role`, `providerId`). FakeProvider keeps the role mapping of D-27 (D-95).
+ */
+export function agentActor(role: AgentRole, provider: Pick<AgentProvider, 'id'>): Actor {
+  return provider.id === 'claude' || provider.id === 'codex' ? provider.id : ROLE_ACTOR[role];
+}
+
 function anySignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
   const ctl = new AbortController();
   const cleanups: (() => void)[] = [];
@@ -583,9 +591,11 @@ export class Orchestrator {
         taskId: ctx.task.id,
         iteration: ctx.iteration,
         attempt,
+        role: 'reviewer',
+        providerId: this.deps.reviewer.id,
         ...(parsed.ok ? { review: parsed.review } : { parseError: parsed.error }),
       },
-      'codex',
+      agentActor('reviewer', this.deps.reviewer),
     );
   }
 
@@ -712,7 +722,7 @@ export class Orchestrator {
     sessionId?: string,
   ): Promise<{ finalText: string; sessionId: string }> {
     const provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
-    const actor = ROLE_ACTOR[role];
+    const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
     this.record({ type: 'agent_prompt', ...base, prompt }, actor);
 

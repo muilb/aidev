@@ -14,35 +14,10 @@ import { Codex, type CodexOptions, type ThreadEvent, type ThreadItem, type Threa
 import { scrubEnv } from './claude.js';
 import { errorText, formatAgentError } from './errors.js';
 import { parsePhaseMarker } from './phase.js';
+import { REVIEW_OUTPUT_SCHEMA } from './reviewSchema.js';
 import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
 
-/**
- * SPEC §4 review JSON as a JSON Schema for structured output. Every property is required and
- * `additionalProperties` is false, as OpenAI strict structured output requires.
- */
-export const REVIEW_OUTPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['verdict', 'findings'],
-  properties: {
-    verdict: { type: 'string', enum: ['pass', 'fail'] },
-    findings: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['id', 'file', 'line', 'severity', 'message'],
-        properties: {
-          id: { type: 'string' },
-          file: { type: 'string' },
-          line: { type: 'integer' },
-          severity: { type: 'string', enum: ['critical', 'major', 'minor'] },
-          message: { type: 'string' },
-        },
-      },
-    },
-  },
-} as const;
+export { REVIEW_OUTPUT_SCHEMA } from './reviewSchema.js';
 
 /** Never passed to the Codex CLI (other vendors' keys; the app, not the agent, creates PRs). */
 export const CODEX_ENV_DROP: readonly string[] = [

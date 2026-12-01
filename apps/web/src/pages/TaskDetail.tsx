@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ErrorNote, StateBadge, inlineCode } from '../components';
-import { useLoad, useTaskStream } from '../hooks';
+import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { outcomeLabel, reasonLabel } from '../lib/format';
 import { isTerminal, type Task } from '../lib/types';
@@ -86,6 +86,7 @@ export function TaskDetailPage() {
   const { id = '' } = useParams();
   const task = useLoad(() => api.task(id), [id]);
   const { model, status } = useTaskStream(id, task.reload);
+  const meta = useMeta();
   const [stopError, setStopError] = useState<string>();
   const [stopping, setStopping] = useState(false);
   const atBottom = useRef(true);
@@ -223,7 +224,7 @@ export function TaskDetailPage() {
       <Approvals task={t} onDone={task.reload} />
 
       <h2 className="section-title">Timeline</h2>
-      <Timeline model={model} />
+      <Timeline model={model} reviewer={meta.data?.reviewer} />
       {showJump && live && (
         <div className="jump-bar">
           <button

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
-import { SettingsAwareClaudeProvider } from './providers.js';
+import { parseReviewer, SettingsAwareClaudeProvider } from './providers.js';
 
 const LOCAL = { origin: 'http://localhost:5173' };
 
@@ -177,6 +177,73 @@ describe('real-mode wiring (no SDK calls)', () => {
       await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['terraform\\s+destroy'] } });
       expect(await check('terraform destroy -auto-approve')).toBe('deny');
       expect(await check('ls -la')).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('AIDEV_REVIEWER (no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-rev-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('parses the variable', () => {
+    expect(parseReviewer(undefined)).toBe('codex');
+    expect(parseReviewer('')).toBe('codex');
+    expect(parseReviewer(' Claude ')).toBe('claude');
+    expect(parseReviewer('codex')).toBe('codex');
+    expect(() => parseReviewer('gpt')).toThrow(/AIDEV_REVIEWER must be one of: codex, claude \(got "gpt"\)/);
+  });
+
+  it('default: Codex reviewer, reported in /api/meta', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      expect(ctx.deps.reviewer.id).toBe('codex');
+      expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ fake: false, reviewer: 'codex' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('claude: a separate Claude reviewer with the Settings denylist, read-only in the review phase', async () => {
+    const { app, ctx } = await buildApp({ env: { ...env, AIDEV_REVIEWER: 'claude' }, fakeMode: null, webDist: null });
+    try {
+      expect(ctx.deps.reviewer.id).toBe('claude');
+      expect(ctx.deps.reviewer).not.toBe(ctx.deps.implementer);
+      expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: 'claude' });
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['terraform\\s+destroy'] } });
+      const cwd = join(tmp, 'wt');
+      mkdirSync(cwd);
+      const options = (ctx.deps.reviewer as SettingsAwareClaudeProvider).current().buildOptions(
+        { cwd, prompt: '<!-- aidev:phase=review iteration=1 -->\nreview', signal: new AbortController().signal },
+        { abortController: new AbortController(), onBlocked: () => {}, stderr: () => {} },
+      );
+      expect(options.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+      expect(options.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'Write', 'Edit']));
+      expect(options.outputFormat?.type).toBe('json_schema');
+      const hook = options.hooks!.PreToolUse![0]!.hooks[0]!;
+      const out = (await hook(
+        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'terraform destroy' }, cwd, tool_use_id: 't1', session_id: 's', transcript_path: '' } as never,
+        't1',
+        { signal: new AbortController().signal },
+      )) as { hookSpecificOutput?: { permissionDecision?: string } };
+      expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('an invalid value is a startup error; fake mode ignores it', async () => {
+    await expect(buildApp({ env: { ...env, AIDEV_REVIEWER: 'gpt' }, fakeMode: null, webDist: null })).rejects.toThrow(/AIDEV_REVIEWER/);
+    const { app, ctx } = await buildApp({ env: { ...env, AIDEV_REVIEWER: 'gpt' }, fakeMode: 'pass', webDist: null });
+    try {
+      expect(ctx.reviewer).toBe('fake');
+      expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ fake: true, reviewer: 'fake' });
     } finally {
       await app.close();
     }

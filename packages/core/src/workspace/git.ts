@@ -3,18 +3,64 @@ import { execFile } from 'node:child_process';
 export interface ExecResult {
   stdout: string;
   stderr: string;
-  /** Exit code; 127 when the binary could not be started. */
+  /** Exit code; 127 when the binary could not be started, 124 on timeout/abort. */
   code: number;
 }
 
+export interface ExecOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Written to stdin. */
+  input?: string;
+}
+
+export const LOCAL_TIMEOUT_MS = 120_000;
+export const NETWORK_TIMEOUT_MS = 300_000;
+
+const STRIPPED_ENV = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+]);
+
+/** Environment for git/gh children: repo-redirecting variables removed, prompts disabled. */
+export function cleanEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (STRIPPED_ENV.has(k) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) continue;
+    env[k] = v;
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GH_PROMPT_DISABLED = '1';
+  if (!base.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
 /** Run `file args` in `cwd` without a shell. Never rejects; failures are reported via `code`. */
-export function exec(file: string, args: string[], cwd: string): Promise<ExecResult> {
+export function exec(file: string, args: string[], cwd: string, opts: ExecOptions = {}): Promise<ExecResult> {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-      if (!err) return resolve({ stdout, stderr, code: 0 });
-      const code = typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 127;
-      resolve({ stdout: stdout ?? '', stderr: stderr || err.message, code });
-    });
+    const child = execFile(
+      file,
+      args,
+      { cwd, env: cleanEnv(), maxBuffer: 256 * 1024 * 1024, windowsHide: true, timeout: opts.timeoutMs ?? LOCAL_TIMEOUT_MS, signal: opts.signal },
+      (err, stdout, stderr) => {
+        if (!err) return resolve({ stdout, stderr, code: 0 });
+        const e = err as { code?: unknown; killed?: boolean; name?: string };
+        const code = typeof e.code === 'number' ? e.code : e.killed || e.name === 'AbortError' || e.code === 'ABORT_ERR' ? 124 : 127;
+        resolve({ stdout: stdout ?? '', stderr: stderr || err.message, code });
+      },
+    );
+    if (opts.input !== undefined) {
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(opts.input);
+    }
   });
 }
 
@@ -23,51 +69,78 @@ export class GitError extends Error {
     readonly args: string[],
     readonly result: ExecResult,
   ) {
-    super(`git ${args.join(' ')} failed (exit ${result.code}): ${result.stderr.trim()}`);
+    super(`git ${args[0] === '-c' ? '…' : args.join(' ')} failed (exit ${result.code}): ${result.stderr.trim()}`);
     this.name = 'GitError';
   }
 }
 
 /** Run git and throw {@link GitError} on a non-zero exit. Returns stdout. */
-export async function git(cwd: string, args: string[]): Promise<string> {
-  const r = await exec('git', args, cwd);
-  if (r.code !== 0) throw new GitError(args, r);
+export async function git(cwd: string, args: string[], opts: ExecOptions = {}): Promise<string> {
+  const r = await exec('git', args, cwd, opts);
+  if (r.code !== 0) {
+    opts.signal?.throwIfAborted();
+    throw new GitError(args, r);
+  }
   return r.stdout;
 }
 
 /** Abstraction over the GitHub CLI so tests need neither `gh` nor network. */
 export interface GhClient {
   /** True when `gh` is installed (and usable). */
-  available(cwd: string): Promise<boolean>;
+  available(cwd: string, signal?: AbortSignal): Promise<boolean>;
   /** Create a PR for `branch` and return its URL. Throws on failure. */
-  createPullRequest(input: { cwd: string; branch: string; title: string; body: string }): Promise<string>;
+  createPullRequest(input: { cwd: string; branch: string; title: string; body: string; signal?: AbortSignal }): Promise<string>;
 }
 
 export const defaultGhClient: GhClient = {
-  async available(cwd) {
-    return (await exec('gh', ['--version'], cwd)).code === 0;
+  async available(cwd, signal) {
+    return (await exec('gh', ['--version'], cwd, { signal, timeoutMs: 30_000 })).code === 0;
   },
-  async createPullRequest({ cwd, branch, title, body }) {
-    const r = await exec('gh', ['pr', 'create', '--head', branch, '--title', title, '--body', body], cwd);
-    if (r.code !== 0) throw new Error(`gh pr create failed: ${r.stderr.trim()}`);
+  async createPullRequest({ cwd, branch, title, body, signal }) {
+    const r = await exec('gh', ['pr', 'create', '--head', branch, '--title', title, '--body-file', '-'], cwd, {
+      signal,
+      timeoutMs: NETWORK_TIMEOUT_MS,
+      input: body,
+    });
+    if (r.code !== 0) {
+      signal?.throwIfAborted();
+      throw new Error(`gh pr create failed: ${r.stderr.trim()}`);
+    }
     const url = r.stdout.trim().split(/\s+/).filter((s) => /^https?:\/\//.test(s)).pop();
     if (!url) throw new Error(`gh pr create returned no URL: ${r.stdout.trim()}`);
     return url;
   },
 };
 
-/** Build a GitHub-style compare link from an https or ssh remote URL; null if it cannot be parsed. */
+/**
+ * Build a GitHub-style compare link from an https/ssh/git remote URL (or scp-style `user@host:path`).
+ * Userinfo (user, password, token) is always dropped. Returns null if the remote cannot be parsed.
+ */
 export function compareUrlFromRemote(remote: string, branch: string): string | null {
-  const url = remote.trim();
+  const raw = remote.trim();
   let host: string | undefined;
   let path: string | undefined;
-  let m = /^https?:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(url);
-  if (m) [, host, path] = m;
-  else if ((m = /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(url))) [, host, path] = m;
-  else if ((m = /^(?:[^@/]+@)?([^/:]+):(?!\/\/)(.+)$/.exec(url))) [, host, path] = m;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (!['http:', 'https:', 'ssh:', 'git:'].includes(u.protocol)) return null;
+    // Keep a port only for web protocols; an ssh port is not the web port.
+    host = u.protocol === 'http:' || u.protocol === 'https:' ? u.host : u.hostname;
+    path = decodeURIComponent(u.pathname).replace(/^\/+/, '');
+  } else {
+    const m = /^(?:[^/]*@)?(\[[^\]]+\]|[^/:@]+):(.+)$/.exec(raw);
+    if (!m) return null;
+    host = m[1];
+    path = m[2];
+  }
   if (!host || !path) return null;
   path = path.replace(/\/+$/, '').replace(/\.git$/, '');
   if (!/^[^/]+\/.+$/.test(path)) return null;
   const ref = branch.split('/').map(encodeURIComponent).join('/');
-  return `https://${host}/${path}/compare/${ref}?expand=1`;
+  const repo = path.split('/').map(encodeURIComponent).join('/');
+  return `https://${host}/${repo}/compare/${ref}?expand=1`;
 }

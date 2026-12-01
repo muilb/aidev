@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
-import { AuditLog, GENESIS_HASH, openDatabase, type Db } from '../src/index.js';
+import { AuditLog, GENESIS_HASH, computeEventHash, openDatabase, type Db } from '../src/index.js';
 import { tempDir } from './helpers.js';
 
 let db: Db;
@@ -46,6 +46,11 @@ describe('AuditLog', () => {
     const lines = log.exportJsonl({ taskId: 't1' }).split('\n');
     expect(lines).toHaveLength(2);
     expect(JSON.parse(lines[0]!).payload).toEqual({ a: 1, b: 2 });
+  });
+
+  it('hash distinguishes a null task_id from an empty one', () => {
+    const base = { id: 1, ts: 't', actor: 'system', type: 'x', payload: 'null', hashPrev: GENESIS_HASH };
+    expect(computeEventHash({ ...base, taskId: null })).not.toBe(computeEventHash({ ...base, taskId: '' }));
   });
 
   it('is append-only at the database level', () => {

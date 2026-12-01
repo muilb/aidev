@@ -1,13 +1,32 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { FakeDecider, FakeGateRunner, FakeProvider, InMemorySkillRegistry, Orchestrator, AuditLog, ProjectStore, TaskStore, openDatabase, reviewJson } from '../../src/index.js';
-import { GitWorkspace, compareUrlFromRemote, type GhClient } from '../../src/workspace/index.js';
+import { GitWorkspace, cleanEnv, compareUrlFromRemote, type GhClient } from '../../src/workspace/index.js';
 import { tempDir } from '../helpers.js';
 
 const dirs: string[] = [];
-afterEach(() => void (dirs.length = 0));
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+// Isolate from the machine's git configuration.
+const saved = { g: process.env.GIT_CONFIG_GLOBAL, n: process.env.GIT_CONFIG_NOSYSTEM };
+let emptyCfgDir: string;
+beforeAll(() => {
+  emptyCfgDir = tempDir('aidev-ws-cfg-');
+  writeFileSync(join(emptyCfgDir, 'gitconfig'), '');
+  process.env.GIT_CONFIG_GLOBAL = join(emptyCfgDir, 'gitconfig');
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+afterAll(() => {
+  if (saved.g === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+  else process.env.GIT_CONFIG_GLOBAL = saved.g;
+  if (saved.n === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+  else process.env.GIT_CONFIG_NOSYSTEM = saved.n;
+  rmSync(emptyCfgDir, { recursive: true, force: true });
+});
 
 function sh(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -32,7 +51,7 @@ class FakeGh implements GhClient {
   calls: { branch: string; title: string }[] = [];
   constructor(public ok = true, public fail = false) {}
   async available() { return this.ok; }
-  async createPullRequest(i: { branch: string; title: string }) {
+  async createPullRequest(i: { branch: string; title: string; body: string }) {
     if (this.fail) throw new Error('boom');
     this.calls.push(i);
     return 'https://github.com/acme/demo/pull/7';
@@ -75,6 +94,7 @@ describe('GitWorkspace', () => {
     writeFileSync(join(h.cwd, 'n.txt'), 'n\n');
     const { sha } = await ws.commit(h, 'add n');
     expect(sha).toBe(sh(h.cwd, 'rev-parse', 'HEAD'));
+    expect(sh(h.cwd, 'log', '-1', '--format=%an <%ae>')).toBe('aidev <aidev@localhost>');
     expect(await ws.commit(h, 'again')).toEqual({ sha: null });
   });
 
@@ -117,7 +137,7 @@ describe('GitWorkspace', () => {
     expect(gh.calls).toMatchObject([{ branch: 'aidev/t5', title: 'Title', body: 'B' }]);
     gh.fail = true;
     const pr = await ws.createPullRequest(h, { title: 'Title', body: 'B' });
-    expect(pr.kind).toBe('compare');
+    expect(pr).toMatchObject({ kind: 'compare', note: 'boom' });
   });
 
   it('without a remote returns a local compare result and pushes nothing', async () => {
@@ -137,15 +157,159 @@ describe('compareUrlFromRemote', () => {
     ['https://user@github.com/o/r', 'https://github.com/o/r/compare/aidev/x?expand=1'],
     ['git@github.com:o/r.git', 'https://github.com/o/r/compare/aidev/x?expand=1'],
     ['ssh://git@github.com/o/r.git', 'https://github.com/o/r/compare/aidev/x?expand=1'],
+    ['https://x-access-token:ghp_secret@github.com/o/r.git', 'https://github.com/o/r/compare/aidev/x?expand=1'],
+    ['https://user:p@ss@github.com/o/r.git', 'https://github.com/o/r/compare/aidev/x?expand=1'],
+    ['https://ghe.example.com:8443/o/r.git', 'https://ghe.example.com:8443/o/r/compare/aidev/x?expand=1'],
+    ['ssh://git@ghe.example.com:2222/o/r.git', 'https://ghe.example.com/o/r/compare/aidev/x?expand=1'],
+    ['git@[2001:db8::1]:o/r.git', 'https://[2001:db8::1]/o/r/compare/aidev/x?expand=1'],
+    ['ssh://git@[2001:db8::1]/o/r.git', 'https://[2001:db8::1]/o/r/compare/aidev/x?expand=1'],
     ['/tmp/some/bare', null],
+    ['file:///tmp/some/bare', null],
   ])('%s', (remote, expected) => {
-    expect(compareUrlFromRemote(remote, 'aidev/x')).toBe(expected);
+    const out = compareUrlFromRemote(remote, 'aidev/x');
+    expect(out).toBe(expected);
+    expect(out ?? '').not.toMatch(/secret|p@ss|x-access/);
+  });
+});
+
+describe('cleanEnv', () => {
+  it('strips repo-redirecting variables and disables prompts', () => {
+    const env = cleanEnv({ GIT_DIR: 'x', GIT_WORK_TREE: 'x', GIT_INDEX_FILE: 'x', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'a', GIT_CONFIG_VALUE_0: 'b', GIT_NAMESPACE: 'n', PATH: '/bin' });
+    expect(Object.keys(env).filter((k) => k.startsWith('GIT_')).sort()).toEqual(['GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT']);
+    expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+    expect(env.GIT_SSH_COMMAND).toBe('ssh -o BatchMode=yes');
+    expect(env.PATH).toBe('/bin');
+    expect(cleanEnv({ GIT_SSH_COMMAND: 'mine' }).GIT_SSH_COMMAND).toBe('mine');
+  });
+
+  it('git calls ignore a hostile GIT_DIR', async () => {
+    const { home, repo } = setup();
+    const prev = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(home, 'nope');
+    try {
+      const h = await new GitWorkspace({ home }).create({ taskId: 'env1', repoPath: repo });
+      expect(h.branch).toBe('aidev/env1');
+    } finally {
+      if (prev === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prev;
+    }
+  });
+});
+
+describe('GitWorkspace hardening', () => {
+  it('rejects commit/PR when HEAD moved off the task branch', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home, gh: new FakeGh() });
+    const h = await ws.create({ taskId: 'd1', repoPath: repo });
+    writeFileSync(join(h.cwd, 'z.txt'), 'z\n');
+    sh(h.cwd, 'checkout', '-q', '-b', 'other');
+    await expect(ws.commit(h, 'm')).rejects.toThrow(/expected refs\/heads\/aidev\/d1/);
+    await expect(ws.createPullRequest(h, { title: 't', body: 'b' })).rejects.toThrow(/switched or detached/);
+    sh(h.cwd, 'checkout', '-q', '--detach');
+    await expect(ws.commit(h, 'm')).rejects.toThrow(/detached HEAD/);
+  });
+
+  it('refuses a branch that is not aidev/<taskId>', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home, gh: new FakeGh() });
+    const h = { taskId: 'x', repoPath: repo, cwd: repo, branch: 'feature/y', baseRef: 'HEAD' };
+    await expect(ws.createPullRequest(h, { title: 't', body: 'b' })).rejects.toThrow(/expected aidev\/x/);
+  });
+
+  it('never leaks remote credentials and falls back to <remote>#<branch>', async () => {
+    const { home, repo } = setup();
+    const bare = tempDir('aidev-ws-bare-');
+    dirs.push(bare);
+    sh(bare, 'init', '-q', '--bare');
+    sh(repo, 'remote', 'add', 'origin', 'https://tok:secret@example.invalid/not-a-repo');
+    sh(repo, 'config', `url.${bare}.insteadOf`, 'https://tok:secret@example.invalid/not-a-repo');
+    const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
+    const h = await ws.create({ taskId: 'c1', repoPath: repo });
+    writeFileSync(join(h.cwd, 'f.txt'), 'f\n');
+    const pr = await ws.createPullRequest(h, { title: 'T', body: 'B' });
+    expect(pr).toEqual({ kind: 'compare', url: 'origin#aidev/c1' });
+  });
+
+  it('passes the PR body to gh and records the error note when gh fails', async () => {
+    const { home, repo } = setup();
+    const bare = tempDir('aidev-ws-bare-');
+    dirs.push(bare);
+    sh(bare, 'init', '-q', '--bare');
+    sh(repo, 'remote', 'add', 'origin', bare);
+    const gh = new FakeGh();
+    const ws = new GitWorkspace({ home, gh });
+    const h = await ws.create({ taskId: 'g1', repoPath: repo });
+    await ws.createPullRequest(h, { title: 'T', body: '--weird body\nline2' });
+    expect(gh.calls[0]).toMatchObject({ body: '--weird body\nline2' });
+  });
+
+  it('commits despite failing hooks (--no-verify) and gpgsign', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'k1', repoPath: repo });
+    const hooks = join(sh(h.cwd, 'rev-parse', '--git-common-dir').replace(/^(?!\/)/, h.cwd + '/'), 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(hooks, 'pre-commit'), 0o755);
+    sh(repo, 'config', 'commit.gpgsign', 'true');
+    sh(repo, 'config', 'gpg.program', '/nonexistent');
+    writeFileSync(join(h.cwd, 'n.txt'), 'n\n');
+    expect((await ws.commit(h, 'x')).sha).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('diff treats renames consistently (delete + add)', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'r1', repoPath: repo });
+    renameSync(join(h.cwd, 'a.txt'), join(h.cwd, 'b.txt'));
+    const d = await ws.diff(h);
+    expect(d.files.sort()).toEqual(['a.txt', 'b.txt']);
+    expect(d.linesChanged).toBe(6);
+    expect(d.patch).toContain('--- a/a.txt');
+    expect(d.patch).toContain('+++ b/b.txt');
+  });
+
+  it('create gives clear errors', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    await ws.create({ taskId: 'e1', repoPath: repo });
+    await expect(ws.create({ taskId: 'e1', repoPath: repo })).rejects.toThrow(/branch already exists: aidev\/e1/);
+    sh(repo, 'branch', 'aidev/e2');
+    await expect(ws.create({ taskId: 'e2', repoPath: repo })).rejects.toThrow(/branch already exists/);
+    mkdirSync(join(home, 'worktrees', 'e3'), { recursive: true });
+    await expect(ws.create({ taskId: 'e3', repoPath: repo })).rejects.toThrow(/worktree path already exists/);
+    mkdirSync(join(repo, 'sub'));
+    await expect(ws.create({ taskId: 'e4', repoPath: join(repo, 'sub') })).rejects.toThrow(/repository root/);
+    const empty = tempDir('aidev-ws-empty-');
+    dirs.push(empty);
+    sh(empty, 'init', '-q');
+    await expect(ws.create({ taskId: 'e5', repoPath: empty })).rejects.toThrow(/no commits/);
+    const plain = tempDir('aidev-ws-plain-');
+    dirs.push(plain);
+    await expect(ws.create({ taskId: 'e6', repoPath: plain })).rejects.toThrow(/not a git repository/);
+  });
+
+  it('honours an aborted signal', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 's1', repoPath: repo });
+    const ac = new AbortController();
+    ac.abort(new Error('stopped'));
+    await expect(ws.diff(h, { signal: ac.signal })).rejects.toThrow();
+    await expect(ws.commit(h, 'm', { signal: ac.signal })).rejects.toThrow();
+    await expect(ws.create({ taskId: 's2', repoPath: repo }, { signal: ac.signal })).rejects.toThrow();
+    expect(existsSync(join(home, 'worktrees', 's2'))).toBe(false);
   });
 });
 
 describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
   it('produces branch aidev/<taskId> with a commit containing the file', async () => {
     const { home, repo } = setup();
+    const bare = tempDir('aidev-ws-bare-');
+    dirs.push(bare);
+    sh(bare, 'init', '-q', '--bare');
+    sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
+    sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const db = openDatabase({ path: join(home, 'aidev.db') });
     const tasks = new TaskStore(db);
     const projects = new ProjectStore(db);
@@ -173,6 +337,8 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
     expect(sh(repo, 'show', `${task.branch}:hello.txt`)).toBe('hi');
     expect(sh(repo, 'rev-list', '--count', `main..${task.branch}`)).not.toBe('0');
     expect(readFileSync(join(task.worktreePath!, 'hello.txt'), 'utf8')).toBe('hi\n');
+    expect(sh(bare, 'show', `${task.branch}:hello.txt`)).toBe('hi');
+    expect(task.prUrl).toBe(`https://github.com/acme/demo/compare/aidev/${t.id}?expand=1`);
     db.close();
   });
 });

@@ -15,6 +15,7 @@ import {
   type FakeDeciderOptions,
   type FakeGateRunnerOptions,
   type FakeProviderOptions,
+  type FakeWorkspaceOptions,
   type OrchestratorConfig,
   type OrchestratorEvent,
   type Skill,
@@ -33,6 +34,7 @@ export interface HarnessOptions {
   gates?: FakeGateRunnerOptions;
   decider?: FakeDeciderOptions;
   skills?: Skill[];
+  workspace?: Omit<FakeWorkspaceOptions, 'rootDir'>;
   config?: OrchestratorConfig;
 }
 
@@ -45,7 +47,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const implementer = new FakeProvider(opts.provider);
   const reviewer = opts.reviewer ? new FakeProvider({ id: 'fake', ...opts.reviewer }) : implementer;
   const gates = new FakeGateRunner(opts.gates);
-  const workspace = new FakeWorkspace({ rootDir: join(home, 'worktrees') });
+  const workspace = new FakeWorkspace({ rootDir: join(home, 'worktrees'), ...opts.workspace });
   const decider = new FakeDecider(opts.decider);
   const skills = new InMemorySkillRegistry(opts.skills ?? []);
   const orchestrator = new Orchestrator(

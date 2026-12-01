@@ -24,6 +24,22 @@ describe('review parsing', () => {
     expect(r).toEqual({ ok: true, review: { verdict: 'pass', findings: [{ id: 'F1', file: '', line: 0, severity: 'minor', message: 'nit', source: 'review' }] } });
   });
 
+  it('coerces null / negative / non-integer file and line', () => {
+    const r = parseReview(
+      '{"verdict":"fail","findings":[{"file":null,"line":null,"severity":"major","message":"a"},{"line":-3,"severity":"minor","message":"b"},{"file":5,"line":1.5,"severity":"minor","message":"c"}]}',
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.review.findings.map((f) => [f.file, f.line])).toEqual([['', 0], ['', 0], ['', 0]]);
+  });
+
+  it('tries every fenced block and the outer {…} span until one validates', () => {
+    const good = reviewJson('pass');
+    const text = '```\nnot json\n```\nexample: ```json\n{"verdict":"maybe"}\n```\nfinal:\n```json\n' + good + '\n```';
+    expect(parseReview(text)).toMatchObject({ ok: true, review: { verdict: 'pass' } });
+    expect(parseReview('prefix {"note": "x"} then ' + good.slice(0, -1) + '}')).toMatchObject({ ok: false });
+    expect(parseReview('Result: ' + good + ' done')).toMatchObject({ ok: true });
+  });
+
   it('rejects non-JSON and schema mismatches', () => {
     expect(parseReview('looks good to me').ok).toBe(false);
     expect(parseReview('{"verdict":"maybe","findings":[]}').ok).toBe(false);
@@ -44,6 +60,10 @@ describe('finding normalisation (D-09)', () => {
     ];
     expect(findingSetKey(a)).toBe(findingSetKey(b));
     expect(findingSetKey(a)).not.toBe(findingSetKey([a[0]!]));
+    // keepDigits (D-37): numbers matter for synthesised gate-summary findings.
+    expect(findingSetKey([{ file: '', message: 'test failed: 5 tests failed', keepDigits: true }])).not.toBe(
+      findingSetKey([{ file: '', message: 'test failed: 4 tests failed', keepDigits: true }]),
+    );
   });
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeProvider, fakeScenario, phaseMarker, type AgentEvent } from '../src/index.js';
 import { tempDir } from './helpers.js';
@@ -42,10 +42,17 @@ describe('FakeProvider', () => {
     expect(readFileSync(join(dir, 'a/b.txt'), 'utf8')).toBe('x');
   });
 
-  it('refuses to write outside cwd', async () => {
+  it('refuses to write outside cwd, validating all paths before writing any', async () => {
     dir = tempDir();
-    const p = new FakeProvider({ script: [{ files: { '../evil.txt': 'x' } }] });
-    await expect(collect(p, 'x')).rejects.toThrow(/escapes cwd/);
+    for (const bad of ['../evil.txt', '..', join(dir, '..', 'abs.txt')]) {
+      const p = new FakeProvider({ script: [{ files: { 'ok.txt': 'x', [bad]: 'y' } }] });
+      await expect(collect(p, 'x')).rejects.toThrow(/escapes cwd/);
+      expect(existsSync(join(dir, 'ok.txt'))).toBe(false);
+    }
+    // A name that merely starts with ".." is fine.
+    const p = new FakeProvider({ script: [{ files: { '..notes.txt': 'x' } }] });
+    await collect(p, 'x');
+    expect(existsSync(join(dir, '..notes.txt'))).toBe(true);
   });
 
   it('supports error turns, function scripts and session ids', async () => {

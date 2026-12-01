@@ -26,6 +26,8 @@ export interface PullRequestResult {
   /** 'pr' when created with `gh`, 'compare' when falling back to a pushed branch + compare link. */
   kind: 'pr' | 'compare';
   url: string;
+  /** Why a fallback was used (e.g. the `gh` error message), for auditing. */
+  note?: string;
 }
 
 /** Optional per-call options; `signal` is aborted when the user stops the task. */

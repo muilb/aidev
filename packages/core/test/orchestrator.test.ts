@@ -38,6 +38,7 @@ describe('Orchestrator — main branches (M1 done criterion)', () => {
 
     expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1, endReason: null, branch: `aidev/${task.id}` });
     expect(task.prUrl).toContain('compare');
+    expect(task.prKind).toBe('compare');
     expect(h.states(task.id)).toEqual(['CREATED', 'PLANNING', 'G_PLAN', 'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'G3', 'G4', 'PR_CREATED']);
     expect(readFileSync(join(task.worktreePath!, 'src/hello.txt'), 'utf8')).toBe('hello\n');
     expect(h.workspace.commits).toHaveLength(1);
@@ -127,7 +128,7 @@ describe('Orchestrator — other paths', () => {
     expect(await h.run({ maxIterations: 4 })).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 4 });
   });
 
-  it('stuck also triggers across sources (gate then decider-unresolved review finding)', async () => {
+  it('stuck: a review finding the decider still reports unresolved', async () => {
     h = createHarness({
       provider: { phases: { plan: PLAN, implement: IMPL, review: [failReview('bug'), PASS] } },
       decider: { isResolved: () => false },
@@ -301,6 +302,7 @@ describe('Orchestrator — queue, recovery, skills', () => {
     expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
     expect(h.tasks.get(b.id)!.state).toBe('PR_CREATED');
     expect(h.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(ofType(h.events, 'task_finished').filter((e) => e.taskId === c.id)).toMatchObject([{ state: 'STOPPED', reason: 'user_stop' }]);
     const started = ofType(h.events, 'task_state').filter((e) => e.to === 'PLANNING').map((e) => e.taskId);
     expect(started).toEqual([a.id, b.id]);
     const aDone = h.events.findIndex((e) => e.type === 'task_finished' && e.taskId === a.id);
@@ -317,6 +319,7 @@ describe('Orchestrator — queue, recovery, skills', () => {
     expect(r).toEqual({ interrupted: [running.id], queued: [queued.id] });
     await h.orchestrator.whenIdle();
     expect(h.tasks.get(running.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    expect(ofType(h.events, 'task_finished').filter((e) => e.taskId === running.id)).toMatchObject([{ state: 'FAILED', reason: 'interrupted', iterations: 2 }]);
     expect(h.tasks.get(queued.id)!.state).toBe('PR_CREATED');
   });
 
@@ -334,7 +337,7 @@ describe('Orchestrator — queue, recovery, skills', () => {
     ];
     h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills, decider: { chooseSkill: () => 'fix-bug' } });
     const task = await h.run({ description: 'Fix crash on empty input' });
-    expect(task).toMatchObject({ state: 'PR_CREATED', skill: 'fix-bug' });
+    expect(task).toMatchObject({ state: 'PR_CREATED', skill: null, resolvedSkill: 'fix-bug' });
     expect(h.gates.inits[0]!.extraGates.map((g) => g.name)).toEqual(['regression']);
     const impl = implementPrompts(h)[0]!;
     expect(impl).toContain('BUG MODE');
@@ -345,5 +348,163 @@ describe('Orchestrator — queue, recovery, skills', () => {
   it('unknown explicit skill → FAILED', async () => {
     h = createHarness();
     expect(await h.run({ skill: 'nope' })).toMatchObject({ state: 'FAILED', endReason: 'internal_error' });
+  });
+});
+
+describe('Orchestrator — review fixes', () => {
+  it('stuck across sources: gate finding then the same review finding', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: failReview('Null check missing') } },
+      gates: { stages: { g2: [[gateFail('test', [{ file: 'src/a.ts', line: 4, message: 'null check missing' }])], [gatePass('test')]] } },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+    expect(h.reviewer.calls.filter((c) => c.phase === 'review')).toHaveLength(1);
+  });
+
+  it('verdict "fail" without findings does not pass G3 (D-36)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: [{ finalText: reviewJson('fail') }, PASS] } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(implementPrompts(h)[1]).toContain('reviewer verdict fail without findings');
+  });
+
+  it('verdict "fail" with only minor findings passes when thresholds allow', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: { finalText: reviewJson('fail', [{ severity: 'minor', message: 'nit' }]) } } },
+    });
+    expect(await h.run()).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+  });
+
+  it('passes the stop signal to every collaborator and disposes the gate session (D-40)', async () => {
+    const skills: Skill[] = [{ name: 's', description: 'd', implementPrompt: '', reviewCriteria: '', extraGates: [] }];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: [failReview('x'), PASS] } }, skills });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    expect(h.gates.inits[0]!.signal).toBeInstanceOf(AbortSignal);
+    expect(h.gates.calls.every((c) => c.input.signal instanceof AbortSignal)).toBe(true);
+    expect(h.workspace.signals.map((s) => s.method)).toEqual(expect.arrayContaining(['create', 'commit', 'diff', 'createPullRequest']));
+    expect(h.workspace.signals.every((s) => s.signal instanceof AbortSignal)).toBe(true);
+    expect(h.decider.signals.length).toBe(2); // chooseSkill + one finding check
+    expect(h.decider.signals.every((s) => s instanceof AbortSignal)).toBe(true);
+    expect(h.gates.disposed).toBe(1);
+  });
+
+  it('disposes the gate session on FAILED and STOPPED too; worktree is kept', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: { error: 'x' } } } });
+    const failed = await h.run();
+    expect(failed.state).toBe('FAILED');
+    expect(h.gates.disposed).toBe(1);
+    h.orchestrator.subscribe((e) => {
+      if (e.type === 'agent_prompt' && e.phase === 'plan') h.orchestrator.stop(e.taskId);
+    });
+    const stopped = await h.run();
+    expect(stopped.state).toBe('STOPPED');
+    expect(h.gates.disposed).toBe(2);
+    expect(existsSync(stopped.worktreePath!)).toBe(true);
+  });
+
+  it('unstructured gate failures keep digits for stuck detection (D-37)', async () => {
+    const summary = (n: number) => ({ gate: 'test', status: 'fail' as const, summary: `${n} tests failed`, findings: [] });
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      gates: { stages: { g2: [[summary(5)], [summary(4)], [gatePass('test')]] } },
+    });
+    expect(await h.run()).toMatchObject({ state: 'PR_CREATED', iteration: 3 });
+  });
+
+  it('unstructured gate failure with an identical summary twice is still stuck', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      gates: { stages: { g2: [[{ gate: 'test', status: 'fail', summary: '5 tests failed', findings: [] }]] } },
+    });
+    expect(await h.run()).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+  });
+
+  it('a synchronous throw from provider.run() → FAILED agent_error', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN } } });
+    (h.implementer as { run: unknown }).run = () => {
+      throw new Error('cannot spawn agent');
+    };
+    expect(await h.run()).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: 'cannot spawn agent' });
+  });
+
+  it('Decider errors fall back instead of failing the task (D-38)', async () => {
+    const skills: Skill[] = [
+      { name: 'first', description: 'a', implementPrompt: 'FIRST', reviewCriteria: '', extraGates: [] },
+      { name: 'second', description: 'b', implementPrompt: 'SECOND', reviewCriteria: '', extraGates: [] },
+    ];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: [failReview('x'), PASS] } },
+      skills,
+      decider: {
+        chooseSkill: () => {
+          throw new Error('jev down');
+        },
+        isResolved: () => {
+          throw new Error('jev down');
+        },
+      },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2, skill: null, resolvedSkill: 'first' });
+    const errors = ofType(h.events, 'decider_error');
+    expect(errors.map((e) => e.call)).toEqual(['chooseSkill', 'isFindingResolved']);
+    expect(h.audit.list({ taskId: task.id }).filter((e) => e.type === 'decider_error')).toHaveLength(2);
+  });
+
+  it('an unexpected orchestrator error still ends the task FAILED internal_error', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN } } });
+    const update = h.tasks.update.bind(h.tasks);
+    let failedWrites = 0;
+    h.tasks.update = (id, patch) => {
+      if (patch.state === 'G_PLAN') throw new Error('disk full');
+      if (patch.state === 'FAILED' && failedWrites++ === 0) throw new Error('disk still full');
+      return update(id, patch);
+    };
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'internal_error' });
+    expect(task.endDetail).toContain('disk still full');
+    expect(ofType(h.events, 'task_finished')).toHaveLength(1);
+  });
+
+  it('caps the patch in audit and prompts and fences diffs containing backticks (D-42)', async () => {
+    const patch = '+```js\n+' + 'x'.repeat(500);
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      workspace: { diff: () => ({ patch, files: ['a.md'], linesChanged: 2 }) },
+      config: { maxPatchChars: 100 },
+    });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    const diffEvent = ofType(h.events, 'diff')[0]!;
+    expect(diffEvent.truncated).toBe(true);
+    expect(diffEvent.diff.patch.length).toBeLessThan(160);
+    const reviewPrompt = h.reviewer.calls.find((c) => c.phase === 'review')!.prompt;
+    expect(reviewPrompt).toContain('[truncated');
+    expect(reviewPrompt).toContain('````diff');
+    expect(reviewPrompt).not.toContain('x'.repeat(200));
+  });
+
+  it('stop() is effective right before the PR step', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    h.orchestrator.subscribe((e) => {
+      if (e.type === 'gate_results' && e.stage === 'g4') h.orchestrator.stop(e.taskId);
+    });
+    expect(await h.run()).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(h.workspace.pullRequests).toHaveLength(0);
+  });
+
+  it('stop() returns false once PR creation has begun (D-41)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, workspace: { prDelayMs: 20, prKind: 'pr' } });
+    const original = h.workspace.createPullRequest.bind(h.workspace);
+    let stopResult: boolean | undefined;
+    h.workspace.createPullRequest = (handle, input, opts) => {
+      stopResult = h.orchestrator.stop(handle.taskId);
+      return original(handle, input, opts);
+    };
+    const task = await h.run();
+    expect(stopResult).toBe(false);
+    expect(task).toMatchObject({ state: 'PR_CREATED', prKind: 'pr' });
   });
 });

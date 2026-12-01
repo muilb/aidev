@@ -47,3 +47,16 @@ Các quyết định bổ sung cho `docs/SPEC.md`. Khi spec chưa rõ: chọn ph
 - **D-28 — Thời điểm tạo worktree.** Worktree, skill và GateRunner được khởi tạo ngay sau khi vào PLANNING. Dừng một task đang xếp hàng → STOPPED.
 - **D-29 — Chọn skill Auto.** Không có skill nào → chạy không có skill. Decider trả tên không hợp lệ → dùng skill đầu tiên.
 - **D-30 — Lỗi agent.** Mọi event `error` của agent (kể cả hết quota) → FAILED `agent_error`, chi tiết là message; M1 không phân loại riêng lỗi quota.
+
+## Sửa sau review chéo M1
+
+- **D-36 — Verdict `fail` không có finding.** Nếu GPT trả `verdict: "fail"` mà `findings` rỗng, orchestrator tự thêm một finding `major` ("reviewer verdict fail without findings") trước G3, nên không thể lọt qua G3. Ngoài trường hợp này G3 vẫn chỉ so ngưỡng: `fail` mà chỉ có finding `minor` vẫn pass nếu ngưỡng cho phép.
+- **D-37 — Finding tổng hợp từ summary của gate.** Gate fail mà không có finding có cấu trúc → một finding từ `summary`, đánh dấu `keepDigits`: khi so loop kẹt (D-09) không bỏ chữ số, để "5 tests failed" → "4 tests failed" được coi là có tiến triển.
+- **D-38 — Decider lỗi.** Nếu `chooseSkill` / `isFindingResolved` ném lỗi: ghi audit `decider_error`, dùng fallback (skill đầu tiên; finding coi là đã xử lý), không làm task FAILED.
+- **D-39 — Giữ "Auto".** Cột `tasks.skill` giữ nguyên yêu cầu của người dùng (NULL = Auto); skill thực sự dùng lưu ở cột mới `resolved_skill`. Cột `pr_kind` (`pr` | `compare`) lưu loại PR. Thêm migration 2.
+- **D-40 — Truyền tín hiệu dừng.** `GateInitInput`, `GateStageInput`, input của Decider và tham số `opts` của các method `Workspace` có `signal?: AbortSignal` (tùy chọn); orchestrator luôn truyền signal dừng của task. `GateSession.dispose?()` được gọi khi task kết thúc ở bất kỳ trạng thái cuối nào. Worktree không bị xoá.
+- **D-41 — Dừng ở bước tạo PR.** Stop vẫn có hiệu lực tới ngay trước khi gọi `createPullRequest`; từ lúc bắt đầu tạo PR, `stop()` trả `false` và task đi tiếp tới PR_CREATED.
+- **D-42 — Giới hạn kích thước diff.** Patch lưu trong audit event `diff` và chèn vào prompt / gửi Decider bị cắt ở `maxPatchChars` (mặc định 200 000 ký tự), có cờ `truncated`. Diff trong prompt review dùng fence dài hơn mọi chuỗi backtick có trong diff.
+- **D-43 — Parse review dễ dãi hơn.** `file`/`line` null, thiếu, không phải số nguyên hoặc âm → `''`/`0`. Thử lần lượt mọi khối fence, rồi đoạn `{…}` ngoài cùng, rồi toàn bộ text; khối đầu tiên parse + validate được thì dùng.
+- **D-44 — Định dạng hash audit.** `hash = sha256(JSON.stringify([hash_prev, id, task_id, ts, actor, type, payload]))`, nên `task_id` null khác với chuỗi rỗng.
+- **D-45 — Lỗi ngoài dự kiến của orchestrator.** Nếu chính vòng chạy task ném lỗi (ví dụ ghi DB thất bại), task bị ép sang FAILED `internal_error` và ghi audit (`task_state` + `task_finished`). Mọi đường kết thúc task (kể cả dừng task đang xếp hàng và `recover()`) đều phát `task_finished`.

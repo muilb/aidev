@@ -56,6 +56,8 @@ describe('stores', () => {
     expect(t1).toMatchObject({ state: 'CREATED', approvePR: true, approvePlan: false, maxIterations: null, seq: 1 });
     expect(t2).toMatchObject({ seq: 2, maxIterations: 3 });
 
+    expect(t1).toMatchObject({ skill: null, resolvedSkill: null, prKind: null });
+    expect(tasks.update(t2.id, { resolvedSkill: 'fix-bug', prKind: 'compare' })).toMatchObject({ resolvedSkill: 'fix-bug', prKind: 'compare' });
     const u = tasks.update(t1.id, { state: 'FAILED', endReason: 'stuck', iteration: 2 });
     expect(u).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
     expect(tasks.list({ states: ['CREATED'] }).map((t) => t.id)).toEqual([t2.id]);

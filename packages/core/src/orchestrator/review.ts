@@ -2,9 +2,9 @@ import { z } from 'zod';
 import type { ReviewResult } from '../types.js';
 
 /** Anything that is not a non-negative integer becomes 0 (null, missing, "12", 1.5, -3). */
-const lenientLine = z.unknown().transform((v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0));
+const lenientLine = z.unknown().optional().transform((v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0));
 /** Anything that is not a string becomes '' (null, missing, numbers). */
-const lenientFile = z.unknown().transform((v) => (typeof v === 'string' ? v : ''));
+const lenientFile = z.unknown().optional().transform((v) => (typeof v === 'string' ? v : ''));
 
 const ReviewSchema = z.object({
   verdict: z.enum(['pass', 'fail']),

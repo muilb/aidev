@@ -43,7 +43,7 @@ AIDEV_FAKE=pass pnpm dev          # PowerShell: $env:AIDEV_FAKE="pass"; pnpm dev
 
 Đợi tới khi thấy cả dòng `VITE ... ready` và `aidev listening on http://127.0.0.1:4317`, rồi mở **http://localhost:5173**. Thanh trên cùng có nhãn **FAKE MODE**: agent là kịch bản giả, không gọi mạng, không tốn token.
 
-Thử một task: tạo một repo git có ít nhất một commit, vào **Projects** nhập đường dẫn tuyệt đối của nó, rồi **New task** → nhập mô tả → **Create task**. Sau vài giây task kết thúc ở `PR_CREATED`; với repo không có remote, trang task ghi **Branch ready (no pull request was opened)** (mục 8).
+Thử một task: tạo một repo git có ít nhất một commit, vào **Projects** nhập đường dẫn tuyệt đối của nó, rồi **New task** → nhập mô tả → **Create task**. Sau vài giây task kết thúc ở `PR_CREATED`; với repo không có remote, trang task ghi **Branch ready: file://…#aidev/<taskId>** (mục 8).
 
 Dùng với Claude/Codex thật: đăng nhập (mục 5) rồi chạy `pnpm dev` **không** có `AIDEV_FAKE`.
 
@@ -310,9 +310,9 @@ Trang chi tiết task ở `/tasks/<id>`.
 
    | UI hiện | Khi nào |
    |---|---|
-   | **Pull request created** (link) | `gh` tạo được PR |
-   | **Branch pushed. Compare link** (link) | Đã push, không có PR (không có `gh`, `gh` chưa đăng nhập hoặc lỗi): `https://<host>/<owner>/<repo>/compare/aidev/<taskId>?expand=1` |
-   | **Branch ready** (chữ, không phải link) | Không có link web: repo không có remote (không push; `file://<repo>#aidev/<taskId>`), hoặc remote không đổi được thành URL web, ví dụ remote là đường dẫn local (**đã push**; `<remote>#aidev/<taskId>`, ví dụ `origin#aidev/...`), hoặc fake mode với remote mạng (không push) |
+   | **PR created** (link) | `gh` tạo được PR |
+   | **Branch pushed** | Đã push, không có PR (không có `gh`, `gh` chưa đăng nhập hoặc lỗi). Remote là host web: link compare `https://<host>/<owner>/<repo>/compare/aidev/<taskId>?expand=1`. Remote không đổi được thành URL web (ví dụ bare repo local): chữ `<remote>#aidev/<taskId>`, ví dụ `origin#aidev/...` |
+   | **Branch ready** | Không push: repo không có remote, hoặc fake mode với remote mạng. Chữ `file://<repo>#aidev/<taskId>` |
 
    Chỉ URL bắt đầu bằng `http(s)` mới thành link bấm được (D-79). Branch `aidev/<taskId>` nằm trong repo của bạn; worktree ở `~/.aidev/worktrees/<taskId>`.
 

@@ -128,6 +128,9 @@ Thay vì để agent nhắn tin tự do cho nhau, harness phát hiện và xử 
 - `CopilotProvider` chạy `copilot -p`. Harness dùng danh sách tool cho phép cộng snapshot và gate `scope` sau mỗi lượt. Mặc định Copilot chỉ làm vai chỉ đọc.
 - UI *New session*: cột Agents thành danh sách agent (+ Add agent, cảnh báo khi review cùng model). Mỗi bước có chip agent; bước review có nút "+ reviewer" và ô chọn cách gộp. *Settings* có thêm provider GitHub Copilot.
 
+- Bước `parallel`/`join`: mỗi branch có worktree con và phạm vi ghi riêng, gate chạy theo từng branch, join rồi chạy G2 trên cây đã gộp. Flow có sẵn `fullstack`.
+- *Live board* dạng swimlane: mỗi agent một hàng, mỗi bước của flow một cột; ô hiển thị trạng thái next/running/done/fail ↺/needs you. Có cột "Running now", dòng handoff mới nhất và log sự kiện theo từng bước. *Session detail* dùng lại đúng component này ở tab Flow.
+
 **Xong khi:** flow `bugfix` chạy với `@tester` và `@builder` tách nhau (builder sửa test của tester thì bị chặn); review gồm Codex và Copilot, findings đã gộp hiện đúng nguồn.
 
 ### Giai đoạn 5: Hoàn thiện

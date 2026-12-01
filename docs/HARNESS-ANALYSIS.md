@@ -214,6 +214,27 @@ Mỗi bước trong flow tham chiếu agent theo tên: `agents: [builder]`. Riê
 - **Gộp findings.** Finding giống nhau (cùng file, dòng gần nhau, nội dung chuẩn hóa trùng) chỉ tính một lần. `G3` đếm trên kết quả đã gộp. Mỗi finding ghi rõ reviewer nào phát hiện.
 - **Mỗi agent có session riêng.** Context không bị chia sẻ, nên reviewer không thấy suy nghĩ của agent viết code, chỉ thấy diff và output của gate.
 
+### Bước Parallel / Join (nhiều agent cùng ghi code trong một task)
+
+```yaml
+- id: build
+  kind: parallel
+  branches:
+    - { agent: frontend, allow_write: ["apps/web/**"],                     gates: [g1-web] }
+    - { agent: backend,  allow_write: ["apps/server/**", "packages/core/**"], gates: [g1-api] }
+- id: join
+  kind: join
+  on_conflict: owner      # xung đột → trả về agent sở hữu file đó
+  on_fail: build
+```
+
+- **Fork:** mỗi branch có một worktree con, tạo từ commit hiện tại của task (`aidev/<task>/fe`, `aidev/<task>/be`). Các agent chạy song song, mỗi agent chỉ ghi trong worktree con của mình.
+- **Phạm vi không được chồng nhau.** `allow_write` của các branch được kiểm tra lúc lưu flow. Lúc chạy, G0 (Claude) hoặc gate `scope` (các provider khác) chặn ghi ra ngoài phạm vi.
+- **Gate theo từng branch.** Fail ở branch nào thì chỉ branch đó quay lại agent của nó; branch đã xong thì chờ ở Join.
+- **Join:** merge tuần tự các branch vào worktree chính. Xung đột (hiếm khi xảy ra vì phạm vi không chồng nhau, nhưng vẫn có thể do lockfile hoặc file sinh tự động) được trả về đúng agent sở hữu file đó, kèm danh sách xung đột làm findings. Sau Join luôn chạy G2 full trên cây code đã gộp.
+- **Bước Review với nhiều reviewer** cũng là một dạng song song, nhưng không cần worktree con vì reviewer chỉ đọc.
+- Số slot cần dùng lúc cao nhất bằng số branch nhân số variant. Scheduler chỉ khởi động task khi còn đủ slot, hoặc cho các branch chờ lần lượt.
+
 ### GitHub Copilot làm provider
 - Chạy được không cần giao diện: `copilot -p "<prompt>" --model <m> --allow-tool ... --deny-tool ... --no-ask-user`, với `-s` để có output sạch. Xác thực bằng tài khoản GitHub có Copilot; mỗi lần gọi tốn *premium request*.
 - `CopilotProvider` chạy CLI trong worktree, đọc output, và chuyển thành `AgentEvent` như các provider khác.

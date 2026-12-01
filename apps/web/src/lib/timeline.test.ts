@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
-import { formatDuration, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
+import { formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
 import { applyEvent, applyEvents, emptyTimeline, latestDiff } from './timeline';
 import type { WireEvent } from './types';
 
@@ -85,5 +85,28 @@ describe('formatters', () => {
     const end = new Date(localInputToEndIso('2026-03-04T10:15')!).getTime();
     expect(end - start).toBe(59_999);
     expect(localInputToEndIso('')).toBeUndefined();
+  });
+
+  it('labels outcomes accurately and pluralises', () => {
+    expect(outcomeLabel('PR_CREATED', { kind: 'pr', url: 'https://github.com/a/b/pull/1' })).toBe('PR created');
+    expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'https://github.com/a/b/compare/x' })).toBe('Branch pushed');
+    expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'file:///repo#aidev/x' })).toBe('Branch ready');
+    expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'origin#aidev/x' })).toBe('Branch ready');
+    expect(outcomeLabel('FAILED')).toBe('Failed');
+    expect(plural(1, 'line')).toBe('1 line');
+    expect(plural(2, 'line')).toBe('2 lines');
+  });
+
+  it('collects creation warnings and the PR result for the finished card', () => {
+    n = 0;
+    const m = applyEvents(emptyTimeline, [
+      ev('task_created', { description: 'x' }),
+      ev('task_warning', { warnings: ['.aidev/ has uncommitted changes'] }),
+      ev('pr_created', { pr: { kind: 'compare', url: 'file:///r#b' } }),
+      ev('task_finished', { state: 'PR_CREATED', iterations: 1 }),
+    ]);
+    expect(m.warnings).toEqual(['.aidev/ has uncommitted changes']);
+    const fin = m.sections[0]!.items.find((i) => i.kind === 'finished');
+    expect(fin && fin.kind === 'finished' && fin.pr?.url).toBe('file:///r#b');
   });
 });

@@ -249,3 +249,40 @@ main, .page, .card, .grow, .tl-section, .timeline { min-width: 0; }
   .table th, .table td { padding: 8px 10px; }
   .jump { right: 12px; bottom: 12px; }
 }
+
+/* ---- acceptance fixes ---- */
+/* Buttons, badges and chips never wrap or shrink; text beside them does. */
+.btn, .badge, .chip, .fake-badge, .sev, .nav a { white-space: nowrap; flex-shrink: 0; }
+.nowrap-row { flex-wrap: nowrap; flex: none; }
+.project-row { flex-wrap: wrap; }
+.project-row > .grow { flex: 1 1 240px; min-width: 0; }
+
+/* collapsible summaries get a visible marker (flex summaries lose the native one) */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: '▶'; display: inline-block; font-size: 0.65em; margin-right: 0.5em; color: var(--muted); vertical-align: 0.1em; flex: none; }
+details[open] > summary::before { content: '▼'; }
+.gate-row summary { align-items: baseline; }
+
+/* floating button: bottom centre, compact */
+.jump { right: auto; left: 50%; transform: translateX(-50%); bottom: 14px; padding: 6px 14px; border-radius: 999px; }
+
+@media (max-width: 640px) {
+  .project-row { flex-direction: column; align-items: stretch; }
+  .project-row > .grow { flex-basis: auto; }
+
+  /* header: brand + badge on the first row, all five nav items on the second */
+  .topbar-inner { flex-wrap: wrap; gap: 0 10px; min-height: 0; padding-top: 6px; }
+  .brand { order: 1; }
+  .fake-badge { order: 2; margin-left: auto; }
+  .nav { order: 3; width: 100%; flex: none; overflow-x: auto; gap: 0; justify-content: space-between; -webkit-mask-image: linear-gradient(to right, #000 92%, transparent); mask-image: linear-gradient(to right, #000 92%, transparent); }
+  .nav a { padding: 8px 8px; font-size: 0.9rem; }
+
+  /* audit table → stacked cards */
+  .audit-table thead { display: none; }
+  .audit-table, .audit-table tbody { display: block; }
+  .audit-table tr { display: block; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .audit-table tbody tr:last-child { border-bottom: 0; }
+  .audit-table td, .audit-table td:nth-child(3) { display: inline-block; padding: 1px 10px 1px 0; border: 0; vertical-align: middle; min-width: 0; }
+  .audit-table td.wrap { display: block; width: 100%; min-width: 0; padding-top: 4px; }
+}

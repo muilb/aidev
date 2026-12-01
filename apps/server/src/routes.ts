@@ -1,0 +1,278 @@
+import { getAuthStatuses, isTerminalState, type OrchestratorEvent } from '@aidev/core';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import type { AppContext } from './app.js';
+import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { validateRepoPath } from './projects.js';
+import { validateSettingsPatch } from './settings.js';
+import { openSse } from './sse.js';
+import { toTaskView } from './taskView.js';
+
+class HttpError extends Error {
+  constructor(
+    readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function parseBody<S extends z.ZodType>(schema: S, body: unknown): z.infer<S> {
+  const r = schema.safeParse(body ?? {});
+  if (!r.success) throw new HttpError(400, r.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+  return r.data;
+}
+
+const CreateTaskBody = z.object({
+  projectId: z.string().min(1),
+  description: z.string().trim().min(1, 'description is required').max(20000),
+  skill: z.string().nullish(),
+  approvePlan: z.boolean().optional(),
+  approvePR: z.boolean().optional(),
+  maxIterations: z.number().int().min(1).max(50).nullish(),
+});
+const CommentBody = z.object({ comment: z.string().max(5000).optional() });
+
+/** Events that make the task list worth refreshing (global stream). */
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created']);
+
+/** Wire format shared by the SSE streams and the history endpoint. */
+interface WireEvent {
+  id: number;
+  ts: string;
+  type: string;
+  data: unknown;
+}
+
+function liveToWire(e: OrchestratorEvent): WireEvent {
+  const { type, taskId: _taskId, auditId, ts, ...data } = e;
+  return { id: auditId, ts, type, data };
+}
+
+function isoOrThrow(v: string | undefined, name: string): string | undefined {
+  if (!v) return undefined;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) throw new HttpError(400, `${name} is not a valid date`);
+  return d.toISOString();
+}
+
+function intParam(v: unknown, def: number, min: number, max: number): number {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : def;
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
+  const { orchestrator, projects, tasks, audit, skills, settings, db } = ctx;
+
+  const getTask = (id: string) => {
+    const t = tasks.get(id);
+    if (!t) throw new HttpError(404, 'task not found');
+    return t;
+  };
+  const view = (id: string) => {
+    const t = getTask(id);
+    return toTaskView(t, projects.get(t.projectId), orchestrator);
+  };
+  const guarded = (fn: () => void): void => {
+    try {
+      fn();
+    } catch (e) {
+      throw new HttpError(409, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // ------------------------------------------------------------ meta
+
+  app.get('/api/meta', async () => ({ name: 'aidev', fake: ctx.fakeMode !== null, fakeMode: ctx.fakeMode }));
+
+  // ------------------------------------------------------------ projects
+
+  app.get('/api/projects', async () => {
+    const counts = new Map(
+      (db.prepare('SELECT project_id, COUNT(*) AS n FROM tasks GROUP BY project_id').all() as { project_id: string; n: number }[]).map((r) => [r.project_id, r.n]),
+    );
+    return { projects: projects.list().map((p) => ({ ...p, taskCount: counts.get(p.id) ?? 0 })) };
+  });
+
+  app.post('/api/projects', async (req, reply) => {
+    const body = parseBody(z.object({ path: z.string().min(1), name: z.string().trim().max(200).optional() }), req.body);
+    const v = await validateRepoPath(body.path);
+    if ('error' in v) throw new HttpError(400, v.error);
+    if (projects.list().some((p) => p.path === v.path)) throw new HttpError(409, 'this repository is already registered');
+    const name = body.name || v.path.split(/[\\/]/).filter(Boolean).pop() || v.path;
+    void reply.code(201);
+    return { project: { ...projects.create({ name, path: v.path }), taskCount: 0 } };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/projects/:id', async (req, reply) => {
+    const p = projects.get(req.params.id);
+    if (!p) throw new HttpError(404, 'project not found');
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?').get(p.id) as { n: number }).n;
+    if (n > 0) throw new HttpError(409, `project has ${n} task(s) and cannot be removed (their history is kept)`);
+    db.prepare('DELETE FROM projects WHERE id = ?').run(p.id);
+    return reply.code(204).send();
+  });
+
+  // ------------------------------------------------------------ skills
+
+  app.get('/api/skills', async () => {
+    const list = await skills.list();
+    return {
+      skills: list.map((s) => ({ name: s.name, description: s.description, extraGates: s.extraGates.map((g) => g.name) })),
+      warnings: skills.lastWarnings,
+    };
+  });
+
+  // ------------------------------------------------------------ tasks
+
+  app.get<{ Querystring: { projectId?: string } }>('/api/tasks', async (req) => {
+    const list = tasks.list({ projectId: req.query.projectId || undefined }).reverse();
+    const byId = new Map(projects.list().map((p) => [p.id, p]));
+    return { tasks: list.map((t) => toTaskView(t, byId.get(t.projectId), orchestrator)) };
+  });
+
+  app.post('/api/tasks', async (req, reply) => {
+    const body = parseBody(CreateTaskBody, req.body);
+    if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
+    const wanted = body.skill?.trim();
+    const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
+    if (skill && !(await skills.get(skill))) throw new HttpError(400, `unknown skill: ${skill}`);
+    const task = orchestrator.createTask({
+      projectId: body.projectId,
+      description: body.description,
+      skill,
+      approvePlan: body.approvePlan ?? false,
+      approvePR: body.approvePR ?? false,
+      maxIterations: body.maxIterations ?? null,
+    });
+    void reply.code(201);
+    return { task: view(task.id) };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: view(req.params.id) }));
+
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/plan/approve', async (req) => {
+    getTask(req.params.id);
+    guarded(() => orchestrator.approvePlan(req.params.id));
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/plan/reject', async (req) => {
+    getTask(req.params.id);
+    const { comment } = parseBody(CommentBody, req.body);
+    if (!comment?.trim()) throw new HttpError(400, 'a comment is required when rejecting a plan');
+    guarded(() => orchestrator.rejectPlan(req.params.id, comment.trim()));
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/pr/approve', async (req) => {
+    getTask(req.params.id);
+    guarded(() => orchestrator.approvePR(req.params.id));
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/pr/reject', async (req) => {
+    getTask(req.params.id);
+    const { comment } = parseBody(CommentBody, req.body);
+    guarded(() => orchestrator.rejectPR(req.params.id, comment?.trim() || undefined));
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/stop', async (req) => {
+    const t = getTask(req.params.id);
+    if (isTerminalState(t.state)) throw new HttpError(409, `task already ${t.state}`);
+    if (!orchestrator.stop(t.id)) throw new HttpError(409, 'task cannot be stopped right now (PR creation has started or it is not running)');
+    return { ok: true };
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { afterId?: string; limit?: string } }>('/api/tasks/:id/history', async (req) => {
+    getTask(req.params.id);
+    const afterId = intParam(req.query.afterId, 0, 0, Number.MAX_SAFE_INTEGER);
+    const events = audit.list({ taskId: req.params.id, afterId, limit: intParam(req.query.limit, 5000, 1, 20000) });
+    return { events: events.map((e): WireEvent & { actor: string } => ({ id: e.id, ts: e.ts, actor: e.actor, type: e.type, data: e.payload })) };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/tasks/:id/diff', async (req) => {
+    getTask(req.params.id);
+    const { items } = queryAudit(db, { taskId: req.params.id, type: 'diff' }, { limit: 1, offset: 0, order: 'desc' });
+    const e = items[0];
+    if (!e) return { diff: null };
+    const p = e.payload as { iteration: number; diff: { patch: string; files: string[]; linesChanged: number }; truncated: boolean };
+    return { diff: { iteration: p.iteration, ...p.diff, truncated: p.truncated } };
+  });
+
+  // ------------------------------------------------------------ SSE
+
+  app.get<{ Params: { id: string }; Querystring: { since?: string } }>('/api/tasks/:id/events', async (req, reply) => {
+    const taskId = getTask(req.params.id).id;
+    const header = req.headers['last-event-id'];
+    const sinceRaw = (Array.isArray(header) ? header[0] : header) ?? req.query.since;
+    let last = intParam(sinceRaw, 0, 0, Number.MAX_SAFE_INTEGER);
+    const sse = openSse(req, reply, ctx.sseHeartbeatMs);
+    // Subscribe and replay in the same synchronous turn so no event falls between the two.
+    const unsubscribe = orchestrator.subscribe((e) => {
+      if (e.taskId !== taskId || e.auditId <= last) return;
+      last = e.auditId;
+      sse.send({ id: e.auditId, data: liveToWire(e) });
+    });
+    sse.onClose(unsubscribe);
+    for (const e of audit.list({ taskId, afterId: last })) {
+      last = e.id;
+      sse.send({ id: e.id, data: { id: e.id, ts: e.ts, type: e.type, data: e.payload } satisfies WireEvent });
+    }
+  });
+
+  app.get('/api/events', async (req, reply) => {
+    const sse = openSse(req, reply, ctx.sseHeartbeatMs);
+    sse.onClose(
+      orchestrator.subscribe((e) => {
+        if (LIST_EVENTS.has(e.type)) sse.send({ data: { type: e.type, taskId: e.taskId } });
+      }),
+    );
+    sse.send({ data: { type: 'hello' } });
+  });
+
+  // ------------------------------------------------------------ audit
+
+  const auditFilter = (q: Record<string, string | undefined>): AuditFilter => ({
+    taskId: q.taskId || undefined,
+    projectId: q.projectId || undefined,
+    from: isoOrThrow(q.from, 'from'),
+    to: isoOrThrow(q.to, 'to'),
+    actor: q.actor || undefined,
+    type: q.type || undefined,
+  });
+
+  app.get<{ Querystring: Record<string, string | undefined> }>('/api/audit', async (req) => {
+    const q = req.query;
+    const limit = intParam(q.limit, 50, 1, 500);
+    const offset = intParam(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    const { total, items } = queryAudit(db, auditFilter(q), { limit, offset, order: q.order === 'asc' ? 'asc' : 'desc' });
+    return { total, limit, offset, events: items };
+  });
+
+  app.get<{ Querystring: Record<string, string | undefined> }>('/api/audit/export', async (req, reply: FastifyReply) => {
+    const lines = [...iterateAuditJsonl(db, auditFilter(req.query))].join('');
+    return reply
+      .header('Content-Type', 'application/x-ndjson; charset=utf-8')
+      .header('Content-Disposition', 'attachment; filename="aidev-audit.jsonl"')
+      .send(lines);
+  });
+
+  // D-17
+  app.get('/api/audit/verify', async () => audit.verify());
+
+  // ------------------------------------------------------------ settings
+
+  const settingsView = () => {
+    const key = (name: string) => ({ name, present: !!ctx.env[name]?.trim() });
+    return { ...settings.get(), apiKeys: [key('ANTHROPIC_API_KEY'), key('OPENAI_API_KEY'), key('TYPESAFE_API_KEY')] };
+  };
+  app.get('/api/settings', async () => settingsView());
+  app.put('/api/settings', async (req) => {
+    const r = validateSettingsPatch(req.body);
+    if (r.error) throw new HttpError(400, r.error);
+    const next = settings.update(r.value!);
+    orchestrator.setDefaultMaxIterations(next.defaultMaxIterations);
+    return settingsView();
+  });
+
+  app.get('/api/auth-status', async () => getAuthStatuses({ env: ctx.env }));
+}

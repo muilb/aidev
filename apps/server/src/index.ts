@@ -1,9 +1,15 @@
-/**
- * Placeholder for the Fastify server (milestone M5).
- * It will host the REST + SSE API on top of `@aidev/core`.
- */
-export const SERVER_PLACEHOLDER = 'aidev-server';
+import { buildApp } from './app.js';
 
-export function describe(): string {
-  return `${SERVER_PLACEHOLDER}: not implemented yet (M5)`;
+const port = Number(process.env.PORT) || 4317;
+const host = '127.0.0.1';
+
+const { app, ctx } = await buildApp({ logger: true });
+await app.listen({ port, host });
+if (ctx.fakeMode) app.log.warn(`FAKE MODE (${ctx.fakeMode}): agents are scripted, nothing real is called`);
+app.log.info(`aidev listening on http://${host}:${port}`);
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(sig, () => {
+    void app.close().finally(() => process.exit(0));
+  });
 }

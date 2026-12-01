@@ -233,6 +233,12 @@ export class Orchestrator {
     return new Promise((res) => this.idleWaiters.push(res));
   }
 
+  /** Change the app-wide default `max_iterations` (Settings screen); applies to tasks that start afterwards. */
+  setDefaultMaxIterations(n: number): void {
+    if (!Number.isInteger(n) || n < 1) throw new Error('maxIterations must be an integer >= 1');
+    this.config.maxIterations = n;
+  }
+
   // ---------------------------------------------------------------- queue
 
   private kick(): void {

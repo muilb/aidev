@@ -104,6 +104,7 @@ export class CodexProvider implements AgentProvider {
     let finalText = '';
     let completed = false;
     let failure: string | undefined;
+    let lastStreamError: string | undefined;
     const announced = new Set<string>();
 
     try {
@@ -132,7 +133,10 @@ export class CodexProvider implements AgentProvider {
             failure = `codex: ${ev.error?.message ?? 'turn failed'}`;
             break;
           case 'error':
-            failure = `codex: ${ev.message}`;
+            // Not fatal by itself: the CLI reports transient problems here ("Reconnecting... 2/5")
+            // and the SDK's own run() ignores them; only turn.failed / a non-zero exit end the turn.
+            lastStreamError = ev.message;
+            yield { type: 'message', text: `[codex] ${ev.message}` };
             break;
           default:
             break;
@@ -140,7 +144,7 @@ export class CodexProvider implements AgentProvider {
         if (failure) break;
       }
     } catch (e) {
-      if (!signal.aborted) failure = `codex: ${errorText(e)}`;
+      if (!signal.aborted) failure = `codex: ${errorText(e)}${lastStreamError ? ` (last stream error: ${lastStreamError})` : ''}`;
     }
 
     if (signal.aborted) {
@@ -152,7 +156,7 @@ export class CodexProvider implements AgentProvider {
       return;
     }
     if (!completed) {
-      yield { type: 'error', message: 'codex: turn ended without turn.completed' };
+      yield { type: 'error', message: formatAgentError(`codex: ${lastStreamError ?? 'turn ended without turn.completed'}`) };
       return;
     }
     yield { type: 'done', sessionId: threadId ?? '', finalText };

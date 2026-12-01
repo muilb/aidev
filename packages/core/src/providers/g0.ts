@@ -747,7 +747,10 @@ export class G0Guard {
         const parts = cand.split('/');
         for (let k = 1; k <= parts.length; k++) {
           const prefix = parts.slice(0, k).join('/');
-          if (re.test(prefix) && !this.exceptionRes.some((x) => x.test(prefix))) return prefix;
+          // pathname expansion only matches entries that exist
+          if (re.test(prefix) && !this.exceptionRes.some((x) => x.test(prefix)) && this.fs.lstat(this.path.join(this.root, prefix)) !== undefined) {
+            return prefix;
+          }
         }
       }
     }

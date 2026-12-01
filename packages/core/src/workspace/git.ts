@@ -64,6 +64,14 @@ export function exec(file: string, args: string[], cwd: string, opts: ExecOption
   });
 }
 
+/** A workspace invariant was violated (HEAD drift, baseRef no longer an ancestor, …). */
+export class WorkspaceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceError';
+  }
+}
+
 export class GitError extends Error {
   constructor(
     readonly args: string[],
@@ -89,15 +97,16 @@ export interface GhClient {
   /** True when `gh` is installed (and usable). */
   available(cwd: string, signal?: AbortSignal): Promise<boolean>;
   /** Create a PR for `branch` and return its URL. Throws on failure. */
-  createPullRequest(input: { cwd: string; branch: string; title: string; body: string; signal?: AbortSignal }): Promise<string>;
+  createPullRequest(input: { cwd: string; branch: string; title: string; body: string; base?: string; signal?: AbortSignal }): Promise<string>;
 }
 
 export const defaultGhClient: GhClient = {
   async available(cwd, signal) {
     return (await exec('gh', ['--version'], cwd, { signal, timeoutMs: 30_000 })).code === 0;
   },
-  async createPullRequest({ cwd, branch, title, body, signal }) {
-    const r = await exec('gh', ['pr', 'create', '--head', branch, '--title', title, '--body-file', '-'], cwd, {
+  async createPullRequest({ cwd, branch, title, body, base, signal }) {
+    const args = ['pr', 'create', '--head', branch, ...(base ? ['--base', base] : []), '--title', title, '--body-file', '-'];
+    const r = await exec('gh', args, cwd, {
       signal,
       timeoutMs: NETWORK_TIMEOUT_MS,
       input: body,
@@ -116,7 +125,7 @@ export const defaultGhClient: GhClient = {
  * Build a GitHub-style compare link from an https/ssh/git remote URL (or scp-style `user@host:path`).
  * Userinfo (user, password, token) is always dropped. Returns null if the remote cannot be parsed.
  */
-export function compareUrlFromRemote(remote: string, branch: string): string | null {
+export function compareUrlFromRemote(remote: string, branch: string, base?: string): string | null {
   const raw = remote.trim();
   let host: string | undefined;
   let path: string | undefined;
@@ -140,7 +149,8 @@ export function compareUrlFromRemote(remote: string, branch: string): string | n
   if (!host || !path) return null;
   path = path.replace(/\/+$/, '').replace(/\.git$/, '');
   if (!/^[^/]+\/.+$/.test(path)) return null;
-  const ref = branch.split('/').map(encodeURIComponent).join('/');
+  const enc = (r: string) => r.split('/').map(encodeURIComponent).join('/');
+  const ref = base ? `${enc(base)}...${enc(branch)}` : enc(branch);
   const repo = path.split('/').map(encodeURIComponent).join('/');
   return `https://${host}/${repo}/compare/${ref}?expand=1`;
 }

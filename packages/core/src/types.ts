@@ -65,18 +65,27 @@ export function isTerminalState(state: TaskState): boolean {
 }
 
 /** Machine-readable reason stored on a task that ended in FAILED or STOPPED. */
-export type EndReason =
-  | 'max_iterations'
-  | 'stuck'
-  | 'agent_error'
-  | 'agent_timeout'
-  | 'review_parse_error'
-  | 'gate_env_error'
-  | 'plan_gate_failed'
-  | 'interrupted'
-  | 'internal_error'
-  | 'user_stop'
-  | 'pr_rejected';
+export const END_REASONS = [
+  'max_iterations',
+  'stuck',
+  'agent_error',
+  'agent_timeout',
+  'review_parse_error',
+  'gate_env_error',
+  'plan_gate_failed',
+  'interrupted',
+  /** Invalid `.aidev/gates.yaml` or skill (D-87). */
+  'config_error',
+  /** git worktree/commit/restore failure, HEAD drift, baseRef no longer an ancestor (D-87, D-88). */
+  'workspace_error',
+  /** push / PR creation failure (D-87). */
+  'pr_error',
+  /** Truly unexpected errors only. */
+  'internal_error',
+  'user_stop',
+  'pr_rejected',
+] as const;
+export type EndReason = (typeof END_REASONS)[number];
 
 /** Audit actors (SPEC §9). */
 export type Actor = 'claude' | 'codex' | 'jev' | 'gate' | 'user' | 'system';

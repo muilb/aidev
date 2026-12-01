@@ -214,6 +214,22 @@ function gitDeny(args: string[], ctx: RuleContext): string | undefined {
       return flags.some((f) => f.startsWith('--prune')) ? 'git gc --prune is not allowed' : undefined;
     case 'tag':
       return shortHas('df') || flags.some((f) => f === '--delete' || f === '--force') ? 'deleting/moving tags is not allowed' : undefined;
+    // D-88: history rewrites / hidden state that break the per-iteration commits and baseRef ancestry.
+    case 'stash':
+      return ['list', 'show'].includes(operands[0] ?? '') ? undefined : 'git stash is not allowed (except list/show)';
+    case 'reset': {
+      const dd = rest.indexOf('--');
+      const before = (dd >= 0 ? rest.slice(0, dd) : rest).filter((a) => !isFlag(a));
+      if (before.length === 0 || before[0] === 'HEAD') return undefined;
+      if (dd < 0 && before.every((o) => ctx.exists(o))) return undefined; // `git reset <paths>`
+      return 'git reset to anything other than HEAD is not allowed';
+    }
+    case 'commit':
+      return flags.some((f) => f === '--amend') ? 'git commit --amend is not allowed (history is managed by the app)' : undefined;
+    case 'rebase':
+    case 'cherry-pick':
+    case 'merge':
+      return `git ${sub} is not allowed (history is managed by the app)`;
     default:
       return undefined;
   }

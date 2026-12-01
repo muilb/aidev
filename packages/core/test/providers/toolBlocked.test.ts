@@ -16,7 +16,7 @@ describe('orchestrator: blocked tool calls', () => {
       provider: {
         phases: {
           plan: { finalText: '1. do it' },
-          implement: { events: [blocked, { type: 'tool_call', name: 'Bash', input: { command: 'ls' } }], finalText: 'done' },
+          implement: { events: [blocked, { type: 'tool_call', name: 'Bash', input: { command: 'ls' } }], files: { 'a.txt': 'a\n' }, finalText: 'done' },
           review: { finalText: '{"verdict":"pass","findings":[]}' },
         },
       },

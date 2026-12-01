@@ -36,6 +36,8 @@ export type OrchestratorEventBody =
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
   | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[] }
   | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
+  /** Uncommitted files (gate artifacts) discarded after a gate stage or before the PR (D-85). Only recorded when non-empty. */
+  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr'; discarded: string[] }
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */

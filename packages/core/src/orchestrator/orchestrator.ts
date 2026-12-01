@@ -73,6 +73,8 @@ interface RunContext {
   prStarted?: boolean;
   /** task_finished has been recorded. */
   finished?: boolean;
+  /** The gate session has been disposed. */
+  gatesDisposed?: boolean;
 }
 
 interface PendingApproval {
@@ -113,6 +115,9 @@ export class Orchestrator {
   private pending?: PendingApproval;
   private idleWaiters: (() => void)[] = [];
   private readonly config: Required<OrchestratorConfig>;
+  /** Set by shutdown(): no new task starts and the running one ends without a terminal state (D-86). */
+  private shuttingDown = false;
+  private running?: Promise<void>;
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -228,10 +233,26 @@ export class Orchestrator {
     return [...this.queue];
   }
 
-  /** Resolves when no task is running and the queue is empty. */
+  /** Resolves when no task is running and the queue is empty (or, after shutdown(), when no task is running). */
   whenIdle(): Promise<void> {
-    if (!this.current && this.queue.length === 0) return Promise.resolve();
+    if (!this.current && (this.queue.length === 0 || this.shuttingDown)) return Promise.resolve();
     return new Promise((res) => this.idleWaiters.push(res));
+  }
+
+  /**
+   * Server shutdown (D-86): stop starting queued tasks, abort the running task and dispose its gate
+   * session (killing gate process trees) WITHOUT recording a terminal state, so `recover()` marks it
+   * `interrupted` on the next start (D-07). Resolves once the running task has unwound.
+   */
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    const cur = this.current;
+    if (cur) {
+      cur.stop.abort(new Error('orchestrator shutdown'));
+      if (cur.ctx) await this.disposeGates(cur.ctx);
+      await this.running;
+    }
+    this.kick();
   }
 
   /** Change the app-wide default `max_iterations` (Settings screen); applies to tasks that start afterwards. */
@@ -244,7 +265,7 @@ export class Orchestrator {
 
   private kick(): void {
     if (this.current) return;
-    const taskId = this.queue.shift();
+    const taskId = this.shuttingDown ? undefined : this.queue.shift();
     if (!taskId) {
       const waiters = this.idleWaiters;
       this.idleWaiters = [];
@@ -254,11 +275,14 @@ export class Orchestrator {
     const stop = new AbortController();
     this.current = { taskId, stop };
     // Start asynchronously so createTask() returns before any transition happens.
-    void Promise.resolve()
+    this.running = Promise.resolve()
       .then(() => this.execute(taskId, stop))
-      .catch((e: unknown) => this.forceFail(taskId, e))
+      .catch((e: unknown) => {
+        if (!this.shuttingDown) this.forceFail(taskId, e);
+      })
       .finally(() => {
         this.current = undefined;
+        this.running = undefined;
         this.kick();
       });
   }
@@ -278,6 +302,8 @@ export class Orchestrator {
     try {
       await this.runTask(ctx);
     } catch (e) {
+      // D-86: on shutdown leave the task in its current state; recover() marks it interrupted.
+      if (this.shuttingDown) return; // `finally` below still releases the gate session
       end =
         e instanceof TaskEnd
           ? e
@@ -289,18 +315,25 @@ export class Orchestrator {
       }
     } finally {
       if (this.pending?.taskId === taskId) this.pending = undefined;
-      // Release gate resources in every terminal state. The worktree is kept (D-04).
-      try {
-        await ctx.gates?.dispose?.();
-      } catch {
-        // best effort
-      }
+      // Release gate resources in every terminal state (and on shutdown). The worktree is kept (D-04).
+      await this.disposeGates(ctx);
     }
+    if (this.shuttingDown && !isTerminalState(ctx.state)) return;
     this.record(
       { type: 'task_finished', taskId, state: ctx.state, reason: end?.reason, detail: end?.detail, iterations: ctx.iteration, usage: ctx.usage },
       'system',
     );
     ctx.finished = true;
+  }
+
+  private async disposeGates(ctx: RunContext): Promise<void> {
+    if (ctx.gatesDisposed || !ctx.gates) return;
+    ctx.gatesDisposed = true;
+    try {
+      await ctx.gates.dispose?.();
+    } catch {
+      // best effort
+    }
   }
 
   /** Last resort when execute() itself threw (e.g. the DB write of the terminal state failed): force FAILED. */
@@ -342,14 +375,18 @@ export class Orchestrator {
     const project = deps.projects.get(task.projectId);
     if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
     const signal = ctx.stop.signal;
-    const handle = await deps.workspace.create({ taskId: task.id, repoPath: project.path }, { signal });
+    const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path }, { signal }));
     ctx.handle = handle;
     deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd });
     this.record({ type: 'workspace_created', taskId: task.id, branch: handle.branch, cwd: handle.cwd, baseRef: handle.baseRef }, 'system');
     this.checkStopped(ctx);
 
     ctx.skill = await this.resolveSkill(ctx);
-    const gates = await deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal });
+    const gates = await this.collab(
+      ctx,
+      (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'internal_error'),
+      () => deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal }),
+    );
     ctx.gates = gates;
     const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
@@ -386,7 +423,9 @@ export class Orchestrator {
         'implement',
         implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings }),
       );
-      const { sha } = await deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal });
+      const { sha } = await this.collab(ctx, 'workspace_error', () =>
+        deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal }),
+      );
       this.record({ type: 'commit', taskId: task.id, iteration: ctx.iteration, sha }, 'system');
 
       const outcome = await this.checkIteration(ctx, gates, plan, openReviewFindings);
@@ -411,16 +450,19 @@ export class Orchestrator {
       const d = await this.waitForApproval(ctx, 'pr');
       if (!d.approved) throw new TaskEnd('STOPPED', 'pr_rejected', d.comment);
     }
+    await this.restoreWorktree(ctx, 'pr');
     // Last chance for stop(); once PR creation starts, stop() returns false (D-41).
     this.checkStopped(ctx);
     ctx.prStarted = true;
-    const pr = await deps.workspace.createPullRequest(
-      handle,
-      {
-        title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
-        body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
-      },
-      { signal },
+    const pr = await this.collab(ctx, 'pr_error', () =>
+      deps.workspace.createPullRequest(
+        handle,
+        {
+          title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
+          body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
+        },
+        { signal },
+      ),
     );
     deps.tasks.update(task.id, { prUrl: pr.url, prKind: pr.kind });
     this.record({ type: 'pr_created', taskId: task.id, pr }, 'system');
@@ -438,26 +480,26 @@ export class Orchestrator {
     const handle = ctx.handle!;
     const fail = (findings: Finding[], open: Finding[] = openReviewFindings) => ({ passed: false as const, findings, openReviewFindings: open });
 
+    // The committed diff (baseRef..HEAD) is fixed for the rest of the round: gate artifacts are
+    // restored away and never committed (D-85), the reviewer is read-only.
+    const diff: DiffResult = await this.collab(ctx, 'workspace_error', () => deps.workspace.diff(handle, { signal: ctx.stop.signal }));
+    const capped = truncateText(diff.patch, this.config.maxPatchChars);
+    const cappedPatch = capped.text;
+    this.record(
+      { type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff: { ...diff, patch: capped.text }, truncated: capped.truncated },
+      'system',
+    );
+    const getDiff = async () => diff;
+    // D-84: nothing changed at all → a failed round (normal iteration/stuck rules); never review or PR an empty diff.
+    if (diff.files.length === 0 && diff.patch.trim() === '') {
+      return fail([{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }]);
+    }
+
     for (const stage of ['g1', 'g2'] as const) {
       this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
       const results = await this.runGateStage(ctx, gates, stage, {});
       if (results.some((r) => r.status === 'fail')) return fail(this.gateFindings(results));
     }
-
-    let diff: DiffResult | undefined;
-    let cappedPatch = '';
-    const getDiff = async () => {
-      if (!diff) {
-        diff = await deps.workspace.diff(handle, { signal: ctx.stop.signal });
-        const capped = truncateText(diff.patch, this.config.maxPatchChars);
-        cappedPatch = capped.text;
-        this.record(
-          { type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff: { ...diff, patch: capped.text }, truncated: capped.truncated },
-          'system',
-        );
-      }
-      return diff;
-    };
 
     // SPEC §6.2: before calling GPT again, check that previous review findings were addressed.
     if (openReviewFindings.length > 0) {
@@ -535,10 +577,10 @@ export class Orchestrator {
     let skill: Skill | undefined;
     let choice: SkillChoice | undefined;
     if (task.skill) {
-      skill = await deps.skills.get(task.skill);
-      if (!skill) throw new TaskEnd('FAILED', 'internal_error', `unknown skill: ${task.skill}`);
+      skill = await this.collab(ctx, 'config_error', () => deps.skills.get(task.skill!));
+      if (!skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${task.skill}`);
     } else {
-      const all = await deps.skills.list();
+      const all = await this.collab(ctx, 'config_error', () => deps.skills.list());
       if (all.length > 0) {
         try {
           choice = await deps.decider.chooseSkill({
@@ -601,11 +643,35 @@ export class Orchestrator {
       });
       this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results }, 'gate');
       this.checkStopped(ctx);
+      // D-85: discard whatever the gates wrote (coverage, formatter --write …) before anything else runs.
+      if (stage === 'g1' || stage === 'g2') await this.restoreWorktree(ctx, stage);
       const envErrors = results.filter((r) => r.status === 'env_error');
       if (envErrors.length === 0) return results;
       if (attempt > this.config.gateEnvRetries) {
         throw new TaskEnd('FAILED', 'gate_env_error', envErrors.map((r) => `${r.gate}: ${r.summary}`).join('; '));
       }
+    }
+  }
+
+  /** Run a collaborator call; map a thrown error to FAILED `reason` (or STOPPED if the task was stopped). */
+  private async collab<T>(ctx: RunContext, reason: EndReason | ((e: unknown) => EndReason), fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof TaskEnd) throw e;
+      if (ctx.stop.signal.aborted && !ctx.prStarted) throw new TaskEnd('STOPPED', 'user_stop');
+      throw new TaskEnd('FAILED', typeof reason === 'function' ? reason(e) : reason, errorMessage(e));
+    }
+  }
+
+  /** Workspace.restore (optional in the contract); records what was discarded when non-empty. */
+  private async restoreWorktree(ctx: RunContext, stage: 'g1' | 'g2' | 'pr'): Promise<void> {
+    const ws = this.deps.workspace;
+    if (!ws.restore || !ctx.handle) return;
+    const handle = ctx.handle;
+    const { discarded } = await this.collab(ctx, 'workspace_error', () => ws.restore!(handle, { signal: ctx.stop.signal }));
+    if (discarded.length > 0) {
+      this.record({ type: 'workspace_restored', taskId: ctx.task.id, iteration: ctx.iteration, stage, discarded }, 'system');
     }
   }
 

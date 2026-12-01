@@ -48,10 +48,10 @@ function setup(opts: { identity?: boolean } = {}) {
 }
 
 class FakeGh implements GhClient {
-  calls: { branch: string; title: string }[] = [];
+  calls: { branch: string; title: string; base?: string }[] = [];
   constructor(public ok = true, public fail = false) {}
   async available() { return this.ok; }
-  async createPullRequest(i: { branch: string; title: string; body: string }) {
+  async createPullRequest(i: { branch: string; title: string; body: string; base?: string }) {
     if (this.fail) throw new Error('boom');
     this.calls.push(i);
     return 'https://github.com/acme/demo/pull/7';
@@ -72,18 +72,20 @@ describe('GitWorkspace', () => {
     expect(sh(repo, 'branch', '--list', 'aidev/t1')).toBe('');
   });
 
-  it('diff counts added+deleted lines including uncommitted and untracked files', async () => {
+  it('diff counts added+deleted lines of committed changes only (D-85)', async () => {
     const { home, repo } = setup();
     const ws = new GitWorkspace({ home });
     const h = await ws.create({ taskId: 't2', repoPath: repo });
     writeFileSync(join(h.cwd, 'a.txt'), 'one\nTWO\nthree\nfour\n'); // +2 -1
     writeFileSync(join(h.cwd, 'b.txt'), 'x\ny\n'); // +2
+    expect(await ws.diff(h)).toEqual({ patch: '', files: [], linesChanged: 0 });
+    await ws.commit(h, 'c');
     const d = await ws.diff(h);
     expect(d.files.sort()).toEqual(['a.txt', 'b.txt']);
     expect(d.linesChanged).toBe(5);
     expect(d.patch).toContain('+four');
-    await ws.commit(h, 'c');
-    expect((await ws.diff(h)).linesChanged).toBe(5);
+    writeFileSync(join(h.cwd, 'untracked.txt'), 'u\n');
+    expect((await ws.diff(h)).files.sort()).toEqual(['a.txt', 'b.txt']);
   });
 
   it('commit returns null sha when nothing to commit, and works without configured identity', async () => {
@@ -117,8 +119,10 @@ describe('GitWorkspace', () => {
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
     const h = await ws.create({ taskId: 't4', repoPath: repo });
     writeFileSync(join(h.cwd, 'f.txt'), 'f\n');
+    await ws.commit(h, 'f');
+    expect(h.baseBranch).toBe('main');
     const pr = await ws.createPullRequest(h, { title: 'T', body: 'B' });
-    expect(pr).toEqual({ kind: 'compare', url: 'https://github.com/acme/demo/compare/aidev/t4?expand=1' });
+    expect(pr).toEqual({ kind: 'compare', url: 'https://github.com/acme/demo/compare/main...aidev/t4?expand=1' });
     expect(sh(bare, 'rev-parse', 'refs/heads/aidev/t4')).toBe(sh(h.cwd, 'rev-parse', 'HEAD'));
     expect(sh(bare, 'branch', '--list', 'main')).toBe('');
   });
@@ -134,7 +138,7 @@ describe('GitWorkspace', () => {
     const h = await ws.create({ taskId: 't5', repoPath: repo });
     writeFileSync(join(h.cwd, 'g.txt'), 'g\n');
     expect(await ws.createPullRequest(h, { title: 'Title', body: 'B' })).toEqual({ kind: 'pr', url: 'https://github.com/acme/demo/pull/7' });
-    expect(gh.calls).toMatchObject([{ branch: 'aidev/t5', title: 'Title', body: 'B' }]);
+    expect(gh.calls).toMatchObject([{ branch: 'aidev/t5', title: 'Title', body: 'B', base: 'main' }]);
     gh.fail = true;
     const pr = await ws.createPullRequest(h, { title: 'Title', body: 'B' });
     expect(pr).toMatchObject({ kind: 'compare', note: 'boom' });
@@ -148,6 +152,74 @@ describe('GitWorkspace', () => {
     expect(pr.kind).toBe('compare');
     expect(pr.url.startsWith('file://')).toBe(true);
     expect(pr.url.endsWith('#aidev/t6')).toBe(true);
+  });
+});
+
+describe('GitWorkspace restore / baseBranch / ancestry (D-85, D-88, D-90)', () => {
+  it('restore discards untracked and modified files, keeps ignored ones, reports what it discarded', async () => {
+    const { home, repo } = setup();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    sh(repo, 'add', '-A');
+    sh(repo, 'commit', '-qm', 'ignore');
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'rs1', repoPath: repo });
+    expect(await ws.restore(h)).toEqual({ discarded: [] });
+    mkdirSync(join(h.cwd, 'coverage'));
+    writeFileSync(join(h.cwd, 'coverage', 'lcov.info'), 'x');
+    writeFileSync(join(h.cwd, 'a.txt'), 'formatted\n');
+    mkdirSync(join(h.cwd, 'node_modules'));
+    writeFileSync(join(h.cwd, 'node_modules', 'dep.js'), 'x');
+    const r = await ws.restore(h);
+    expect(r.discarded.sort()).toEqual(['a.txt', 'coverage/lcov.info']);
+    expect(existsSync(join(h.cwd, 'coverage'))).toBe(false);
+    expect(readFileSync(join(h.cwd, 'a.txt'), 'utf8')).toBe('one\ntwo\nthree\n');
+    expect(existsSync(join(h.cwd, 'node_modules', 'dep.js'))).toBe(true);
+  });
+
+  it('createPullRequest makes no commit of its own: a dirty tree is restored, not pushed', async () => {
+    const { home, repo } = setup();
+    const bare = tempDir('aidev-ws-bare-');
+    dirs.push(bare);
+    sh(bare, 'init', '-q', '--bare');
+    sh(repo, 'remote', 'add', 'origin', bare);
+    const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
+    const h = await ws.create({ taskId: 'np1', repoPath: repo });
+    writeFileSync(join(h.cwd, 'work.txt'), 'w\n');
+    await ws.commit(h, 'work');
+    const head = sh(h.cwd, 'rev-parse', 'HEAD');
+    writeFileSync(join(h.cwd, 'artifact.txt'), 'gate output\n');
+    writeFileSync(join(h.cwd, 'a.txt'), 'rewritten\n');
+    await ws.createPullRequest(h, { title: 'T', body: 'B' });
+    expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(head);
+    expect(sh(bare, 'rev-parse', 'refs/heads/aidev/np1')).toBe(head);
+    expect(existsSync(join(h.cwd, 'artifact.txt'))).toBe(false);
+  });
+
+  it('records baseBranch (checked-out branch, explicit branch base, undefined when detached)', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    expect((await ws.create({ taskId: 'bb1', repoPath: repo })).baseBranch).toBe('main');
+    sh(repo, 'branch', 'develop');
+    expect((await ws.create({ taskId: 'bb2', repoPath: repo, baseRef: 'develop' })).baseBranch).toBe('develop');
+    expect((await ws.create({ taskId: 'bb3', repoPath: repo, baseRef: 'HEAD' })).baseBranch).toBeUndefined();
+    sh(repo, 'checkout', '-q', '--detach');
+    expect((await ws.create({ taskId: 'bb4', repoPath: repo })).baseBranch).toBeUndefined();
+  });
+
+  it('commit fails when baseRef is no longer an ancestor of HEAD', async () => {
+    const { home, repo } = setup();
+    writeFileSync(join(repo, 'b.txt'), 'b\n');
+    sh(repo, 'add', '-A');
+    sh(repo, 'commit', '-qm', 'second');
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'an1', repoPath: repo });
+    sh(h.cwd, 'reset', '-q', '--hard', 'HEAD~1');
+    writeFileSync(join(h.cwd, 'c.txt'), 'c\n');
+    await expect(ws.commit(h, 'm')).rejects.toThrow(/no longer an ancestor/);
+  });
+
+  it('compare link uses base...branch when the base is known', () => {
+    expect(compareUrlFromRemote('git@github.com:o/r.git', 'aidev/x', 'release/1.0')).toBe('https://github.com/o/r/compare/release/1.0...aidev/x?expand=1');
   });
 });
 
@@ -262,6 +334,7 @@ describe('GitWorkspace hardening', () => {
     const ws = new GitWorkspace({ home });
     const h = await ws.create({ taskId: 'r1', repoPath: repo });
     renameSync(join(h.cwd, 'a.txt'), join(h.cwd, 'b.txt'));
+    await ws.commit(h, 'rename');
     const d = await ws.diff(h);
     expect(d.files.sort()).toEqual(['a.txt', 'b.txt']);
     expect(d.linesChanged).toBe(6);
@@ -338,7 +411,7 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
     expect(sh(repo, 'rev-list', '--count', `main..${task.branch}`)).not.toBe('0');
     expect(readFileSync(join(task.worktreePath!, 'hello.txt'), 'utf8')).toBe('hi\n');
     expect(sh(bare, 'show', `${task.branch}:hello.txt`)).toBe('hi');
-    expect(task.prUrl).toBe(`https://github.com/acme/demo/compare/aidev/${t.id}?expand=1`);
+    expect(task.prUrl).toBe(`https://github.com/acme/demo/compare/main...aidev/${t.id}?expand=1`);
     db.close();
   });
 });

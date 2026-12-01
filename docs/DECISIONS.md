@@ -125,3 +125,13 @@ Các quyết định bổ sung cho `docs/SPEC.md`. Khi spec chưa rõ: chọn ph
 - **D-81 — Môi trường của gate.** Tiến trình gate không nhận các biến chứa bí mật (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `TYPESAFE_API_KEY`, `TYPESAFE_API_URL`, `GH_TOKEN`, `GITHUB_TOKEN`).
 - **D-82 — Cảnh báo `.aidev/` chưa commit.** Khi tạo task, nếu `.aidev/` của repo có thay đổi chưa commit thì API trả `warnings` và UI hiển thị; task vẫn dùng bản đã commit (D-46).
 - **D-83 — Worktree không có dependency.** Worktree mới không có `node_modules`; lệnh gate phải tự cài dependency nếu cần (ví dụ `npm ci && npm test`).
+
+## Sửa sau review tích hợp
+
+- **D-84 — Vòng không thay đổi gì.** Sau IMPLEMENTING, nếu diff đã commit so với `baseRef` rỗng → vòng fail với finding "no changes were made" (bỏ qua gate/review), theo luật vòng/kẹt thông thường. Không bao giờ review hay tạo PR với diff rỗng.
+- **D-85 — File do gate tạo ra.** `diff()` chỉ tính thay đổi đã commit (`baseRef..HEAD`). `Workspace.restore?()` (`git reset --hard HEAD` + `git clean -fd`, không `-x` nên giữ file bị ignore) được gọi sau mỗi lần chạy G1/G2 và trước khi tạo PR; audit `workspace_restored` liệt kê file bị bỏ khi khác rỗng. `createPullRequest` không tự commit nữa (cây bẩn thì restore trước).
+- **D-86 — Tắt orchestrator.** `shutdown()` abort task đang chạy, dispose gate session (giết cây tiến trình gate), không ghi trạng thái cuối và không chạy task mới; lần khởi động sau `recover()` đánh dấu `interrupted`.
+- **D-87 — Lý do kết thúc.** Thêm `config_error` (gates.yaml/skill không hợp lệ), `workspace_error` (lỗi git: tạo worktree, commit, restore, HEAD lệch, baseRef không còn là tổ tiên), `pr_error` (push/tạo PR). `internal_error` chỉ cho lỗi ngoài dự kiến. Danh sách xuất ra ở `END_REASONS`.
+- **D-88 — Lịch sử git.** G0 chặn `git stash` (trừ `list`/`show`), `git reset` tới thứ khác HEAD (cho phép `git reset`, `--hard`, `-- <paths>`, `HEAD <paths>`), `git commit --amend`, `rebase`, `cherry-pick`, `merge`. Trước mỗi commit của vòng, kiểm tra `baseRef` vẫn là tổ tiên của HEAD, nếu không → `workspace_error`.
+- **D-89 — Tool khi lập plan.** Pha plan của Claude chỉ có `Read`, `Glob`, `Grep`, `TodoWrite` (`tools`/`allowedTools`); `Bash`, `PowerShell` và tool ghi nằm trong `disallowedTools`.
+- **D-90 — Nhánh base của PR.** `WorkspaceHandle.baseBranch` = nhánh đang checkout ở repo khi tạo worktree (hoặc `baseRef` nếu là tên nhánh; không có khi detached). Dùng cho `gh pr create --base` và link `compare/<base>...<branch>?expand=1`.

@@ -39,6 +39,12 @@ export const CLAUDE_DEFAULT_TOOLS: readonly string[] = [
 /** Tools removed in the plan phase (D-01: the plan must not change files). */
 export const CLAUDE_WRITE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 
+/** The only tools available in the plan phase: read-only, no shell (D-89). */
+export const CLAUDE_PLAN_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep', 'TodoWrite'];
+
+/** Shell tools; also disallowed in the plan phase so stray build artifacts cannot fail G_PLAN (D-89). */
+export const CLAUDE_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell'];
+
 export interface ClaudeProviderOptions {
   model?: string;
   /** Default 'dontAsk' (see file header). */
@@ -114,8 +120,9 @@ export class ClaudeProvider implements AgentProvider {
   /** The SDK options for one run (exposed for tests and diagnostics). */
   buildOptions(input: AgentRunInput, ctl: { abortController: AbortController; onBlocked: (b: G0BlockedCall) => void; stderr: (s: string) => void }): Options {
     const o = this.options;
-    const tools = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
     const phase = parsePhaseMarker(input.prompt)?.phase;
+    const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
+    const tools = phase === 'plan' ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : configured;
     const guard = createG0Guard({ ...o.g0, worktree: input.cwd });
     return {
       ...o.extraOptions,
@@ -125,7 +132,7 @@ export class ClaudeProvider implements AgentProvider {
       permissionPrompts: 'none',
       tools,
       allowedTools: tools,
-      ...(phase === 'plan' ? { disallowedTools: [...CLAUDE_WRITE_TOOLS] } : {}),
+      ...(phase === 'plan' ? { disallowedTools: [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] } : {}),
       mcpServers: {},
       strictMcpConfig: true,
       settingSources: o.settingSources ?? ['user', 'project'],

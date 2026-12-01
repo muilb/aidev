@@ -12,10 +12,15 @@ export interface WorkspaceHandle {
   branch: string;
   /** Commit/ref the branch was created from; diffs are computed against it. */
   baseRef: string;
+  /**
+   * The branch checked out in repoPath when the worktree was created (or the explicit base if it
+   * names a branch); undefined when detached. Used as the PR base / compare base (D-90).
+   */
+  baseBranch?: string;
 }
 
 export interface DiffResult {
-  /** Unified diff text vs baseRef. */
+  /** Unified diff text of the committed task branch vs baseRef (`baseRef..HEAD`; uncommitted changes are not included). */
   patch: string;
   files: string[];
   /** Added + removed lines. */
@@ -40,9 +45,18 @@ export interface Workspace {
   create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
   /** Stage everything and commit on the task branch. Returns null sha when there was nothing to commit. */
   commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }>;
-  /** Diff of the task branch (including uncommitted changes) vs baseRef. */
+  /** Committed changes of the task branch vs baseRef (`baseRef..HEAD`). Uncommitted/untracked files are ignored (D-85). */
   diff(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<DiffResult>;
-  /** Push branch and open a PR via `gh`, or fall back to a compare link. Never pushes main/develop. */
+  /**
+   * Discard everything not committed on the task branch: `git reset --hard HEAD` + `git clean -fd`
+   * (ignored files such as node_modules are kept). Returns the discarded paths (porcelain-style
+   * status entries). Called by the orchestrator after G1/G2 so gate artifacts never reach a commit (D-85).
+   */
+  restore?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<{ discarded: string[] }>;
+  /**
+   * Push branch and open a PR via `gh` (base = handle.baseBranch when known), or fall back to a compare
+   * link. Never pushes main/develop and never creates a commit of its own (a dirty tree is restored first).
+   */
   createPullRequest(
     handle: WorkspaceHandle,
     input: { title: string; body: string },

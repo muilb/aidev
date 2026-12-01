@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  END_REASONS,
+  GatesConfigError,
   fakeScenario,
   gateEnvError,
   gateFail,
@@ -17,7 +19,7 @@ let h: Harness;
 afterEach(() => h?.close());
 
 const PLAN: FakeTurn = { finalText: '1. do it' };
-const IMPL: FakeTurn = { finalText: 'done', usage: { inputTokens: 10, outputTokens: 5 } };
+const IMPL: FakeTurn = { files: { 'src/a.ts': 'export const a = 1;\n' }, finalText: 'done', usage: { inputTokens: 10, outputTokens: 5 } };
 const PASS: FakeTurn = { finalText: reviewJson('pass') };
 const failReview = (message: string): FakeTurn => ({
   finalText: reviewJson('fail', [{ file: 'src/a.ts', line: 1, severity: 'major', message }]),
@@ -347,7 +349,7 @@ describe('Orchestrator — queue, recovery, skills', () => {
 
   it('unknown explicit skill → FAILED', async () => {
     h = createHarness();
-    expect(await h.run({ skill: 'nope' })).toMatchObject({ state: 'FAILED', endReason: 'internal_error' });
+    expect(await h.run({ skill: 'nope' })).toMatchObject({ state: 'FAILED', endReason: 'config_error' });
   });
 });
 
@@ -506,5 +508,89 @@ describe('Orchestrator — review fixes', () => {
     const task = await h.run();
     expect(stopResult).toBe(false);
     expect(task).toMatchObject({ state: 'PR_CREATED', prKind: 'pr' });
+  });
+});
+
+describe('Orchestrator — integration review fixes', () => {
+  it('no changes at all → failed round with "no changes were made"; never reviewed (D-84)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: [{ finalText: 'nothing' }, IMPL], review: PASS } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(implementPrompts(h)[1]).toContain('no changes were made');
+    expect(h.gates.calls.filter((c) => c.stage === 'g1')).toHaveLength(1); // gates skipped in round 1
+    expect(h.reviewer.calls.filter((c) => c.phase === 'review')).toHaveLength(1);
+  });
+
+  it('an agent that never changes anything gets stuck, and no PR is created', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: { finalText: 'nothing' }, review: PASS } } });
+    expect(await h.run()).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+    expect(h.workspace.pullRequests).toHaveLength(0);
+  });
+
+  it('files written by gates are restored away and audited (D-85)', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      gates: {
+        stages: {
+          g1: (input) => {
+            writeFileSync(join(input.workspace.cwd, 'lcov.info'), 'x');
+            writeFileSync(join(input.workspace.cwd, 'src/a.ts'), 'reformatted');
+            return [gatePass('lint')];
+          },
+        },
+      },
+    });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    const restored = ofType(h.events, 'workspace_restored');
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ stage: 'g1', iteration: 1 });
+    expect(restored[0]!.discarded.sort()).toEqual(['lcov.info', 'src/a.ts']);
+    expect(existsSync(join(task.worktreePath!, 'lcov.info'))).toBe(false);
+    expect(readFileSync(join(task.worktreePath!, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
+    expect(h.gates.calls.find((c) => c.stage === 'g4')!.input.diff!.files).toEqual(['src/a.ts']);
+  });
+
+  it('collaborator failures get specific end reasons (D-87)', async () => {
+    expect(END_REASONS).toEqual(expect.arrayContaining(['config_error', 'workspace_error', 'pr_error', 'internal_error']));
+    const cases: [string, (hh: Harness) => void, string][] = [
+      ['commit', (hh) => (hh.workspace.commit = async () => { throw new Error('index.lock exists'); }), 'workspace_error'],
+      ['restore', (hh) => (hh.workspace.restore = async () => { throw new Error('reset failed'); }), 'workspace_error'],
+      ['create', (hh) => (hh.workspace.create = async () => { throw new Error('worktree add failed'); }), 'workspace_error'],
+      ['pr', (hh) => (hh.workspace.createPullRequest = async () => { throw new Error('push rejected'); }), 'pr_error'],
+      ['gates config', (hh) => (hh.gates.init = async () => { throw new GatesConfigError('bad yaml'); }), 'config_error'],
+      ['gates other', (hh) => (hh.gates.init = async () => { throw new Error('boom'); }), 'internal_error'],
+    ];
+    for (const [name, patch, reason] of cases) {
+      h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+      patch(h);
+      const task = await h.run();
+      expect(task, name).toMatchObject({ state: 'FAILED', endReason: reason });
+      h.close();
+    }
+    h = createHarness();
+  });
+
+  it('shutdown(): aborts the running task without a terminal state and starts nothing new (D-86)', async () => {
+    h = createHarness({ provider: { phases: { plan: { hang: true } } } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: h.project.id, description: 'b' });
+    await new Promise<void>((res) => {
+      const off = h.orchestrator.subscribe((e) => {
+        if (e.type === 'agent_prompt') {
+          off();
+          res();
+        }
+      });
+    });
+    await h.orchestrator.shutdown();
+    expect(h.tasks.get(a.id)!.state).toBe('PLANNING');
+    expect(h.tasks.get(b.id)!.state).toBe('CREATED');
+    expect(ofType(h.events, 'task_finished')).toHaveLength(0);
+    expect(h.gates.disposed).toBe(1);
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'c' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.tasks.get(c.id)!.state).toBe('CREATED');
+    await h.orchestrator.whenIdle();
   });
 });

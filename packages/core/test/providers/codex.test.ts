@@ -260,7 +260,7 @@ describe('CodexProvider', () => {
         tasks,
         projects,
         audit,
-        implementer: new FakeProvider({ phases: { plan: { finalText: '1. do it' }, implement: { finalText: 'done' } } }),
+        implementer: new FakeProvider({ phases: { plan: { finalText: '1. do it' }, implement: { files: { 'a.txt': 'a\n' }, finalText: 'done' } } }),
         reviewer: new CodexProvider({ env: {} }),
         gates: new FakeGateRunner(),
         workspace: new FakeWorkspace({ rootDir: join(home, 'wt') }),

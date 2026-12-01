@@ -137,6 +137,19 @@ describe('G0 deny rules on lexed commands', () => {
       'git reflog expire --expire=now --all',
       'git gc --prune=now',
       'git tag -d v1',
+      'git stash',
+      'git stash push -m x',
+      'git stash pop',
+      'git reset --hard HEAD~1',
+      'git reset --soft abc123',
+      'git reset origin/main',
+      'git reset HEAD~2 -- src/a.ts',
+      'git commit --amend -m x',
+      'git commit -a --amend --no-edit',
+      'git rebase main',
+      'git rebase -i HEAD~3',
+      'git cherry-pick abc123',
+      'git merge main',
     ];
     for (const c of deny) expect(verdict(bash(c)), c).toBe('denylist');
     const allow = [
@@ -152,6 +165,14 @@ describe('G0 deny rules on lexed commands', () => {
       'git tag',
       'git log --oneline -5',
       'git add -A && git commit -m wip',
+      'git stash list',
+      'git stash show -p',
+      'git reset',
+      'git reset --hard',
+      'git reset --hard HEAD',
+      'git reset -- src/a.ts',
+      'git reset HEAD src/a.ts',
+      'git reset src/a.ts',
     ];
     for (const c of allow) expect(bash(c), c).toEqual({ allowed: true });
   });

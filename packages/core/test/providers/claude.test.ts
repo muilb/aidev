@@ -205,6 +205,23 @@ describe('ClaudeProvider options', () => {
     expect(sdk.calls[0]!.options.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'NotebookEdit']));
   });
 
+  it('plan phase: read-only tools only, no Bash/PowerShell (D-89)', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', '1. plan');
+    };
+    await run({ prompt: `${phaseMarker('plan', 0)}\nPlan it` });
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.allowedTools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell']));
+    sdk.script = async function* () {
+      yield fx.success('s', 'done');
+    };
+    await run({ prompt: `${phaseMarker('implement', 1)}\nDo it` });
+    expect(sdk.calls[1]!.options.tools).toContain('Bash');
+    expect(sdk.calls[1]!.options.disallowedTools).toBeUndefined();
+  });
+
   it('passes model / maxTurns / extra G0 rules through', async () => {
     sdk.script = async function* (o) {
       const r = await callPreToolUse(o, 'Bash', { command: 'npm publish' }, 'x');

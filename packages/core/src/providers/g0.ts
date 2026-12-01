@@ -40,17 +40,17 @@ export const DEFAULT_DENYLIST: readonly DenyRule[] = [
   {
     id: 'git-push-protected',
     description: 'git push to main/master/develop',
-    pattern: /\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*?(?:\s|:|\/)(?:main|master|develop)(?=$|[\s;&|:'"])/i,
+    pattern: /\bgit(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+push\b[^;&|\n]*?(?:\s|:|\/)(?:main|master|develop)(?=$|[\s;&|:'"])/i,
   },
   {
     id: 'git-force-push',
     description: 'git force push',
-    pattern: /\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(?:\s--force(?:-with-lease|-if-includes)?\b|\s-[a-zA-Z]*f[a-zA-Z]*\b|\s\+\S+)/i,
+    pattern: /\bgit(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+push\b[^;&|\n]*(?:\s--force(?:-with-lease|-if-includes)?\b|\s-[a-zA-Z]*f[a-zA-Z]*\b|\s\+\S+)/i,
   },
   {
     id: 'git-config-global',
     description: 'changing global/system git config',
-    pattern: /\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*\s--(?:global|system)\b/i,
+    pattern: /\bgit(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+config\b[^;&|\n]*\s--(?:global|system)\b/i,
   },
   {
     id: 'pipe-to-shell',
@@ -223,7 +223,8 @@ interface ShellSegment {
 }
 
 /** Minimal POSIX-ish shell lexer: quotes, escapes, `;` `&&` `||` `|` `&` newlines, redirects. */
-export function splitShellCommand(command: string): ShellSegment[] {
+export function splitShellCommand(command: string, opts: { backslashEscapes?: boolean } = {}): ShellSegment[] {
+  const escapes = opts.backslashEscapes ?? true;
   const segments: ShellSegment[] = [];
   let seg: ShellSegment = { words: [], redirects: [] };
   let word = '';
@@ -254,13 +255,13 @@ export function splitShellCommand(command: string): ShellSegment[] {
     } else if (c === '"') {
       let j = i + 1;
       while (j < command.length && command[j] !== '"') {
-        if (command[j] === '\\' && j + 1 < command.length) j++;
+        if (escapes && command[j] === '\\' && j + 1 < command.length) j++;
         word += command[j];
         j++;
       }
       inWord = true;
       i = j;
-    } else if (c === '\\' && i + 1 < command.length && command[i + 1] !== '\n') {
+    } else if (escapes && c === '\\' && i + 1 < command.length && command[i + 1] !== '\n') {
       word += command[i + 1];
       inWord = true;
       i++;
@@ -326,7 +327,10 @@ export class G0Guard {
     this.path = this.win ? nodePath.win32 : nodePath.posix;
     this.ci = options.caseInsensitive ?? (platform === 'win32' || platform === 'darwin');
     this.realpath = options.realpath ?? ((p) => realpathSync.native(p));
-    this.denylist = [...(options.denylist ?? DEFAULT_DENYLIST), ...(options.extraDenylist ?? [])].map(compileRule);
+    this.denylist = [
+      ...(options.denylist ?? DEFAULT_DENYLIST).map((r, i) => compileRule(r, i)),
+      ...(options.extraDenylist ?? []).map((r, i) => compileRule(r, i)),
+    ];
     this.protectedPaths = [...(options.protectedPaths ?? DEFAULT_PROTECTED_PATHS), ...(options.extraProtectedPaths ?? [])];
     this.protectedRes = this.protectedPaths.map((g) => globToRegExp(g, this.ci));
     this.root = this.path.resolve(options.worktree);
@@ -357,7 +361,8 @@ export class G0Guard {
       if (hit) return { allowed: false, rule: 'denylist', ruleId: rule.id, reason: `command matches denylist rule "${rule.id}" (${rule.description})` };
     }
     let dir: string | undefined = cwd;
-    for (const seg of splitShellCommand(command)) {
+    // Windows paths use backslashes; treat them literally there (PowerShell / cmd semantics).
+    for (const seg of splitShellCommand(command, { backslashEscapes: !this.win })) {
       let words = [...seg.words];
       while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift();
       while (words.length && WRAPPERS.has(words[0]!.toLowerCase())) {

@@ -108,6 +108,12 @@ describe('G0 denylist (shell)', () => {
     expect(g.check('Bash', { command: 'npm test' }).allowed).toBe(true);
   });
 
+  it('matches an invalid regex from settings literally instead of throwing', () => {
+    const g = createG0Guard({ worktree: wt, extraDenylist: ['rm -rf ((('] });
+    expect(g.check('Bash', { command: 'rm -rf (((' }).allowed).toBe(false);
+    expect(g.check('Bash', { command: 'rm -rf x' }).allowed).toBe(true);
+  });
+
   it('replaces the default list when denylist is given', () => {
     const g = createG0Guard({ worktree: wt, denylist: [] });
     expect(g.check('Bash', { command: 'sudo ls' }).allowed).toBe(true);

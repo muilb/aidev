@@ -1,0 +1,55 @@
+import { Link } from 'react-router-dom';
+import { Empty, ErrorNote, Page, StateBadge } from '../components';
+import { useLoad, useTaskListEvents } from '../hooks';
+import { api } from '../lib/api';
+import { formatDateTime, truncate } from '../lib/format';
+
+export function TasksPage() {
+  const tasks = useLoad(() => api.tasks());
+  useTaskListEvents(tasks.reload);
+  return (
+    <Page
+      title="Tasks"
+      actions={
+        <Link className="btn primary" to="/new" data-testid="tasks-new-button">
+          New task
+        </Link>
+      }
+    >
+      <ErrorNote error={tasks.error} />
+      {tasks.data && tasks.data.length === 0 && <Empty>No tasks yet. Create one to get started.</Empty>}
+      {tasks.data && tasks.data.length > 0 && (
+        <div className="card flush">
+          <table className="table" data-testid="task-list">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Task</th>
+                <th>Repository</th>
+                <th>State</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tasks.data.map((t) => (
+                <tr key={t.id} data-testid="task-row" data-task-id={t.id} data-state={t.state}>
+                  <td className="muted">{t.seq}</td>
+                  <td>
+                    <Link to={`/tasks/${t.id}`} data-testid="task-link">
+                      {truncate(t.description.split('\n')[0] ?? '', 90)}
+                    </Link>
+                  </td>
+                  <td className="muted">{t.projectName}</td>
+                  <td>
+                    <StateBadge state={t.state} testId="task-row-state" />
+                  </td>
+                  <td className="muted small">{formatDateTime(t.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Page>
+  );
+}

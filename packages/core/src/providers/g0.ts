@@ -186,10 +186,19 @@ const CD_COMMANDS = new Set(['cd', 'pushd', 'set-location', 'sl', 'chdir']);
 
 // ------------------------------------------------------------------ helpers
 
+/** A user-supplied string that is not a valid regex is matched literally (never throws). */
+function toRegExp(source: string): RegExp {
+  try {
+    return new RegExp(source, 'i');
+  } catch {
+    return new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  }
+}
+
 function compileRule(r: DenyRuleInput, i: number): DenyRule {
-  if (typeof r === 'string') return { id: `custom-${i + 1}`, pattern: new RegExp(r, 'i'), description: r };
+  if (typeof r === 'string') return { id: `custom-${i + 1}`, pattern: toRegExp(r), description: r };
   if (r instanceof RegExp) return { id: `custom-${i + 1}`, pattern: r, description: r.source };
-  const pattern = typeof r.pattern === 'string' ? new RegExp(r.pattern, 'i') : r.pattern;
+  const pattern = typeof r.pattern === 'string' ? toRegExp(r.pattern) : r.pattern;
   return { id: r.id ?? `custom-${i + 1}`, pattern, description: r.description ?? pattern.source };
 }
 

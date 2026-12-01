@@ -178,7 +178,23 @@ Không làm "agent tự nhắn tin tự do" như demo: cách đó tốn token, k
 | **Base bị dịch** (PR của A đã merge) | Thêm bước tự động `rebase` cho các session khác, chạy lại G1/G2. Nếu xung đột thì quay về agent với findings là danh sách file xung đột. |
 | **Thông tin chéo** (review của A thấy lỗi ở code chung mà B cũng dùng) | Đề xuất *handoff* khi review A có finding ở file mà B cũng sửa. **Người dùng bấm duyệt** thì finding đó được chèn vào prompt lượt sau của B. Có ghi audit. |
 
-Chế độ *architect + peers* (một task cha chia thành nhiều task con có contract chung) để làm sau cùng và dựa trên đúng 4 cơ chế trên.
+### Session điều phối (coordinator)
+
+Có hai tầng điều phối khác nhau. UI phải hiện rõ cả hai:
+
+| Tầng | Là gì | Ra quyết định kiểu gì |
+|---|---|---|
+| **Orchestrator** (trong một session) | Code của aidev (máy trạng thái, flow engine) | Tất định: chạy bước, chạy gate, fork/join, quay vòng khi fail |
+| **Coordinator session** (trên nhiều session) | Một session đặc biệt, agent `@coordinator` (Opus, **chỉ đọc**) | **Đề xuất**: chia epic thành các session con, đặt thứ tự phụ thuộc, khớp finding với session liên quan, viết brief cho session kế tiếp |
+
+Quy tắc: **coordinator đề xuất, harness thực thi, bạn duyệt.**
+
+- Coordinator không ghi code và không trực tiếp gửi lệnh cho agent khác. Nó chỉ tạo *đề xuất* có cấu trúc: `split`, `depends_on`, `stack`, `handoff`, `brief`.
+- Đề xuất ảnh hưởng tới code hoặc tới thứ tự chạy (stack, handoff) phải được bạn duyệt, hoặc khớp một quy tắc tự động bạn đã bật. Harness thực thi bằng đúng các cơ chế ở bảng trên.
+- Các sự kiện tất định (cùng sửa một file, lock, base bị dịch) do harness **phát hiện**. Coordinator chỉ thêm gợi ý nên xử lý thế nào.
+- Dữ liệu: `tasks.parent_task_id` (session con thuộc coordinator nào) và `task_deps(task_id, depends_on, kind: after|stack)`. Scheduler không khởi động session có phụ thuộc chưa xong.
+- Coordinator chạy theo sự kiện (một session con đổi trạng thái, có finding mới), không chạy liên tục, để chi phí thấp. Mỗi lần chạy là một lượt ngắn, đầu vào là tóm tắt trạng thái các session con, **không phải transcript**.
+- UI *Live board*: dải trên cùng là coordinator nối tới các session con (kèm nhãn phụ thuộc như "stacked on #12" hay "waits for #17"). Swimlane có hàng `@coordinator` (giao brief, kiểm tra contract ở Join, nghiệm thu kết quả) và hàng `orchestrator` (code của aidev). Cột phải là luồng quyết định, mỗi mục có nhãn nguồn: COORDINATOR, HARNESS DETECTED hoặc HARNESS RULE.
 
 ## 5b. Nhiều agent và GitHub Copilot
 

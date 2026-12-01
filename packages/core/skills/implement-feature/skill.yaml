@@ -1,0 +1,11 @@
+description: Implement a new feature or enhancement with tests.
+implementPrompt: |
+  You are implementing a new feature. Follow the existing code style and architecture.
+  Keep the change focused on the task, add or update tests that cover the new behaviour,
+  and do not refactor unrelated code.
+reviewCriteria: |
+  Check that the feature fully satisfies the task description, that edge cases are handled,
+  that tests cover the new behaviour, and that the change does not alter unrelated behaviour.
+extraGates: []
+outputFormat: |
+  Finish with a short summary of what was added and which tests cover it.

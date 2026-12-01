@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
-import { formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { errorHint, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
 const GATE_NAMES: Record<string, string> = {
@@ -16,6 +17,16 @@ const ROLE_NAMES: Record<string, string> = { implementer: 'Claude', reviewer: 'C
 const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing' };
 
 const statusIcon = (s: string) => (s === 'pass' ? '✅' : s === 'fail' ? '❌' : '⚠️');
+
+export function HintLine({ message }: { message: string }) {
+  const hint = errorHint(message);
+  if (!hint) return null;
+  return (
+    <div className="small hint-line" data-testid="error-hint" data-kind={hint.kind}>
+      {hint.text} {hint.link && <Link to={hint.link}>Open Settings</Link>}
+    </div>
+  );
+}
 
 function Findings({ findings }: { findings: FindingView[] }) {
   if (findings.length === 0) return <p className="muted small">No findings.</p>;
@@ -99,6 +110,7 @@ function AgentEntryView({ e }: { e: AgentEntry }) {
       return (
         <div className="entry entry-error" data-testid="agent-error">
           <span className="chip chip-bad">error</span> {e.message}
+          <HintLine message={e.message} />
         </div>
       );
     case 'done':
@@ -217,7 +229,27 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
           </div>
         </Card>
       );
+    case 'restored':
+      return (
+        <details className="tl-note muted small" data-testid="timeline-item" data-kind="restored">
+          <summary>
+            Discarded {plural(item.discarded.length, 'file')} left by {item.stage === 'pr' ? 'the final check' : `gates (${item.stage.toUpperCase()})`}
+          </summary>
+          <ul className="plain mono small">
+            {item.discarded.map((f, i) => (
+              <li key={i}>{f}</li>
+            ))}
+          </ul>
+        </details>
+      );
     case 'diff':
+      if (item.files.length === 0 && item.patch.trim() === '') {
+        return (
+          <Card kind="diff" tone="bad" ts={item.ts} title="No changes were made in this round">
+            <p className="small muted">The agent did not change any file, so this round counts as failed and the gates and the review were skipped.</p>
+          </Card>
+        );
+      }
       return (
         <Card kind="diff" ts={item.ts} title="Diff" meta={`${plural(item.files.length, 'file')} · ${plural(item.linesChanged, 'line')} · `}>
           {item.truncated && <p className="alert alert-wait small">The diff was truncated because it is very large.</p>}

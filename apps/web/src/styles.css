@@ -297,3 +297,5 @@ details[open] > summary::before { content: '▼'; }
   .tasks-table td, .tasks-table td:nth-child(3) { display: block; padding: 0; border: 0; min-width: 0; }
   .tasks-table td.task-cell { order: -1; flex: 1 1 100%; font-weight: 600; }
 }
+.hint-line { margin-top: 4px; }
+.hint-line a { font-weight: 600; }

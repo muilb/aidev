@@ -4,6 +4,7 @@ import {
   FileSkillRegistry,
   GitWorkspace,
   Orchestrator,
+  type OrchestratorDeps,
   ProjectStore,
   ScriptGateRunner,
   TaskStore,
@@ -58,6 +59,8 @@ export interface AppContext {
   sseHeartbeatMs?: number;
   /** Open SSE connections, ended on shutdown. */
   sse: Set<SseConnection>;
+  /** The collaborators the orchestrator was built with (for wiring tests). */
+  deps: OrchestratorDeps;
 }
 
 export function defaultWebDist(): string {
@@ -86,8 +89,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       settings,
     });
 
-  const orchestrator = new Orchestrator(
-    {
+  const deps: OrchestratorDeps = {
       tasks,
       projects,
       audit,
@@ -98,13 +100,12 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       workspace: providers.fakeMode ? new FakeModeWorkspace({ home: aidevHome(env) }) : new GitWorkspace({ home: aidevHome(env) }),
       decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
-    },
-    { maxIterations: settings.get().defaultMaxIterations },
-  );
+  };
+  const orchestrator = new Orchestrator(deps, { maxIterations: settings.get().defaultMaxIterations });
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();
 
-  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set() };
+  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set(), deps };
 
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1024 * 1024 });
 
@@ -148,9 +149,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     for (const c of [...ctx.sse]) c.close();
   });
   app.addHook('onClose', async () => {
-    // A task still running is not stopped (that would record `user_stop`): it is left as-is, the process
-    // exits, and recover() marks it FAILED `interrupted` on the next start (D-07). The DB stays open for it.
-    if (orchestrator.runningTaskId() || orchestrator.queuedTaskIds().length > 0) return;
+    // D-86: abort the running task and kill its gate process tree without recording a terminal state;
+    // recover() marks it FAILED `interrupted` on the next start (D-07).
+    await orchestrator.shutdown();
     try {
       db.close();
     } catch {

@@ -1,0 +1,184 @@
+import { GitWorkspace, JevDecider, FallbackDecider } from '@aidev/core';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from './app.js';
+import { SettingsAwareClaudeProvider } from './providers.js';
+
+const LOCAL = { origin: 'http://localhost:5173' };
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+}
+
+function makeRepo(dir: string, files: Record<string, string> = {}): string {
+  mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@example.com');
+  git(dir, 'config', 'user.name', 't');
+  git(dir, 'config', 'commit.gpgsign', 'false');
+  writeFileSync(join(dir, 'README.md'), '# test\n');
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(join(dir, name, '..'), { recursive: true });
+    writeFileSync(join(dir, name), content);
+  }
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'init');
+  return dir;
+}
+
+async function until<T>(fn: () => Promise<T | undefined | false> | T | undefined | false, ms = 20000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timeout waiting for condition');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe('composition (fake agents, real gates and git)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-cmp-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const gateScript = (name: string, extra = '') =>
+    `${extra}console.log(JSON.stringify({ gate: '${name}', status: 'pass', summary: '${name} ran', findings: [] }));\n`;
+
+  it('runs committed gates and skill extraGates; gate artifacts never reach the pushed branch', async () => {
+    const repo = makeRepo(join(tmp, 'repo'), {
+      '.aidev/gates.yaml': ['gates:', '  quick:', '    - { name: quick-script, run: "node gates/quick.js", timeout: 60 }', '  full:', '    - { name: full-script, run: "node gates/full.js", timeout: 60 }', 'loop: { max_iterations: 3 }', ''].join('\n'),
+      'gates/quick.js': gateScript('quick-script', "require('fs').writeFileSync('gate-artifact.tmp', 'x');\n"),
+      'gates/full.js': gateScript('full-script'),
+      'gates/extra.js': gateScript('extra-script'),
+    });
+    const bare = join(tmp, 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    git(repo, 'remote', 'add', 'origin', bare);
+    mkdirSync(join(tmp, 'home', 'skills', 'with-gate'), { recursive: true });
+    writeFileSync(
+      join(tmp, 'home', 'skills', 'with-gate', 'skill.yaml'),
+      ['description: skill with an extra gate', 'implementPrompt: do it', 'reviewCriteria: be strict', 'extraGates:', '  - { name: extra-script, run: "node gates/extra.js", timeout: 60 }', ''].join('\n'),
+    );
+    const { app, ctx } = await buildApp({ env, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const projectId = (await app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: LOCAL })).json().project.id as string;
+      const created = await app.inject({ method: 'POST', url: '/api/tasks', payload: { projectId, description: 'gates', skill: 'with-gate' }, headers: LOCAL });
+      const id = created.json().task.id as string;
+      // queued/created task: effective max iterations comes from the committed gates.yaml
+      expect(created.json().task.effectiveMaxIterations).toBe(3);
+      const task = await until(() => {
+        const t = ctx.tasks.get(id)!;
+        return t.state === 'PR_CREATED' || t.state === 'FAILED' ? t : undefined;
+      });
+      expect(task.state).toBe('PR_CREATED');
+      const history = (await app.inject({ method: 'GET', url: `/api/tasks/${id}/history` })).json().events as { type: string; data: any }[];
+      const gates = new Set(history.filter((e) => e.type === 'gate_results').flatMap((e) => e.data.results.map((r: { gate: string }) => r.gate)));
+      expect(gates).toContain('quick-script');
+      expect(gates).toContain('full-script');
+      expect(gates).toContain('extra-script');
+      expect(gates).toContain('integrity');
+      expect(history.some((e) => e.type === 'workspace_restored' && e.data.discarded.some((p: string) => p.includes('gate-artifact.tmp')))).toBe(true);
+      const files = git(bare, 'ls-tree', '-r', '--name-only', `aidev/${id}`);
+      expect(files).toContain('src/hello.txt');
+      expect(files).not.toContain('gate-artifact.tmp');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('shutdown kills the running gate process and the next start marks the task interrupted', async () => {
+    const pidFile = join(tmp, 'gate.pid');
+    const repo = makeRepo(join(tmp, 'repo'), {
+      '.aidev/gates.yaml': ['gates:', '  quick:', `    - { name: slow, run: "node gates/slow.js ${JSON.stringify(pidFile).slice(1, -1)}", timeout: 120 }`, ''].join('\n'),
+      'gates/slow.js': "require('fs').writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);\n",
+    });
+    const first = await buildApp({ env, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    const projectId = (await first.app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: LOCAL })).json().project.id as string;
+    const id = (await first.app.inject({ method: 'POST', url: '/api/tasks', payload: { projectId, description: 'slow gate' }, headers: LOCAL })).json().task.id as string;
+    const pid = Number(await until(() => (existsSync(pidFile) ? readFileSync(pidFile, 'utf8') : undefined)));
+    expect(alive(pid)).toBe(true);
+    await first.app.close();
+    await until(() => !alive(pid));
+
+    const second = await buildApp({ env, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const t = (await second.app.inject({ method: 'GET', url: `/api/tasks/${id}` })).json().task;
+      expect(t.state).toBe('FAILED');
+      expect(t.endReason).toBe('interrupted');
+    } finally {
+      await second.app.close();
+    }
+  });
+});
+
+describe('real-mode wiring (no SDK calls)', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-real-'));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('composes Claude + Codex, GitWorkspace and the decider from the environment', async () => {
+    const env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+    const a = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      expect(a.ctx.fakeMode).toBeNull();
+      expect(a.ctx.deps.implementer.id).toBe('claude');
+      expect(a.ctx.deps.reviewer.id).toBe('codex');
+      expect(a.ctx.deps.workspace).toBeInstanceOf(GitWorkspace);
+      expect(a.ctx.deps.decider).toBeInstanceOf(FallbackDecider);
+    } finally {
+      await a.app.close();
+    }
+    const b = await buildApp({ env: { ...env, TYPESAFE_API_KEY: 'k', TYPESAFE_API_URL: 'https://jev.example.invalid/v1' }, fakeMode: null, webDist: null });
+    try {
+      expect(b.ctx.deps.decider).toBeInstanceOf(JevDecider);
+    } finally {
+      await b.app.close();
+    }
+  });
+
+  it('passes the Settings denylist to the Claude provider G0 hook', async () => {
+    const { app, ctx } = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp }, fakeMode: null, webDist: null });
+    try {
+      const implementer = ctx.deps.implementer as SettingsAwareClaudeProvider;
+      const cwd = join(tmp, 'wt');
+      mkdirSync(cwd);
+      const check = async (command: string) => {
+        const options = implementer.current().buildOptions(
+          { cwd, prompt: '<!-- aidev:phase=implement iteration=1 -->\nx', signal: new AbortController().signal },
+          { abortController: new AbortController(), onBlocked: () => {}, stderr: () => {} },
+        );
+        const hook = options.hooks!.PreToolUse![0]!.hooks[0]!;
+        const out = (await hook(
+          { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, tool_use_id: 't1', session_id: 's', transcript_path: '' } as never,
+          't1',
+          { signal: new AbortController().signal },
+        )) as { hookSpecificOutput?: { permissionDecision?: string } };
+        return out.hookSpecificOutput?.permissionDecision;
+      };
+      expect(await check('terraform destroy -auto-approve')).toBeUndefined();
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['terraform\\s+destroy'] } });
+      expect(await check('terraform destroy -auto-approve')).toBe('deny');
+      expect(await check('ls -la')).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+});

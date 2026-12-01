@@ -1,4 +1,6 @@
-import { loadGatesConfig, type Orchestrator, type Project, type Task } from '@aidev/core';
+import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type Task } from '@aidev/core';
+
+import { committedGatesConfig } from './projects.js';
 
 export interface TaskView extends Task {
   projectName: string | null;
@@ -15,7 +17,12 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
   let effective = task.maxIterations ?? undefined;
   if (effective === undefined) {
     try {
-      effective = (await loadGatesConfig(task.worktreePath ?? project?.path ?? '')).maxIterations;
+      // Started tasks: the config the task actually uses (worktree = committed files). Queued: HEAD of the repo, not the working copy.
+      effective = task.worktreePath
+        ? (await loadGatesConfig(task.worktreePath)).maxIterations
+        : project
+          ? (await committedGatesConfig(project.path))?.maxIterations
+          : undefined;
     } catch {
       // no readable gates.yaml: the default applies
     }

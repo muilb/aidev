@@ -5,7 +5,7 @@ import { useLoad, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { outcomeLabel, reasonLabel } from '../lib/format';
 import { isTerminal, type Task } from '../lib/types';
-import { Timeline } from '../Timeline';
+import { HintLine, Timeline } from '../Timeline';
 
 function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
   const [rejecting, setRejecting] = useState(false);
@@ -208,6 +208,7 @@ export function TaskDetailPage() {
         <div className={`alert ${t.state === 'FAILED' ? 'alert-bad' : 'alert-wait'}`} data-testid="end-reason">
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${t.endDetail})` : ''}
+          <HintLine message={t.endDetail ?? ''} />
         </div>
       )}
       {model.warnings.length > 0 && (

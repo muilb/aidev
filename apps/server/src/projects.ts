@@ -1,4 +1,4 @@
-import { cleanEnv } from '@aidev/core';
+import { cleanEnv, parseGatesConfig, type GatesConfig } from '@aidev/core';
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -49,4 +49,18 @@ export async function aidevWarnings(repoPath: string): Promise<string[]> {
     dirty = (await git(repoPath, ['cat-file', '-e', 'HEAD:.aidev/gates.yaml'])).code !== 0;
   }
   return dirty ? [AIDEV_DIR_WARNING] : [];
+}
+
+/** `.aidev/gates.yaml` as committed at HEAD (never the working copy), or null when absent/invalid. */
+export async function committedGatesConfig(repoPath: string): Promise<GatesConfig | null> {
+  return new Promise((res) => {
+    execFile('git', ['show', 'HEAD:.aidev/gates.yaml'], { cwd: repoPath, env: cleanEnv(), timeout: 20_000, windowsHide: true }, (err, stdout) => {
+      if (err) return res(null);
+      try {
+        res(parseGatesConfig(String(stdout)));
+      } catch {
+        res(null);
+      }
+    });
+  });
 }

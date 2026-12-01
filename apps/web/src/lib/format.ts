@@ -58,13 +58,33 @@ const REASONS: Record<string, string> = {
   agent_error: 'The agent reported an error',
   agent_timeout: 'The agent timed out',
   review_parse_error: 'The review could not be parsed',
-  gate_env_error: 'A gate failed because of the environment',
-  plan_gate_failed: 'The plan did not pass its gate',
-  interrupted: 'The server restarted while the task was running',
+  gate_env_error: 'A gate could not run because of the environment (missing tool, bad command) after retries',
+  plan_gate_failed: 'The plan did not pass its gate (it was empty, or files changed during planning)',
+  interrupted: 'The server was stopped or restarted while the task was running; start the task again',
+  config_error: 'Invalid .aidev/gates.yaml or skill file: fix it, commit it, and start a new task',
+  workspace_error: 'A git operation in the task worktree failed (create, commit, restore, or the branch moved)',
+  pr_error: 'Pushing the branch or creating the pull request failed; the branch is kept in the worktree',
   internal_error: 'Internal error',
   user_stop: 'Stopped by the user',
   pr_rejected: 'The PR was rejected',
 };
+
+export const KNOWN_REASONS = Object.keys(REASONS);
+
+export interface ErrorHint {
+  kind: 'quota' | 'auth';
+  text: string;
+  /** Route to link to, if any. */
+  link?: string;
+}
+
+/** D-55: agent errors start with `quota:` or `auth:`. */
+export function errorHint(message: string | null | undefined): ErrorHint | undefined {
+  const m = message?.trimStart().toLowerCase() ?? '';
+  if (m.startsWith('quota:')) return { kind: 'quota', text: 'Usage limit reached. Wait for the limit to reset, or switch to an API key.' };
+  if (m.startsWith('auth:')) return { kind: 'auth', text: 'Not logged in. Check the sign-in status in Settings.', link: '/settings' };
+  return undefined;
+}
 
 export function reasonLabel(reason: string | null | undefined): string {
   return reason ? (REASONS[reason] ?? reason) : '';

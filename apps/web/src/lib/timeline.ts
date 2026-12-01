@@ -37,6 +37,7 @@ export type TimelineItem =
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
   | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
+  | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
   | (Base & { kind: 'review'; attempt: number; verdict?: 'pass' | 'fail'; findings: FindingView[]; parseError?: string })
   | (Base & { kind: 'finding_check'; finding: FindingView; resolved: boolean; reason?: string })
@@ -177,6 +178,8 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         truncated: !!d.truncated,
         patch: d.diff?.patch ?? '',
       });
+    case 'workspace_restored':
+      return addItem(m, it, { ...base, kind: 'restored', stage: d.stage, discarded: (d.discarded ?? []) as string[] });
     case 'decider_error':
       return addItem(m, it, { ...base, kind: 'info', title: `Decider error (${d.call}), fallback used`, detail: d.error });
     case 'finding_check':

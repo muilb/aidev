@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
-import { formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
+import { errorHint, KNOWN_REASONS, formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
 import { applyEvent, applyEvents, emptyTimeline, latestDiff } from './timeline';
 import type { WireEvent } from './types';
 
@@ -108,5 +109,27 @@ describe('formatters', () => {
     expect(m.warnings).toEqual(['.aidev/ has uncommitted changes']);
     const fin = m.sections[0]!.items.find((i) => i.kind === 'finished');
     expect(fin && fin.kind === 'finished' && fin.pr?.url).toBe('file:///r#b');
+  });
+
+  it('labels every end reason exported by core (fails when the lists diverge)', () => {
+    const src = readFileSync(new URL('../../../../packages/core/src/types.ts', import.meta.url), 'utf8');
+    const block = /export const END_REASONS = \[([\s\S]*?)\] as const/.exec(src)![1]!;
+    const reasons = [...block.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!);
+    expect(reasons.length).toBeGreaterThan(10);
+    expect([...KNOWN_REASONS].sort()).toEqual([...reasons].sort());
+    for (const r of reasons) expect(reasonLabel(r), r).not.toBe(r);
+  });
+
+  it('gives hints for quota and auth errors only', () => {
+    expect(errorHint('quota: usage limit reached')?.kind).toBe('quota');
+    expect(errorHint('auth: not logged in')).toMatchObject({ kind: 'auth', link: '/settings' });
+    expect(errorHint('something else')).toBeUndefined();
+    expect(errorHint(null)).toBeUndefined();
+  });
+
+  it('records restored files in the timeline', () => {
+    n = 0;
+    const m = applyEvents(emptyTimeline, [ev('workspace_restored', { iteration: 1, stage: 'g1', discarded: ['?? a.tmp'] })]);
+    expect(m.sections[0]!.items[0]).toMatchObject({ kind: 'restored', discarded: ['?? a.tmp'] });
   });
 });

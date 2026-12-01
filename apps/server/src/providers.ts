@@ -27,11 +27,15 @@ export interface Providers {
 }
 
 /** Builds a fresh ClaudeProvider per turn so the current denylist setting is honoured. */
-class SettingsAwareClaudeProvider implements AgentProvider {
+export class SettingsAwareClaudeProvider implements AgentProvider {
   readonly id = 'claude' as const;
   constructor(private readonly settings: SettingsStore) {}
+  /** The provider for the next turn, configured from the current settings (exposed so wiring can be tested without the SDK). */
+  current(): ClaudeProvider {
+    return new ClaudeProvider({ g0: { extraDenylist: this.settings.get().denylist } });
+  }
   run(input: AgentRunInput) {
-    return new ClaudeProvider({ g0: { extraDenylist: this.settings.get().denylist } }).run(input);
+    return this.current().run(input);
   }
 }
 

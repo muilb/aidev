@@ -61,10 +61,13 @@ export class FakeModeWorkspace implements Workspace {
   diff(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<DiffResult> {
     return this.inner.diff(handle, opts);
   }
+  restore(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<{ discarded: string[] }> {
+    return this.inner.restore(handle, opts);
+  }
   async createPullRequest(handle: WorkspaceHandle, input: { title: string; body: string }, opts?: WorkspaceCallOptions): Promise<PullRequestResult> {
     const url = await remoteUrl(handle.repoPath);
     if (url !== null && !isLocalRemote(url)) {
-      await this.inner.commit(handle, input.title, opts);
+      await this.inner.restore(handle, opts); // same as the real path: uncommitted files are never part of the PR (D-85)
       return {
         kind: 'compare',
         url: `${pathToFileURL(handle.repoPath).href}#${handle.branch}`,

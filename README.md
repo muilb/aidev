@@ -55,10 +55,10 @@ Dùng với Claude/Codex thật: đăng nhập (mục 5) rồi chạy `pnpm dev`
 
 1. Bạn đăng ký một git repo local (**Projects**) và tạo task (**New task**) kèm mô tả.
 2. aidev tạo một `git worktree` riêng cho task, trên branch `aidev/<taskId>`.
-3. **Claude** lập plan, rồi implement trong worktree.
+3. **Claude** lập plan (chỉ đọc: có `Read`, `Glob`, `Grep`, `TodoWrite`, không có `Bash` và không ghi được file, D-89), rồi implement trong worktree.
 4. **Gate** (script do bạn viết + gate có sẵn) chạy sau mỗi lần implement. Gate fail thì findings được đưa lại cho Claude.
 5. **Codex (GPT)** review diff ở chế độ read-only, trả JSON gồm `verdict` và `findings`. Findings vượt ngưỡng thì quay lại Claude.
-6. Khi mọi gate và review đạt, aidev push branch `aidev/<taskId>` và tạo PR bằng `gh` nếu được; không thì trả link compare, hoặc chỉ giữ branch nếu không có remote. Cả ba trường hợp đều kết thúc ở state `PR_CREATED`; UI ghi rõ kết quả nào (mục 8).
+6. Khi mọi gate và review đạt, aidev push branch `aidev/<taskId>` và tạo PR bằng `gh` nếu được; không thì trả link compare, hoặc chỉ giữ branch nếu không có remote. PR / link compare dùng **nhánh base là nhánh đang checkout trong repo lúc task bắt đầu** (không cố định `main`; repo ở trạng thái detached HEAD thì để `gh` chọn base mặc định) (D-90). Cả ba trường hợp đều kết thúc ở state `PR_CREATED`; UI ghi rõ kết quả nào (mục 8).
 
 ### Kiến trúc
 
@@ -93,6 +93,7 @@ Bất kỳ state nào ─────> STOPPED (Stop, hoặc Reject PR)
 | G4 | trước PR | số dòng thay đổi so với `pre_pr.max_diff_lines` |
 
 - Một vòng = một lần IMPLEMENTING. Số vòng tối đa: giá trị của task, nếu không có thì `loop.max_iterations` trong `gates.yaml`, nếu không có thì mặc định trong Settings (ban đầu 5) (D-23, D-24).
+- **Vòng không thay đổi gì** (diff đã commit so với điểm bắt đầu rỗng) được tính là một vòng fail với finding `no changes were made`; gate và review bị bỏ qua, và aidev không bao giờ review hay tạo PR với diff rỗng (D-84).
 - Loop bị coi là kẹt (`stuck`) khi hai vòng fail liên tiếp có cùng tập findings (D-09).
 - Mỗi lúc chỉ chạy một task; task tạo thêm được xếp hàng FIFO (D-06).
 - Mặc định chạy tự động hoàn toàn. Duyệt Plan và duyệt PR là tùy chọn theo từng task.
@@ -143,7 +144,7 @@ pnpm dev
 
 Dòng này in ra **trước** khi hai server sẵn sàng; đợi thêm dòng `VITE vX ready` và `aidev listening on http://127.0.0.1:4317` (log JSON), rồi mở **http://localhost:5173**. Kiểm tra nhanh API: `http://127.0.0.1:4317/api/meta` trả `{"name":"aidev","fake":false,"fakeMode":null}` (fake mode: `"fake":true,"fakeMode":"pass"`).
 
-`Ctrl+C` dừng cả hai tiến trình. pnpm in thêm `ELIFECYCLE` / `ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL ... SIGTERM` lúc dừng; đó là bình thường.
+`Ctrl+C` dừng cả hai tiến trình (cả cây tiến trình con). Nếu đang có task chạy, server abort agent và kill cây tiến trình của gate đang chạy, **không** ghi trạng thái cuối cho task; lần khởi động sau task đó thành `FAILED` (`interrupted`) (D-86, D-07). pnpm in thêm `ELIFECYCLE` / `ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL ... SIGTERM` lúc dừng; đó là bình thường.
 
 ### Chế độ chạy thường: `pnpm build` + `pnpm start`
 
@@ -323,7 +324,7 @@ Trang chi tiết task ở `/tasks/<id>`.
 - **Duyệt Plan** (bật ở New task): task dừng ở `AWAITING_PLAN_APPROVAL`. **Approve** để implement; **Reject…** (bắt buộc nhận xét) để Claude lập plan lại theo nhận xét, không tính vào số vòng (D-04).
 - **Duyệt PR** (bật ở New task): task dừng ở `AWAITING_PR_APPROVAL` khi mọi gate và review đạt, trước khi push. **Approve** để push/tạo PR; **Reject…** đưa task sang `STOPPED` (`pr_rejected`), giữ branch và worktree.
 - **Stop** dừng task (`STOPPED`, `user_stop`) và kill các tiến trình gate đang chạy; dừng task đang xếp hàng cũng cho `STOPPED`. Từ lúc bắt đầu tạo PR, Stop không còn tác dụng (server trả 409) và task đi tiếp tới `PR_CREATED` (D-41). Worktree không bị xóa.
-- **Tắt server khi task đang chạy** (kể cả đang chờ duyệt): lần khởi động sau task đó thành `FAILED` (`interrupted`), không tự resume (D-07). Task còn đang xếp hàng (`CREATED`) được xếp hàng lại và tự chạy.
+- **Tắt server khi task đang chạy** (`Ctrl+C`/SIGTERM, kể cả đang chờ duyệt): agent bị abort, tiến trình gate bị kill, task không được ghi trạng thái cuối; lần khởi động sau task đó thành `FAILED` (`interrupted`), không tự resume (D-86, D-07). Task còn đang xếp hàng (`CREATED`) được xếp hàng lại và tự chạy.
 
 ---
 
@@ -339,7 +340,8 @@ Gate là các lệnh khai báo trong **`.aidev/gates.yaml`** ở gốc repo đí
 4. **Schema strict:** key lạ, sai kiểu, hoặc key để trống giá trị (ví dụ `max_diff_lines:` hay `quick:` không có gì phía sau) làm task `FAILED` ngay đầu task (mục 13). Muốn bỏ một mục thì xóa hẳn key đó.
 5. Lệnh `run` chạy qua shell của hệ điều hành (`cmd.exe` trên Windows), thư mục làm việc là **worktree**. Để chạy mọi nơi, hãy gọi script Node: `node scripts/check.mjs`.
 6. Worktree là checkout mới: **không có `node_modules`** hay thư mục build; aidev không tự cài dependency (D-83). Lệnh gate phải tự cài nếu cần, ví dụ `npm ci && npm test`.
-7. Gate **không** nhận các biến bí mật `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `TYPESAFE_API_KEY`, `TYPESAFE_API_URL`, `GH_TOKEN`, `GITHUB_TOKEN` (`SCRUBBED_ENV_VARS` trong `packages/core/src/gates/scriptGate.ts`). Mọi biến khác của tiến trình aidev vẫn được truyền. Gate cần token thì cấp bằng cách khác (file cấu hình của công cụ ngoài `.aidev`, hoặc biến tên khác). Đừng chạy gate không đáng tin.
+7. **File gate tạo ra bị bỏ sau khi gate chạy.** Sau mỗi lần chạy G1/G2 (và trước khi tạo PR), aidev chạy `git reset --hard HEAD` + `git clean -fd` trong worktree: mọi thay đổi chưa commit và file chưa theo dõi (báo cáo, file tạm, cache không bị gitignore) bị xóa, và audit ghi `workspace_restored` kèm danh sách. Vì vậy gate được ghi file thoải mái nhưng **không được trông chờ file đó còn lại** cho gate sau hay cho lần chạy sau; file bị gitignore (như `node_modules`) được giữ. Artifact không bao giờ vào commit hay PR (D-85).
+8. Gate **không** nhận các biến bí mật `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `TYPESAFE_API_KEY`, `TYPESAFE_API_URL`, `GH_TOKEN`, `GITHUB_TOKEN` (`SCRUBBED_ENV_VARS` trong `packages/core/src/gates/scriptGate.ts`). Mọi biến khác của tiến trình aidev vẫn được truyền. Gate cần token thì cấp bằng cách khác (file cấu hình của công cụ ngoài `.aidev`, hoặc biến tên khác). Đừng chạy gate không đáng tin.
 
 ### Định dạng `.aidev/gates.yaml`
 
@@ -551,6 +553,7 @@ Jev (TypeSafe AI) là bộ ra quyết định phụ gọi qua HTTP. **Mặc đ�
 - **Codex review read-only:** `sandbox_mode` read-only, `approval_policy=never`, tắt mạng và web search, áp dụng cả khi resume (D-16, D-59, D-68).
 - **Audit log** (`audit_events`): chỉ ghi thêm (trigger SQLite chặn UPDATE/DELETE), mỗi dòng có `hash_prev` và `hash` tạo chuỗi hash toàn cục. Ghi prompt, event của agent, tool call bị chặn, kết quả gate (kèm hash script), lần gọi Jev, quyết định duyệt, usage. **Verify chain** (`GET /api/audit/verify`) kiểm tra chuỗi; **Export JSONL** (`GET /api/audit/export`) xuất theo bộ lọc. Không phát hiện được việc xóa các dòng cuối cùng (D-27, D-44).
 - **Server chỉ cho localhost.** Bind `127.0.0.1`; từ chối `Host` không phải localhost/127.0.0.1/[::1] (chống DNS rebinding) và request POST/PUT/PATCH/DELETE có `Origin` không phải localhost trên cổng của server hoặc `AIDEV_DEV_PORT` (D-15, D-73). API **không có xác thực**: mọi tiến trình trên máy bạn đều gọi được; đừng đưa ra mạng (reverse proxy, port-forward).
+- **Pha plan chỉ đọc (D-89).** Ở pha plan, Claude chỉ có `Read`, `Glob`, `Grep`, `TodoWrite`; `Bash`, `PowerShell` và mọi tool ghi bị tắt. G0 còn chặn các lệnh viết lại lịch sử git (`git stash`, `git commit --amend`, `rebase`, `cherry-pick`, `merge`, `git reset` tới ref khác HEAD) (D-88).
 - **Timeout agent:** mỗi lượt agent tối đa 30 phút, quá thì task `FAILED` (`agent_timeout`) (D-18).
 
 ---
@@ -569,7 +572,7 @@ Trang task hiện lý do kết thúc bằng chữ; mã lý do (cột đầu) n�
 | Projects: `path must be the repository root (...)` | Bạn nhập thư mục con; dùng đường dẫn trong ngoặc |
 | Projects: `repository has no commits yet ...` | `git add -A && git commit -m init` |
 | Projects: `this repository is already registered` (409) | Repo đã có trong Projects |
-| `internal_error` ngay đầu task, chi tiết `.aidev/gates.yaml: invalid config` hoặc `invalid YAML` | `gates.yaml` sai schema (key lạ, sai kiểu, key để trống). Sửa theo dòng `→ at gates.quick[0]...`, **commit**, tạo task mới |
+| `config_error` (*Invalid .aidev/gates.yaml or skill file*), chi tiết `.aidev/gates.yaml: invalid config` hoặc `invalid YAML` | `gates.yaml` sai schema (key lạ, sai kiểu, key để trống). Sửa theo dòng `→ at gates.quick[0]...`, **commit**, tạo task mới |
 | Banner cảnh báo `.aidev/` ở trang task, hoặc chỉ thấy gate `integrity` | `.aidev/` có thay đổi chưa commit (mục 9). Commit rồi tạo task mới |
 | `integrity` fail: `Protected .aidev/** files changed` / `Gate script ... was modified` | Agent (hoặc bạn, trong worktree khi task đang chạy) đã đổi `.aidev/**` hoặc script gate |
 | Gate báo `command not found` / thiếu module | Worktree không có `node_modules`; cho lệnh gate tự cài dependency (mục 9) |
@@ -579,8 +582,11 @@ Trang task hiện lý do kết thúc bằng chữ; mã lý do (cột đầu) n�
 | `review_parse_error` | Codex không trả JSON review hợp lệ, kể cả sau một lần hỏi lại. Thử lại; kiểm tra đăng nhập Codex |
 | `plan_gate_failed` | Plan rỗng, hoặc PLANNING đã sửa file. Tạo task mới (D-22) |
 | `agent_timeout` | Một lượt agent quá 30 phút |
+| `workspace_error` | Một thao tác git trong worktree lỗi: tạo worktree, commit, restore, HEAD/branch bị đổi, hoặc điểm bắt đầu không còn là tổ tiên của HEAD (D-87, D-88). Xem chi tiết và audit; tạo task mới |
+| `pr_error` | Push hoặc tạo PR lỗi (remote từ chối, không có quyền...). Branch `aidev/<taskId>` vẫn nằm ở worktree; sửa remote/quyền rồi tạo task mới hoặc push tay (D-87) |
+| Vòng fail với finding `no changes were made` | Agent không sửa file nào. Hai vòng liên tiếp như vậy thành `stuck`. Làm rõ mô tả |
 | `interrupted` | Server bị tắt khi task đang chạy. Tạo task mới; worktree cũ vẫn ở `~/.aidev/worktrees/` |
-| `internal_error` (khác) | Lỗi ngoài dự kiến (`unknown skill`, `branch already exists`, ghi DB...). Xem chi tiết và audit |
+| `internal_error` (khác) | Lỗi thật sự ngoài dự kiến (ví dụ ghi DB). Xem chi tiết và audit; lỗi cấu hình, git và PR có mã riêng ở trên |
 | `user_stop` / `pr_rejected` | Bạn bấm Stop / Reject PR. Branch và worktree được giữ |
 | Server không lên: `EADDRINUSE` | Cổng `PORT` (mặc định 4317) bị chiếm. Đặt `PORT` khác |
 | Vite: `Port 5173 is already in use` | Đặt `AIDEV_DEV_PORT` khác |

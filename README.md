@@ -150,10 +150,10 @@ Dòng này in ra **trước** khi hai server sẵn sàng; đợi thêm dòng `VI
 
 ```bash
 pnpm build     # = pnpm -r build (core, server, web)
-pnpm start     # node apps/server/dist/index.js
+pnpm start     # node scripts/start.mjs (kiểm tra đã build rồi chạy server)
 ```
 
-Server phục vụ luôn giao diện đã build (`apps/web/dist`): mở **http://localhost:4317** (hoặc cổng `PORT`). Chưa build thì `pnpm start` báo `Cannot find module '.../apps/server/dist/index.js'`.
+Server phục vụ luôn giao diện đã build (`apps/web/dist`): mở **http://localhost:4317** (hoặc cổng `PORT`). Chưa build thì `pnpm start` báo `aidev is not built yet. Run `pnpm build` first` kèm danh sách file còn thiếu.
 
 ### Biến môi trường
 
@@ -602,7 +602,7 @@ Trang task hiện lý do kết thúc bằng chữ; mã lý do (cột đầu) n�
 | Vite: `Found another Vite dev process for this project` | Đã có một `pnpm dev` khác chạy từ cùng thư mục (dù khác cổng). Tắt nó trước |
 | UI báo `forbidden origin` / `forbidden host` | Bạn mở UI bằng host khác localhost hoặc ở cổng không phải `PORT`/`AIDEV_DEV_PORT`. Dùng URL ở mục 4 |
 | `AIDEV_FAKE must be one of: pass, fix-then-pass` | Giá trị `AIDEV_FAKE` sai |
-| `pnpm start`: `Cannot find module .../apps/server/dist/index.js` | Chưa chạy `pnpm build` |
+| `pnpm start`: `aidev is not built yet` | Chưa chạy `pnpm build` |
 | `pnpm install` lỗi biên dịch `better-sqlite3` | Thiếu công cụ build (mục 3) hoặc Node không được hỗ trợ (ví dụ Node 21) |
 | Đang `pnpm dev` mà mở `http://localhost:4317` thấy 404 hoặc giao diện cũ | Ở chế độ dev hãy mở cổng Vite (5173). Cổng API chỉ phục vụ bản build trong `apps/web/dist` (nếu có, có thể đã cũ) |
 

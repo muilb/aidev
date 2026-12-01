@@ -10,6 +10,7 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "dev": "node scripts/dev.mjs",
-    "smoke:real": "node scripts/smoke-real.mjs"
+    "smoke:real": "node scripts/smoke-real.mjs",
+    "start": "pnpm --filter @aidev/server start"
   }
 }

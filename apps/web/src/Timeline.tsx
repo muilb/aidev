@@ -272,9 +272,13 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
     case 'pr':
       return (
         <Card kind="pr" tone="ok" ts={item.ts} title={item.prKind === 'pr' ? 'Pull request created' : 'Branch pushed (compare link)'}>
-          <a href={item.url} target="_blank" rel="noreferrer" className="mono" data-testid="timeline-pr-link">
-            {item.url}
-          </a>
+          {/^https?:\/\//.test(item.url) ? (
+            <a href={item.url} target="_blank" rel="noreferrer" className="mono" data-testid="timeline-pr-link">
+              {item.url}
+            </a>
+          ) : (
+            <code data-testid="timeline-pr-link">{item.url}</code>
+          )}
           {item.note && <p className="muted small">{item.note}</p>}
         </Card>
       );

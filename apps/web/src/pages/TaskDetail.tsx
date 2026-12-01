@@ -169,9 +169,13 @@ export function TaskDetailPage() {
       {t.state === 'PR_CREATED' && t.prUrl && (
         <div className="alert alert-ok" data-testid="pr-result">
           {t.prKind === 'pr' ? 'Pull request created: ' : 'Branch pushed. Compare link: '}
-          <a href={t.prUrl} target="_blank" rel="noreferrer" data-testid="pr-link">
-            {t.prUrl}
-          </a>
+          {/^https?:\/\//.test(t.prUrl) ? (
+            <a href={t.prUrl} target="_blank" rel="noreferrer" data-testid="pr-link">
+              {t.prUrl}
+            </a>
+          ) : (
+            <code data-testid="pr-link">{t.prUrl}</code>
+          )}
         </div>
       )}
       {(t.state === 'FAILED' || t.state === 'STOPPED') && (

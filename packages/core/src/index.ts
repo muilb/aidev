@@ -5,10 +5,10 @@ export * from './paths.js';
 // Collaborator contracts
 export type * from './providers/types.js';
 export * from './providers/phase.js';
-export type * from './gates/types.js';
-export type * from './workspace/types.js';
-export type * from './decider/types.js';
-export type * from './skills/types.js';
+export * from './gates/index.js';
+export * from './workspace/index.js';
+export * from './decider/index.js';
+export * from './skills/index.js';
 
 // Providers
 export * from './providers/fake.js';

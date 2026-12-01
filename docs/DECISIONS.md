@@ -60,3 +60,25 @@ Các quyết định bổ sung cho `docs/SPEC.md`. Khi spec chưa rõ: chọn ph
 - **D-43 — Parse review dễ dãi hơn.** `file`/`line` null, thiếu, không phải số nguyên hoặc âm → `''`/`0`. Thử lần lượt mọi khối fence, rồi đoạn `{…}` ngoài cùng, rồi toàn bộ text; khối đầu tiên parse + validate được thì dùng.
 - **D-44 — Định dạng hash audit.** `hash = sha256(JSON.stringify([hash_prev, id, task_id, ts, actor, type, payload]))`, nên `task_id` null khác với chuỗi rỗng.
 - **D-45 — Lỗi ngoài dự kiến của orchestrator.** Nếu chính vòng chạy task ném lỗi (ví dụ ghi DB thất bại), task bị ép sang FAILED `internal_error` và ghi audit (`task_state` + `task_finished`). Mọi đường kết thúc task (kể cả dừng task đang xếp hàng và `recover()`) đều phát `task_finished`.
+
+## Bổ sung khi làm M6 (Decider, skill)
+
+- **D-31 — Schema Jev là giả định.** Không truy cập được tài liệu TypeSafe (proxy 403). Schema giả định (`{answer, confidence∈[0,1]}`, Bearer auth) gói trong `decider/jevAdapter.ts`. Không có URL mặc định: `JevDecider` chỉ bật khi có cả `TYPESAFE_API_KEY` và `TYPESAFE_API_URL` (https, hoặc http trên localhost); ngược lại dùng fallback và key không bị gửi đi đâu.
+- **D-32 — Gọi Jev.** Timeout 15s (race với fetch), abort/timeout/lỗi → fallback. Khi kiểm tra finding: đưa hunk của file có finding lên đầu rồi cắt 8000 ký tự; file của finding không có trong diff → bỏ qua Jev.
+- **D-33 — Quy tắc fallback chọn skill.** Từ khóa dạng fix*, *bug*, crash, regression, broken, exception, fail* → `fix-bug`; còn lại `implement-feature`; rồi tới skill đầu tiên.
+- **D-34 — Skill.** Tên skill = tên thư mục. Key lạ vẫn nạp nhưng có cảnh báo; skill sai schema bị bỏ qua kèm cảnh báo. Seed skill mẫu ghi dấu vào `<skills>/.seeded.json`, không ghi đè và không tạo lại skill người dùng đã xóa.
+- **D-35 — Chấp nhận câu trả lời Jev.** Chỉ khi hợp lệ, confidence trong [0,1] và ≥ 0.8. API key giữ trong field `#private`.
+
+## Bổ sung khi làm M3 (Workspace)
+
+- **D-46 — Worktree.** Nằm ở `<AIDEV_HOME>/worktrees/<taskId>`; `baseRef` lưu dạng sha; `repoPath` phải là thư mục gốc của repo. File chưa commit (kể cả `.aidev/`) không được mang sang worktree → `.aidev/gates.yaml` phải được commit.
+- **D-47 — Commit và diff.** Commit theo vòng dùng `--no-verify` và tắt gpgsign (gate mới là lớp kiểm tra); chỉ dùng danh tính `aidev <aidev@localhost>` khi repo chưa cấu hình. `diff` chạy `git add -A` trong worktree; rename tính là xóa + thêm. HEAD của worktree không phải `aidev/<taskId>` → commit/PR báo lỗi.
+- **D-48 — PR.** Chỉ push `aidev/<taskId>`, ưu tiên remote `origin`. `gh` lỗi sau khi push → trả link compare kèm `note`. Link compare không bao giờ chứa thông tin đăng nhập; remote không phân tích được → `<remote>#<branch>`. Không có remote → không push, trả `file://<repo>#aidev/<taskId>`.
+- **D-49 — Chạy git.** Môi trường sạch (bỏ các biến `GIT_*` chuyển hướng repo), không hỏi tương tác, ssh BatchMode, timeout 120s (local) / 300s (mạng), hỗ trợ abort.
+
+## Bổ sung khi làm M2 (Gate)
+
+- **D-50 — Exit code.** Chỉ exit 2 là `env_error`; mọi exit khác 0 (kể cả 127, bị kill) là `fail`; không spawn được là `env_error`. Exit code quyết định trạng thái, `status` trong JSON bị bỏ qua. JSON đọc từ toàn bộ stdout hoặc dòng không rỗng cuối cùng.
+- **D-51 — Timeout và retry.** Timeout tính là `fail` (mặc định 600s). `retry_on_flaky` chỉ chạy lại khi `fail`.
+- **D-52 — Mặc định khi thiếu gates.yaml.** G3: max_critical 0, max_major 0. G4: không giới hạn. gates.yaml sai schema (schema strict) → task FAILED. Cấu hình đọc một lần lúc bắt đầu task.
+- **D-53 — Chi tiết integrity.** Số test tính tổng trên các file test; marker skip/only/disabled đếm theo file test; file cấu hình lint/test nhận theo danh sách tên cố định; `.aidev/**` băm trực tiếp theo thư mục.

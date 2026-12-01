@@ -1,6 +1,6 @@
 import type { AuditLog } from '../audit/auditLog.js';
 import type { NewTaskInput, ProjectStore, Task, TaskStore } from '../db/stores.js';
-import type { Decider, SkillChoice } from '../decider/types.js';
+import type { Decider, FindingResolution, SkillChoice } from '../decider/types.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
 import type { AgentPhase } from '../providers/phase.js';
 import type { AgentEvent, AgentProvider } from '../providers/types.js';
@@ -10,7 +10,7 @@ import { isTerminalState } from '../types.js';
 import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
 import type { AgentRole, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, UsageTotals } from './events.js';
 import { findingSetKey } from './findings.js';
-import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt } from './prompts.js';
+import { DEFAULT_MAX_PATCH_CHARS, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
 import { assertTransition } from './stateMachine.js';
 
@@ -36,6 +36,8 @@ export interface OrchestratorConfig {
   agentTimeoutMs?: number;
   /** How many times a stage is re-run while a gate reports env_error (D-03). Default 2. */
   gateEnvRetries?: number;
+  /** Cap for a patch stored in audit events or embedded in prompts / Decider calls. Default 200 000 chars. */
+  maxPatchChars?: number;
 }
 
 export type ApprovalKind = 'plan' | 'pr';
@@ -63,8 +65,13 @@ interface RunContext {
   stop: AbortController;
   handle?: WorkspaceHandle;
   skill?: Skill;
+  gates?: GateSession;
   implementerSession?: string;
   usage: Record<AgentRole, UsageTotals>;
+  /** Set right before createPullRequest starts; from then on stop() is refused (D-41). */
+  prStarted?: boolean;
+  /** task_finished has been recorded. */
+  finished?: boolean;
 }
 
 interface PendingApproval {
@@ -114,6 +121,7 @@ export class Orchestrator {
       maxIterations: config.maxIterations ?? 5,
       agentTimeoutMs: config.agentTimeoutMs ?? 30 * 60 * 1000,
       gateEnvRetries: config.gateEnvRetries ?? 2,
+      maxPatchChars: config.maxPatchChars ?? DEFAULT_MAX_PATCH_CHARS,
     };
   }
 
@@ -167,9 +175,13 @@ export class Orchestrator {
     return { interrupted, queued };
   }
 
-  /** User stop: aborts the running task (→ STOPPED) or removes a queued one. Returns false if not found. */
+  /**
+   * User stop: aborts the running task (→ STOPPED) or removes a queued one.
+   * Returns false if the task is not running/queued, or once PR creation has begun (D-41).
+   */
   stop(taskId: string): boolean {
     if (this.current?.taskId === taskId) {
+      if (this.current.ctx?.prStarted) return false;
       this.current.stop.abort(new Error('stopped by user'));
       return true;
     }
@@ -237,7 +249,7 @@ export class Orchestrator {
     // Start asynchronously so createTask() returns before any transition happens.
     void Promise.resolve()
       .then(() => this.execute(taskId, stop))
-      .catch(() => undefined)
+      .catch((e: unknown) => this.forceFail(taskId, e))
       .finally(() => {
         this.current = undefined;
         this.kick();
@@ -270,11 +282,47 @@ export class Orchestrator {
       }
     } finally {
       if (this.pending?.taskId === taskId) this.pending = undefined;
+      // Release gate resources in every terminal state. The worktree is kept (D-04).
+      try {
+        await ctx.gates?.dispose?.();
+      } catch {
+        // best effort
+      }
     }
     this.record(
       { type: 'task_finished', taskId, state: ctx.state, reason: end?.reason, detail: end?.detail, iterations: ctx.iteration, usage: ctx.usage },
       'system',
     );
+    ctx.finished = true;
+  }
+
+  /** Last resort when execute() itself threw (e.g. the DB write of the terminal state failed): force FAILED. */
+  private forceFail(taskId: string, e: unknown): void {
+    const detail = `unexpected orchestrator error: ${errorMessage(e)}`;
+    try {
+      const t = this.deps.tasks.get(taskId);
+      if (t && !isTerminalState(t.state)) {
+        this.deps.tasks.update(taskId, { state: 'FAILED', endReason: 'internal_error', endDetail: detail });
+        this.record({ type: 'task_state', taskId, from: t.state, to: 'FAILED', iteration: t.iteration, reason: 'internal_error', detail }, 'system');
+      }
+      if (!this.current?.ctx?.finished) {
+        const ctx = this.current?.ctx;
+        this.record(
+          {
+            type: 'task_finished',
+            taskId,
+            state: 'FAILED',
+            reason: 'internal_error',
+            detail,
+            iterations: ctx?.iteration ?? t?.iteration ?? 0,
+            usage: ctx?.usage ?? { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
+          },
+          'system',
+        );
+      }
+    } catch {
+      // nothing more we can do; the task will be marked interrupted by recover() on next start
+    }
   }
 
   // ---------------------------------------------------------------- the loop
@@ -286,14 +334,16 @@ export class Orchestrator {
     this.transition(ctx, 'PLANNING');
     const project = deps.projects.get(task.projectId);
     if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
-    const handle = await deps.workspace.create({ taskId: task.id, repoPath: project.path });
+    const signal = ctx.stop.signal;
+    const handle = await deps.workspace.create({ taskId: task.id, repoPath: project.path }, { signal });
     ctx.handle = handle;
     deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd });
     this.record({ type: 'workspace_created', taskId: task.id, branch: handle.branch, cwd: handle.cwd, baseRef: handle.baseRef }, 'system');
     this.checkStopped(ctx);
 
     ctx.skill = await this.resolveSkill(ctx);
-    const gates = await deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [] });
+    const gates = await deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal });
+    ctx.gates = gates;
     const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
 
@@ -329,7 +379,7 @@ export class Orchestrator {
         'implement',
         implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings }),
       );
-      const { sha } = await deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`);
+      const { sha } = await deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal });
       this.record({ type: 'commit', taskId: task.id, iteration: ctx.iteration, sha }, 'system');
 
       const outcome = await this.checkIteration(ctx, gates, plan, openReviewFindings);
@@ -354,11 +404,18 @@ export class Orchestrator {
       const d = await this.waitForApproval(ctx, 'pr');
       if (!d.approved) throw new TaskEnd('STOPPED', 'pr_rejected', d.comment);
     }
-    const pr = await deps.workspace.createPullRequest(handle, {
-      title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
-      body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
-    });
-    deps.tasks.update(task.id, { prUrl: pr.url });
+    // Last chance for stop(); once PR creation starts, stop() returns false (D-41).
+    this.checkStopped(ctx);
+    ctx.prStarted = true;
+    const pr = await deps.workspace.createPullRequest(
+      handle,
+      {
+        title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
+        body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
+      },
+      { signal },
+    );
+    deps.tasks.update(task.id, { prUrl: pr.url, prKind: pr.kind });
     this.record({ type: 'pr_created', taskId: task.id, pr }, 'system');
     this.transition(ctx, 'PR_CREATED');
   }
@@ -381,10 +438,16 @@ export class Orchestrator {
     }
 
     let diff: DiffResult | undefined;
+    let cappedPatch = '';
     const getDiff = async () => {
       if (!diff) {
-        diff = await deps.workspace.diff(handle);
-        this.record({ type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff }, 'system');
+        diff = await deps.workspace.diff(handle, { signal: ctx.stop.signal });
+        const capped = truncateText(diff.patch, this.config.maxPatchChars);
+        cappedPatch = capped.text;
+        this.record(
+          { type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff: { ...diff, patch: capped.text }, truncated: capped.truncated },
+          'system',
+        );
       }
       return diff;
     };
@@ -392,10 +455,10 @@ export class Orchestrator {
     // SPEC §6.2: before calling GPT again, check that previous review findings were addressed.
     if (openReviewFindings.length > 0) {
       this.transition(ctx, 'VERIFYING_FINDINGS');
-      const { patch } = await getDiff();
+      await getDiff();
       const unresolved: Finding[] = [];
       for (const finding of openReviewFindings) {
-        const resolution = await deps.decider.isFindingResolved({ taskDescription: ctx.task.description, finding, diff: patch });
+        const resolution = await this.checkFinding(ctx, finding, cappedPatch);
         this.record(
           { type: 'finding_check', taskId: ctx.task.id, iteration: ctx.iteration, finding, resolution },
           resolution.source === 'jev' ? 'jev' : 'system',
@@ -408,7 +471,12 @@ export class Orchestrator {
     }
 
     this.transition(ctx, 'REVIEWING');
-    const review = await this.runReview(ctx, plan, (await getDiff()).patch);
+    await getDiff();
+    const review = await this.runReview(ctx, plan, cappedPatch);
+    // D-36: a "fail" verdict without findings must not slip through the threshold-based G3.
+    if (review.verdict === 'fail' && review.findings.length === 0) {
+      review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
+    }
     this.transition(ctx, 'G3');
     const g3 = await this.runGateStage(ctx, gates, 'g3', { review });
     if (g3.some((r) => r.status === 'fail')) {
@@ -465,17 +533,46 @@ export class Orchestrator {
     } else {
       const all = await deps.skills.list();
       if (all.length > 0) {
-        choice = await deps.decider.chooseSkill({
-          taskDescription: task.description,
-          options: all.map((s) => ({ name: s.name, description: s.description })),
-        });
+        try {
+          choice = await deps.decider.chooseSkill({
+            taskDescription: task.description,
+            options: all.map((s) => ({ name: s.name, description: s.description })),
+            signal: ctx.stop.signal,
+          });
+        } catch (e) {
+          // D-38: a Decider failure never fails the task; fall back to the first skill.
+          choice = { skill: all[0]!.name, source: 'fallback' };
+          this.record({ type: 'decider_error', taskId: task.id, call: 'chooseSkill', error: errorMessage(e), fallback: choice }, 'system');
+          this.checkStopped(ctx);
+        }
         // An invalid answer falls back to the first skill (safe default).
         skill = all.find((s) => s.name === choice!.skill) ?? all[0];
-        deps.tasks.update(task.id, { skill: skill!.name });
       }
     }
-    this.record({ type: 'skill_selected', taskId: task.id, skill: skill?.name ?? null, choice }, choice?.source === 'jev' ? 'jev' : 'system');
+    // `task.skill` keeps the request (NULL = Auto); the skill actually used goes to resolved_skill (D-39).
+    deps.tasks.update(task.id, { resolvedSkill: skill?.name ?? null });
+    this.record(
+      { type: 'skill_selected', taskId: task.id, skill: skill?.name ?? null, auto: !task.skill, choice },
+      choice?.source === 'jev' ? 'jev' : 'system',
+    );
     return skill;
+  }
+
+  /** Decider check for one finding; on a Decider error, record it and treat the finding as resolved (D-05, D-38). */
+  private async checkFinding(ctx: RunContext, finding: Finding, patch: string): Promise<FindingResolution> {
+    try {
+      return await this.deps.decider.isFindingResolved({
+        taskDescription: ctx.task.description,
+        finding,
+        diff: patch,
+        signal: ctx.stop.signal,
+      });
+    } catch (e) {
+      const fallback: FindingResolution = { resolved: true, source: 'fallback' };
+      this.record({ type: 'decider_error', taskId: ctx.task.id, call: 'isFindingResolved', error: errorMessage(e), fallback }, 'system');
+      this.checkStopped(ctx);
+      return fallback;
+    }
   }
 
   // ---------------------------------------------------------------- steps
@@ -488,7 +585,13 @@ export class Orchestrator {
     extra: Pick<GateStageInput, 'plan' | 'review' | 'diff'>,
   ): Promise<GateResult[]> {
     for (let attempt = 1; ; attempt++) {
-      const results = await gates.run(stage, { ...extra, taskId: ctx.task.id, iteration: ctx.iteration, workspace: ctx.handle! });
+      const results = await gates.run(stage, {
+        ...extra,
+        taskId: ctx.task.id,
+        iteration: ctx.iteration,
+        workspace: ctx.handle!,
+        signal: ctx.stop.signal,
+      });
       this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results }, 'gate');
       this.checkStopped(ctx);
       const envErrors = results.filter((r) => r.status === 'env_error');
@@ -506,7 +609,8 @@ export class Orchestrator {
       .flatMap((r) =>
         r.findings.length > 0
           ? r.findings.map((f) => ({ ...f, source: f.source ?? r.gate }))
-          : [{ file: '', line: 0, severity: 'major' as const, message: `${r.gate} failed: ${r.summary}`, source: r.gate }],
+          : // keepDigits: "5 tests failed" vs "4 tests failed" is progress, not a stuck loop (D-37).
+            [{ file: '', line: 0, severity: 'major' as const, message: `${r.gate} failed: ${r.summary}`, source: r.gate, keepDigits: true }],
       );
   }
 
@@ -534,11 +638,13 @@ export class Orchestrator {
     });
     aborted.catch(() => undefined);
 
-    const iterator = provider
-      .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal })
-      [Symbol.asyncIterator]();
+    let iterator: AsyncIterator<AgentEvent> | undefined;
     let done: Extract<AgentEvent, { type: 'done' }> | undefined;
     try {
+      // Inside try: a synchronous throw from run() must still clear the timer and listeners.
+      iterator = provider
+        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal })
+        [Symbol.asyncIterator]();
       while (!done) {
         const r = await Promise.race([iterator.next(), aborted]);
         if (r.done) break;
@@ -567,7 +673,7 @@ export class Orchestrator {
       if (onAbort) signal.removeEventListener('abort', onAbort);
       dispose();
       try {
-        void iterator.return?.()?.catch(() => undefined);
+        void iterator?.return?.()?.catch(() => undefined);
       } catch {
         // generator already finished or running; nothing to clean up
       }
@@ -633,6 +739,18 @@ export class Orchestrator {
     assertTransition(task.state, to);
     this.deps.tasks.update(task.id, { state: to, endReason: reason, endDetail: detail });
     this.record({ type: 'task_state', taskId: task.id, from: task.state, to, iteration: task.iteration, reason, detail }, 'system');
+    this.record(
+      {
+        type: 'task_finished',
+        taskId: task.id,
+        state: to,
+        reason,
+        detail,
+        iterations: task.iteration,
+        usage: { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
+      },
+      'system',
+    );
   }
 
   private record(body: OrchestratorEventBody, actor: Actor): void {

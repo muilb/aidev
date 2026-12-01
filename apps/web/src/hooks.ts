@@ -72,9 +72,11 @@ function reducer(model: TimelineModel, a: Action): TimelineModel {
   return a.type === 'reset' ? emptyTimeline : applyEvents(model, a.events);
 }
 
+export type StreamStatus = 'connecting' | 'live' | 'retrying' | 'complete';
+
 export interface TaskStream {
   model: TimelineModel;
-  connected: boolean;
+  status: StreamStatus;
 }
 
 /**
@@ -84,11 +86,12 @@ export interface TaskStream {
  */
 export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream {
   const [model, dispatch] = useReducer(reducer, emptyTimeline);
-  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState<StreamStatus>('connecting');
   const cb = useRef(onEvent);
   cb.current = onEvent;
   useEffect(() => {
     dispatch({ type: 'reset' });
+    setStatus('connecting');
     if (typeof EventSource === 'undefined') return;
     const es = new EventSource(`/api/tasks/${taskId}/events`);
     let buf: WireEvent[] = [];
@@ -101,22 +104,34 @@ export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream 
       dispatch({ type: 'events', events });
       cb.current?.();
     };
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
+    let finished = false;
+    es.onopen = () => setStatus('live');
+    es.onerror = () => {
+      // After task_finished the server ends the stream on purpose; do not reconnect.
+      if (finished) return;
+      setStatus('retrying');
+    };
     es.onmessage = (m) => {
+      let ev: WireEvent;
       try {
-        buf.push(JSON.parse(m.data) as WireEvent);
+        ev = JSON.parse(m.data) as WireEvent;
       } catch {
         return;
       }
+      buf.push(ev);
       timer ??= setTimeout(flush, 40);
+      if (ev.type === 'task_finished') {
+        finished = true;
+        es.close();
+        setStatus('complete');
+      }
     };
     return () => {
       clearTimeout(timer);
       es.close();
     };
   }, [taskId]);
-  return { model, connected };
+  return { model, status };
 }
 
 export function useMeta() {

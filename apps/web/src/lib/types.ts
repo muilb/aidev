@@ -33,6 +33,8 @@ export interface Task {
   prKind: 'pr' | 'compare' | null;
   pendingApproval: 'plan' | 'pr' | null;
   queued: boolean;
+  /** task override > gates.yaml > app default */
+  effectiveMaxIterations: number;
   createdAt: string;
   updatedAt: string;
 }

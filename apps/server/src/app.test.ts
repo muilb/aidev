@@ -5,8 +5,46 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type AppContext } from './app.js';
+import { isLocalRemote } from './workspace.js';
 
 const LOCAL = { origin: 'http://localhost:5173' };
+const SECRETS = {
+  ANTHROPIC_API_KEY: 'sk-ant-SECRETVALUE-aaaa1111',
+  OPENAI_API_KEY: 'sk-openai-SECRETVALUE-bbbb2222',
+  TYPESAFE_API_KEY: 'ts-SECRETVALUE-cccc3333',
+};
+
+/** Read an SSE response until it ends or `stop` returns true; returns the parsed `data:` payloads. */
+async function readSse(url: string, opts: { headers?: Record<string, string>; stop?: (e: { id: number; type: string }) => boolean } = {}) {
+  const ctl = new AbortController();
+  const res = await fetch(url, { headers: opts.headers, signal: ctl.signal });
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const out: { id: number; type: string }[] = [];
+  let ended = false;
+  outer: for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      ended = true;
+      break;
+    }
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+      if (line) {
+        const e = JSON.parse(line.slice(6));
+        out.push(e);
+        if (opts.stop?.(e)) break outer;
+      }
+    }
+  }
+  ctl.abort();
+  return { events: out, ended };
+}
 
 function makeRepo(dir: string): string {
   mkdirSync(dir, { recursive: true });
@@ -41,7 +79,7 @@ describe('server (fake mode)', () => {
     tmp = mkdtempSync(join(tmpdir(), 'aidev-srv-'));
     repo = makeRepo(join(tmp, 'repo'));
     ({ app, ctx } = await buildApp({
-      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp },
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, ...SECRETS },
       fakeMode: 'pass',
       fakeDelayMs: 0,
       webDist: null,
@@ -124,35 +162,19 @@ describe('server (fake mode)', () => {
     // SSE: full replay from audit, and resume with Last-Event-ID.
     await app.listen({ port: 0, host: '127.0.0.1' });
     const addr = app.server.address() as { port: number };
-    const readSse = async (headers: Record<string, string> = {}, query = ''): Promise<{ id: number; type: string }[]> => {
-      const ctl = new AbortController();
-      const res = await fetch(`http://127.0.0.1:${addr.port}/api/tasks/${id}/events${query}`, { headers, signal: ctl.signal });
-      expect(res.headers.get('content-type')).toContain('text/event-stream');
-      const reader = res.body!.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-      const out: { id: number; type: string }[] = [];
-      while (!out.some((e) => e.type === 'task_finished')) {
-        const { value, done: d } = await reader.read();
-        if (d) break;
-        buf += dec.decode(value, { stream: true });
-        let i;
-        while ((i = buf.indexOf('\n\n')) >= 0) {
-          const chunk = buf.slice(0, i);
-          buf = buf.slice(i + 2);
-          const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-          if (line) out.push(JSON.parse(line.slice(6)));
-        }
-      }
-      ctl.abort();
-      return out;
+    const base = `http://127.0.0.1:${addr.port}/api/tasks/${id}/events`;
+    const read = async (headers: Record<string, string> = {}, query = '') => {
+      const r = await readSse(base + query, { headers });
+      // the server ends the stream by itself once the task is finished
+      expect(r.ended).toBe(true);
+      return r.events;
     };
-    const full = await readSse();
+    const full = await read();
     expect(full.map((e) => e.id)).toEqual(ids);
     const half = ids[Math.floor(ids.length / 2)]!;
-    const rest = await readSse({ 'last-event-id': String(half) });
+    const rest = await read({ 'last-event-id': String(half) });
     expect(rest.map((e) => e.id)).toEqual(ids.filter((i) => i > half));
-    const viaQuery = await readSse({}, `?since=${half}`);
+    const viaQuery = await read({}, `?since=${half}`);
     expect(viaQuery.map((e) => e.id)).toEqual(rest.map((e) => e.id));
 
     // Audit export + verify
@@ -200,6 +222,11 @@ describe('server (fake mode)', () => {
     expect(evil.statusCode).toBe(403);
     expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { defaultMaxIterations: 3 }, headers: { origin: 'http://localhost.evil.com' } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: { origin: 'http://127.0.0.1:4317' } })).statusCode).toBe(201);
+    // localhost on an unrelated port is another local app, not ours
+    for (const origin of ['http://localhost:9999', 'http://127.0.0.1:80', 'http://[::1]:3000', 'file://', 'null']) {
+      expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { defaultMaxIterations: 3 }, headers: { origin } })).statusCode).toBe(403);
+    }
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { defaultMaxIterations: 3 }, headers: { origin: 'http://[::1]:5173' } })).statusCode).toBe(200);
     // reads from other origins carry no state change; a foreign Host is refused (DNS rebinding)
     expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { host: 'evil.example' } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { origin: 'https://evil.example' } })).statusCode).toBe(200);
@@ -216,9 +243,117 @@ describe('server (fake mode)', () => {
     expect(await getJson('/api/settings')).toMatchObject({ defaultMaxIterations: 3 });
     expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultMaxIterations: 0 } })).statusCode).toBe(400);
     expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['('] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['a'.repeat(201)] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: Array.from({ length: 101 }, (_, i) => `x${i}`) } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: Array.from({ length: 100 }, (_, i) => `x${i}`) } })).statusCode).toBe(200);
+    await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['a', 'b'] } });
     expect(ctx.settings.get().denylist).toHaveLength(2);
     const auth = await getJson('/api/auth-status');
     expect(['ok', 'missing', 'unknown']).toContain(auth.claude.status);
     expect(auth.codex.provider).toBe('codex');
+  });
+
+  it('never exposes API key values (D-11)', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'x' })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const urls = [
+      '/api/meta', '/api/projects', '/api/skills', '/api/tasks', `/api/tasks/${id}`, `/api/tasks/${id}/history`, `/api/tasks/${id}/diff`,
+      '/api/settings', '/api/auth-status', '/api/audit?limit=500', '/api/audit/export', '/api/audit/verify',
+    ];
+    for (const url of urls) {
+      const body = (await app.inject({ method: 'GET', url })).body;
+      for (const v of Object.values(SECRETS)) expect(body, url).not.toContain(v);
+    }
+    const settings = await getJson('/api/settings');
+    expect(settings.apiKeys.every((k: { present: boolean }) => k.present)).toBe(true);
+    const auth = await getJson('/api/auth-status');
+    expect(auth.claude.status).toBe('ok');
+    expect(auth.claude.detail).not.toContain('SECRETVALUE');
+  });
+
+  it('streams live events after replay, in order and without duplicates; the server ends the stream', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'live', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    let approved = false;
+    const promise = readSse(`http://127.0.0.1:${port}/api/tasks/${id}/events`, {
+      stop: (e) => {
+        // after the replay of everything so far, approve; the rest must arrive live
+        if (e.type === 'awaiting_approval' && !approved) {
+          approved = true;
+          void post(`/api/tasks/${id}/plan/approve`);
+        }
+        return false;
+      },
+    });
+    const { events, ended } = await promise;
+    expect(ended).toBe(true);
+    const ids = events.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort((a, b) => a - b)).toEqual(ids);
+    const types = events.map((e) => e.type);
+    expect(types.indexOf('awaiting_approval')).toBeLessThan(types.indexOf('approval'));
+    expect(types.at(-1)).toBe('task_finished');
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { id: number }[];
+    expect(ids).toEqual(history.map((e) => e.id));
+  });
+
+  it('closes quickly while SSE connections are open', async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const ctl = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: ctl.signal });
+    await res.body!.getReader().read();
+    const t0 = Date.now();
+    await app.close();
+    expect(Date.now() - t0).toBeLessThan(3000);
+    ctl.abort();
+  });
+
+  it('fake scenarios replay identically for every task', async () => {
+    const fresh = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home2'), PATH: process.env.PATH, HOME: tmp }, fakeMode: 'fix-then-pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const p = (await fresh.app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: LOCAL })).json().project.id as string;
+      for (let n = 0; n < 2; n++) {
+        const id = (await fresh.app.inject({ method: 'POST', url: '/api/tasks', payload: { projectId: p, description: `t${n}` }, headers: LOCAL })).json().task.id as string;
+        const task = await until(async () => {
+          const t = fresh.ctx.tasks.get(id)!;
+          return t.state === 'PR_CREATED' || t.state === 'FAILED' ? t : undefined;
+        });
+        expect(task.state).toBe('PR_CREATED');
+        expect(task.iteration).toBe(2);
+      }
+    } finally {
+      await fresh.ctx.orchestrator.whenIdle();
+      await fresh.app.close();
+    }
+  });
+
+  it('fake mode: no gh, fallback decider, no push to network remotes, push to local bare remotes', async () => {
+    const projectId = await registerProject();
+    // network remote: push must be skipped
+    execFileSync('git', ['remote', 'add', 'origin', 'https://example.invalid/acme/app.git'], { cwd: repo });
+    const a = (await post('/api/tasks', { projectId, description: 'net' })).json().task.id as string;
+    const ta = await until(async () => (ctx.tasks.get(a)!.state === 'PR_CREATED' ? ctx.tasks.get(a) : undefined));
+    expect(ta.prKind).toBe('compare');
+    expect(ta.prUrl).toMatch(/^file:\/\//);
+    // local bare remote: pushed
+    const bare = join(tmp, 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    execFileSync('git', ['remote', 'set-url', 'origin', bare], { cwd: repo });
+    const b = (await post('/api/tasks', { projectId, description: 'local' })).json().task.id as string;
+    const tb = await until(async () => (ctx.tasks.get(b)!.state === 'PR_CREATED' ? ctx.tasks.get(b) : undefined));
+    expect(tb.prKind).toBe('compare');
+    expect(execFileSync('git', ['branch', '--list', `aidev/${b}`], { cwd: bare }).toString()).toContain(`aidev/${b}`);
+    const events = (await getJson(`/api/tasks/${b}/history`)).events as { type: string; data: any }[];
+    expect(events.find((e) => e.type === 'pr_created')!.data.pr.kind).toBe('compare');
+  });
+
+  it('classifies local and network git remotes', () => {
+    for (const u of ['/srv/git/x.git', '../x.git', 'C:\\repos\\x.git', 'file:///srv/x.git', 'relative/x.git']) expect(isLocalRemote(u), u).toBe(true);
+    for (const u of ['https://github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@host/a/b', 'git://host/x', 'host:path/x.git', '']) expect(isLocalRemote(u), u).toBe(false);
   });
 });

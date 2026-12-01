@@ -32,7 +32,7 @@ export function App() {
             ))}
           </nav>
           {meta.data?.fake && (
-            <span className="fake-badge" data-testid="fake-badge" title={`Agents are scripted (AIDEV_FAKE=${meta.data.fakeMode})`}>
+            <span className="fake-badge" data-testid="fake-badge" title={`Agents are scripted (AIDEV_FAKE=${meta.data.fakeMode}). Gates, git, DB and audit are real; no Jev, no gh, pushes only to local-path remotes.`}>
               FAKE MODE
             </span>
           )}

@@ -1,10 +1,14 @@
 /** D-15: the API is for the local UI only. */
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-export function isLocalOrigin(origin: string): boolean {
+/** Localhost origin whose port is one of `allowedPorts` (the server's own port, the Vite dev port). */
+export function isLocalOrigin(origin: string, allowedPorts: ReadonlySet<number>): boolean {
   try {
     const u = new URL(origin);
-    return (u.protocol === 'http:' || u.protocol === 'https:') && LOCAL_HOSTS.has(u.hostname);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (!LOCAL_HOSTS.has(u.hostname)) return false;
+    const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    return allowedPorts.has(port);
   } catch {
     return false;
   }

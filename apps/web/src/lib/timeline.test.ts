@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
-import { formatDuration, reasonLabel, stateTone, summarizeToolInput } from './format';
+import { formatDuration, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
 import { applyEvent, applyEvents, emptyTimeline, latestDiff } from './timeline';
 import type { WireEvent } from './types';
 
@@ -78,5 +78,12 @@ describe('formatters', () => {
     expect(reasonLabel('stuck')).toMatch(/Stuck/);
     expect(summarizeToolInput({ command: 'ls -la' })).toBe('ls -la');
     expect(summarizeToolInput({ a: 1 })).toBe('{"a":1}');
+  });
+
+  it('makes the audit upper bound cover the whole selected minute', () => {
+    const start = new Date(localInputToIso('2026-03-04T10:15')!).getTime();
+    const end = new Date(localInputToEndIso('2026-03-04T10:15')!).getTime();
+    expect(end - start).toBe(59_999);
+    expect(localInputToEndIso('')).toBeUndefined();
   });
 });

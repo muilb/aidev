@@ -1,5 +1,6 @@
 import {
   AuditLog,
+  FallbackDecider,
   FileSkillRegistry,
   GitWorkspace,
   Orchestrator,
@@ -18,10 +19,13 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
 import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './origin.js';
 import { createProviders, parseFakeMode, type FakeMode, type Providers } from './providers.js';
 import { registerRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
+import type { SseConnection } from './sse.js';
+import { FakeModeWorkspace } from './workspace.js';
 
 export interface AppOptions {
   env?: NodeJS.ProcessEnv;
@@ -35,6 +39,10 @@ export interface AppOptions {
   /** Test hook: replace the providers. */
   providers?: Providers;
   sseHeartbeatMs?: number;
+  /** The port the server will listen on (for the Origin check). Default PORT or 4317. */
+  port?: number;
+  /** The Vite dev server port that may call the API. Default AIDEV_DEV_PORT or 5173. */
+  devPort?: number;
 }
 
 export interface AppContext {
@@ -48,6 +56,8 @@ export interface AppContext {
   fakeMode: FakeMode | null;
   env: NodeJS.ProcessEnv;
   sseHeartbeatMs?: number;
+  /** Open SSE connections, ended on shutdown. */
+  sse: Set<SseConnection>;
 }
 
 export function defaultWebDist(): string {
@@ -84,8 +94,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       implementer: providers.implementer,
       reviewer: providers.reviewer,
       gates: new ScriptGateRunner(),
-      workspace: new GitWorkspace({ home: aidevHome(env) }),
-      decider: createDecider(env),
+      // Fake mode must not have side effects outside the machine: no Jev, no gh, push only to local remotes.
+      workspace: providers.fakeMode ? new FakeModeWorkspace({ home: aidevHome(env) }) : new GitWorkspace({ home: aidevHome(env) }),
+      decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
     },
     { maxIterations: settings.get().defaultMaxIterations },
@@ -93,15 +104,22 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();
 
-  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, env, sseHeartbeatMs: opts.sseHeartbeatMs };
+  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set() };
 
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1024 * 1024 });
+
+  const ownPort = opts.port ?? (Number(env.PORT) || 4317);
+  const devPort = opts.devPort ?? (Number(env.AIDEV_DEV_PORT) || 5173);
 
   // D-15: local use only. Host check blocks DNS rebinding; Origin check blocks cross-site writes.
   app.addHook('onRequest', async (req, reply) => {
     if (!isLocalHostHeader(req.headers.host)) return reply.code(403).send({ error: 'forbidden host' });
     const origin = req.headers.origin;
-    if (origin !== undefined && STATE_CHANGING_METHODS.has(req.method) && !isLocalOrigin(origin)) {
+    if (origin !== undefined && STATE_CHANGING_METHODS.has(req.method)) {
+      const ports = new Set([ownPort, devPort]);
+      const bound = (app.server.address() as AddressInfo | null)?.port;
+      if (bound) ports.add(bound);
+      if (isLocalOrigin(origin, ports)) return undefined;
       return reply.code(403).send({ error: 'forbidden origin' });
     }
     return undefined;
@@ -125,11 +143,14 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     });
   }
 
+  // Shutdown: end open SSE streams first (they would keep the server from closing).
+  app.addHook('preClose', async () => {
+    for (const c of [...ctx.sse]) c.close();
+  });
   app.addHook('onClose', async () => {
-    // Stop a running task so it is recorded as STOPPED rather than left half-finished, then close the DB.
-    const running = orchestrator.runningTaskId();
-    if (running) orchestrator.stop(running);
-    await Promise.race([orchestrator.whenIdle(), new Promise((r) => setTimeout(r, 5000).unref())]);
+    // A task still running is not stopped (that would record `user_stop`): it is left as-is, the process
+    // exits, and recover() marks it FAILED `interrupted` on the next start (D-07). The DB stays open for it.
+    if (orchestrator.runningTaskId() || orchestrator.queuedTaskIds().length > 0) return;
     try {
       db.close();
     } catch {

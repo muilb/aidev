@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ErrorNote, StateBadge } from '../components';
 import { useLoad, useTaskStream } from '../hooks';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { reasonLabel } from '../lib/format';
 import { isTerminal, type Task } from '../lib/types';
 import { Timeline } from '../Timeline';
@@ -85,17 +85,45 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
 export function TaskDetailPage() {
   const { id = '' } = useParams();
   const task = useLoad(() => api.task(id), [id]);
-  const { model, connected } = useTaskStream(id, task.reload);
+  const { model, status } = useTaskStream(id, task.reload);
   const [stopError, setStopError] = useState<string>();
+  const [stopping, setStopping] = useState(false);
+  const atBottom = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+
+  // Follow the newest event while the reader is at the bottom; otherwise offer a "jump to latest" button.
+  useEffect(() => {
+    const nearBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80;
+    const onScroll = () => {
+      atBottom.current = nearBottom();
+      setShowJump(!atBottom.current);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    onScroll();
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [id]);
+  useEffect(() => {
+    if (atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
+    else setShowJump(true);
+  }, [model.lastId]);
   const t = task.data;
 
   async function stop() {
+    if (stopping) return;
+    setStopping(true);
     setStopError(undefined);
     try {
       await api.stop(id);
-      task.reload();
     } catch (e) {
-      setStopError(e instanceof Error ? e.message : String(e));
+      // 409 means it already ended or PR creation began; the refreshed state says which
+      if (!(e instanceof ApiError && e.status === 409)) setStopError(e instanceof Error ? e.message : String(e));
+    } finally {
+      task.reload();
+      setStopping(false);
     }
   }
 
@@ -124,8 +152,8 @@ export function TaskDetailPage() {
         <div className="page-actions">
           <StateBadge state={t.state} />
           {live && (
-            <button className="btn danger" onClick={stop} data-testid="stop-button">
-              Stop
+            <button className="btn danger" onClick={stop} disabled={stopping} data-testid="stop-button">
+              {stopping ? 'Stopping…' : 'Stop'}
             </button>
           )}
         </div>
@@ -144,8 +172,7 @@ export function TaskDetailPage() {
         <div>
           <span className="muted small">Iteration</span>
           <div data-testid="task-iteration">
-            {t.iteration}
-            {t.maxIterations ? ` / ${t.maxIterations}` : ''}
+            {t.iteration} / {t.effectiveMaxIterations}
           </div>
         </div>
         <div>
@@ -160,8 +187,8 @@ export function TaskDetailPage() {
         )}
         <div>
           <span className="muted small">Stream</span>
-          <div data-testid="stream-status" data-connected={connected}>
-            {live ? (connected ? 'live' : 'connecting…') : 'complete'}
+          <div data-testid="stream-status" data-status={status}>
+            {!live || status === 'complete' ? 'complete' : status === 'live' ? 'live' : status === 'retrying' ? 'disconnected, retrying…' : 'connecting…'}
           </div>
         </div>
       </div>
@@ -190,6 +217,18 @@ export function TaskDetailPage() {
 
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} />
+      {showJump && live && (
+        <button
+          className="btn primary jump"
+          data-testid="jump-latest"
+          onClick={() => {
+            atBottom.current = true;
+            window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+          }}
+        >
+          Jump to latest ↓
+        </button>
+      )}
     </section>
   );
 }

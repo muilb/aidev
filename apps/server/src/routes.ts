@@ -70,9 +70,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!t) throw new HttpError(404, 'task not found');
     return t;
   };
-  const view = (id: string) => {
+  const view = async (id: string) => {
     const t = getTask(id);
-    return toTaskView(t, projects.get(t.projectId), orchestrator);
+    return toTaskView(t, projects.get(t.projectId), orchestrator, settings.get().defaultMaxIterations);
   };
   const guarded = (fn: () => void): void => {
     try {
@@ -129,7 +129,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get<{ Querystring: { projectId?: string } }>('/api/tasks', async (req) => {
     const list = tasks.list({ projectId: req.query.projectId || undefined }).reverse();
     const byId = new Map(projects.list().map((p) => [p.id, p]));
-    return { tasks: list.map((t) => toTaskView(t, byId.get(t.projectId), orchestrator)) };
+    const dflt = settings.get().defaultMaxIterations;
+    return { tasks: await Promise.all(list.map((t) => toTaskView(t, byId.get(t.projectId), orchestrator, dflt))) };
   });
 
   app.post('/api/tasks', async (req, reply) => {
@@ -147,10 +148,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       maxIterations: body.maxIterations ?? null,
     });
     void reply.code(201);
-    return { task: view(task.id) };
+    return { task: await view(task.id) };
   });
 
-  app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: view(req.params.id) }));
+  app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));
 
   app.post<{ Params: { id: string } }>('/api/tasks/:id/plan/approve', async (req) => {
     getTask(req.params.id);
@@ -205,22 +206,28 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const header = req.headers['last-event-id'];
     const sinceRaw = (Array.isArray(header) ? header[0] : header) ?? req.query.since;
     let last = intParam(sinceRaw, 0, 0, Number.MAX_SAFE_INTEGER);
-    const sse = openSse(req, reply, ctx.sseHeartbeatMs);
+    const sse = openSse(req, reply, ctx.sseHeartbeatMs, ctx.sse);
     // Subscribe and replay in the same synchronous turn so no event falls between the two.
     const unsubscribe = orchestrator.subscribe((e) => {
       if (e.taskId !== taskId || e.auditId <= last) return;
       last = e.auditId;
       sse.send({ id: e.auditId, data: liveToWire(e) });
+      // The stream is complete once the task is finished (the client does not reconnect after it).
+      if (e.type === 'task_finished') sse.close();
     });
     sse.onClose(unsubscribe);
     for (const e of audit.list({ taskId, afterId: last })) {
       last = e.id;
       sse.send({ id: e.id, data: { id: e.id, ts: e.ts, type: e.type, data: e.payload } satisfies WireEvent });
+      if (e.type === 'task_finished') {
+        sse.close();
+        return;
+      }
     }
   });
 
   app.get('/api/events', async (req, reply) => {
-    const sse = openSse(req, reply, ctx.sseHeartbeatMs);
+    const sse = openSse(req, reply, ctx.sseHeartbeatMs, ctx.sse);
     sse.onClose(
       orchestrator.subscribe((e) => {
         if (LIST_EVENTS.has(e.type)) sse.send({ data: { type: e.type, taskId: e.taskId } });

@@ -10,7 +10,7 @@ export interface SseConnection {
 const HEARTBEAT_MS = 15_000;
 
 /** Take over the response as a Server-Sent Events stream. Heartbeats keep proxies from timing out. */
-export function openSse(req: FastifyRequest, reply: FastifyReply, heartbeatMs = HEARTBEAT_MS): SseConnection {
+export function openSse(req: FastifyRequest, reply: FastifyReply, heartbeatMs = HEARTBEAT_MS, registry?: Set<SseConnection>): SseConnection {
   reply.hijack();
   const raw = reply.raw;
   raw.writeHead(200, {
@@ -26,6 +26,7 @@ export function openSse(req: FastifyRequest, reply: FastifyReply, heartbeatMs = 
     if (closed) return;
     closed = true;
     clearInterval(timer);
+    registry?.delete(conn);
     for (const c of closers) {
       try {
         c();
@@ -41,7 +42,7 @@ export function openSse(req: FastifyRequest, reply: FastifyReply, heartbeatMs = 
   req.raw.on('close', cleanup);
   raw.on('close', cleanup);
   raw.on('error', cleanup);
-  return {
+  const conn: SseConnection = {
     send({ id, data }) {
       if (closed) return;
       raw.write(`${id !== undefined ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
@@ -55,4 +56,6 @@ export function openSse(req: FastifyRequest, reply: FastifyReply, heartbeatMs = 
       raw.end();
     },
   };
+  registry?.add(conn);
+  return conn;
 }

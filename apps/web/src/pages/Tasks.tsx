@@ -17,9 +17,11 @@ export function TasksPage() {
       }
     >
       <ErrorNote error={tasks.error} />
+      {tasks.loading && !tasks.data && !tasks.error && <div className="empty" data-testid="tasks-loading">Loading tasks…</div>}
       {tasks.data && tasks.data.length === 0 && <Empty>No tasks yet. Create one to get started.</Empty>}
       {tasks.data && tasks.data.length > 0 && (
         <div className="card flush">
+          <div className="scroll-x">
           <table className="table" data-testid="task-list">
             <thead>
               <tr>
@@ -48,6 +50,7 @@ export function TasksPage() {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </Page>

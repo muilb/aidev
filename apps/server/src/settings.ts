@@ -27,9 +27,9 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
     const list = [...new Set((p.denylist as string[]).map((x) => x.trim()).filter((x) => x !== ''))];
-    if (list.length > 200) return { error: 'denylist has too many entries (max 200)' };
+    if (list.length > 100) return { error: 'denylist has too many entries (max 100)' };
     for (const src of list) {
-      if (src.length > 500) return { error: 'denylist entry too long (max 500 characters)' };
+      if (src.length > 200) return { error: `denylist entry too long (max 200 characters): "${src.slice(0, 30)}…"` };
       try {
         new RegExp(src, 'i');
       } catch (e) {

@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Empty, ErrorNote, Page } from '../components';
 import { useLoad } from '../hooks';
 import { api } from '../lib/api';
-import { formatDateTime, localInputToIso, truncate } from '../lib/format';
+import { formatDateTime, localInputToEndIso, localInputToIso, truncate } from '../lib/format';
 import type { VerifyResult } from '../lib/types';
 
 const PAGE = 50;
@@ -18,7 +18,7 @@ export function AuditPage() {
   const [offset, setOffset] = useState(0);
   const [verify, setVerify] = useState<VerifyResult | { error: string } | 'running'>();
 
-  const filter = { taskId, projectId, from: localInputToIso(from), to: localInputToIso(to) };
+  const filter = { taskId, projectId, from: localInputToIso(from), to: localInputToEndIso(to) };
   const page = useLoad(() => api.audit({ ...filter, limit: PAGE, offset }), [taskId, projectId, from, to, offset]);
   const reset = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
@@ -34,12 +34,27 @@ export function AuditPage() {
     }
   }
 
+  const [auto, setAuto] = useState(false);
+  const reloadPage = page.reload;
+  useEffect(() => {
+    if (!auto) return;
+    const t = setInterval(reloadPage, 4000);
+    return () => clearInterval(t);
+  }, [auto, reloadPage]);
+
   const total = page.data?.total ?? 0;
   return (
     <Page
       title="Audit log"
       actions={
         <>
+          <button className="btn" onClick={page.reload} data-testid="audit-refresh-button">
+            Refresh
+          </button>
+          <label className="check inline-check">
+            <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} data-testid="audit-auto-refresh" />
+            <span>Auto-refresh</span>
+          </label>
           <a className="btn" href={api.auditExportUrl(filter)} download="aidev-audit.jsonl" data-testid="audit-export-button">
             Export JSONL
           </a>
@@ -115,16 +130,16 @@ export function AuditPage() {
             <tbody>
               {page.data.events.map((e) => (
                 <tr key={e.id} data-testid="audit-row" data-event-id={e.id} data-type={e.type}>
-                  <td className="muted">{e.id}</td>
+                  <td className="muted nowrap">{e.id}</td>
                   <td className="small nowrap">{formatDateTime(e.ts)}</td>
-                  <td className="small">{e.taskId ? <Link to={`/tasks/${e.taskId}`}>{e.taskId.slice(0, 8)}</Link> : <span className="muted">-</span>}</td>
-                  <td>
+                  <td className="small nowrap">{e.taskId ? <Link to={`/tasks/${e.taskId}`}>{e.taskId.slice(0, 8)}</Link> : <span className="muted">-</span>}</td>
+                  <td className="nowrap">
                     <span className="chip">{e.actor}</span>
                   </td>
-                  <td className="mono small">{e.type}</td>
-                  <td>
+                  <td className="mono small nowrap">{e.type}</td>
+                  <td className="wrap">
                     <details>
-                      <summary className="small muted">{truncate(JSON.stringify(e.payload) ?? '', 70)}</summary>
+                      <summary className="small muted payload-summary">{truncate(JSON.stringify(e.payload) ?? '', 140)}</summary>
                       <pre className="pre">{JSON.stringify(e.payload, null, 2)}</pre>
                       <div className="mono muted small">hash {e.hash}</div>
                     </details>

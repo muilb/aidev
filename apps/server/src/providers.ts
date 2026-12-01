@@ -35,10 +35,29 @@ class SettingsAwareClaudeProvider implements AgentProvider {
   }
 }
 
+/**
+ * A scenario is stateful (turn counters), so every task needs its own FakeProvider: otherwise the
+ * second task would continue where the first one stopped. Providers are keyed by the task worktree (`cwd`).
+ */
+class PerTaskFakeProvider implements AgentProvider {
+  readonly id = 'fake' as const;
+  private readonly byCwd = new Map<string, FakeProvider>();
+  constructor(private readonly make: () => FakeProvider) {}
+  run(input: AgentRunInput) {
+    let p = this.byCwd.get(input.cwd);
+    if (!p) {
+      p = this.make();
+      this.byCwd.set(input.cwd, p);
+    }
+    return p.run(input);
+  }
+}
+
 export function createProviders(opts: { fakeMode: FakeMode | null; fakeDelayMs?: number; settings: SettingsStore }): Providers {
   if (opts.fakeMode) {
     const scenario = () => fakeScenario(opts.fakeMode!, { delayMs: opts.fakeDelayMs ?? 300 });
-    return { implementer: new FakeProvider(scenario()), reviewer: new FakeProvider(scenario()), fakeMode: opts.fakeMode };
+    const make = () => new FakeProvider(scenario());
+    return { implementer: new PerTaskFakeProvider(make), reviewer: new PerTaskFakeProvider(make), fakeMode: opts.fakeMode };
   }
   return { implementer: new SettingsAwareClaudeProvider(opts.settings), reviewer: new CodexProvider(), fakeMode: null };
 }

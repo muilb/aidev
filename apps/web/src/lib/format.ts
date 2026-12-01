@@ -98,6 +98,13 @@ export function iterationTitle(iteration: number): string {
   return iteration === 0 ? 'Setup and planning' : `Iteration ${iteration}`;
 }
 
+/** Like localInputToIso, but for an inclusive upper bound: the end of the selected minute. */
+export function localInputToEndIso(v: string): string | undefined {
+  if (!v) return undefined;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? undefined : new Date(d.getTime() + 59_999).toISOString();
+}
+
 /** Local `datetime-local` input value (no zone) → ISO string, or undefined when empty/invalid. */
 export function localInputToIso(v: string): string | undefined {
   if (!v) return undefined;

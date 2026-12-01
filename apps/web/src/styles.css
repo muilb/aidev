@@ -224,3 +224,28 @@ summary { cursor: pointer; }
   .table th:nth-child(3), .table td:nth-child(3) { display: none; }
   .narrow { max-width: none; }
 }
+
+/* wrapping and small screens */
+body { overflow-wrap: anywhere; }
+pre, code, .mono, .alert, .tl-item, .card, .entry { overflow-wrap: anywhere; }
+.table td, .table th { overflow-wrap: normal; }
+.table td.wrap { overflow-wrap: anywhere; min-width: 220px; }
+.pre, .diff-body { overflow-wrap: normal; }
+.pre { overflow-wrap: anywhere; word-break: break-word; }
+.payload-summary { overflow-wrap: anywhere; }
+.inline-check { flex-direction: row; align-items: center; font-weight: 500; }
+.inline-check input { margin-top: 0; }
+.jump { position: fixed; right: 20px; bottom: 20px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); z-index: 20; }
+main, .page, .card, .grow, .tl-section, .timeline { min-width: 0; }
+
+@media (max-width: 640px) {
+  .topbar-inner { flex-wrap: nowrap; gap: 10px; min-height: 46px; }
+  .brand { flex: none; }
+  .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 0; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav a { padding: 12px 9px; white-space: nowrap; flex: none; }
+  .fake-badge { flex: none; font-size: 0.65rem; padding: 1px 7px; }
+  .page-head { gap: 8px; }
+  .table th, .table td { padding: 8px 10px; }
+  .jump { right: 12px; bottom: 12px; }
+}

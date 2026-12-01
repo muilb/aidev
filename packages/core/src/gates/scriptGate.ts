@@ -176,8 +176,28 @@ export function toGateResult(name: string, timeoutSec: number, r: RunCommandResu
   return { gate: name, status, summary: contract?.summary ?? exitDesc, findings };
 }
 
+/** Secrets never passed to gate processes by default: gates run repo-controlled commands and their output reaches prompts and the audit log. */
+export const SCRUBBED_ENV_VARS: readonly string[] = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'CODEX_API_KEY',
+  'TYPESAFE_API_KEY',
+  'TYPESAFE_API_URL',
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+];
+
+/** `process.env` without SCRUBBED_ENV_VARS (names compared case-insensitively, as on Windows). */
+export function defaultGateEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const scrubbed = new Set(SCRUBBED_ENV_VARS);
+  return Object.fromEntries(Object.entries(base).filter(([k]) => !scrubbed.has(k.toUpperCase())));
+}
+
 export interface ScriptGateContext {
   cwd: string;
+  /** Environment for the gate process. Default: `defaultGateEnv()` (process.env minus secrets). */
   env?: NodeJS.ProcessEnv;
   defaultTimeoutSec?: number;
   /** Aborting kills the running gate and stops further retries (result: env_error "aborted"). */
@@ -200,7 +220,7 @@ export async function runScriptGate(def: GateDefinition, ctx: ScriptGateContext)
       result = abortedResult(def.name);
       break;
     }
-    const env = { ...(ctx.env ?? process.env), AIDEV_GATE: def.name, AIDEV_GATE_ATTEMPT: String(attempt) };
+    const env = { ...(ctx.env ?? defaultGateEnv()), AIDEV_GATE: def.name, AIDEV_GATE_ATTEMPT: String(attempt) };
     const r = await runCommand({
       command: def.run,
       cwd: ctx.cwd,

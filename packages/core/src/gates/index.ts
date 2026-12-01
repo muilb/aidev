@@ -14,6 +14,8 @@ export {
   parseGateStdout,
   hashGateCommand,
   referencedScripts,
+  defaultGateEnv,
+  SCRUBBED_ENV_VARS,
   toGateResult,
   capMessage,
   OUTPUT_TAIL_LINES,

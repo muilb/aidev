@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_CONTRACT_FINDINGS,
+  SCRUBBED_ENV_VARS,
   ScriptGateRunner,
+  defaultGateEnv,
   capMessage,
   countSkipMarkers,
   countTests,
@@ -325,5 +327,34 @@ describe('snapshot', () => {
     git(join(main.dir, 'vendor/sub'), 'commit', '-q', '-am', 'v2');
     const after = await snapshotWorktree(main.dir);
     expect(after.get('vendor/sub')).not.toBe(before.get('vendor/sub'));
+  });
+});
+
+describe('gate environment', () => {
+  const ENV_GATE = `console.log(JSON.stringify({ summary: JSON.stringify(Object.fromEntries(
+    ${JSON.stringify(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'TYPESAFE_API_KEY', 'TYPESAFE_API_URL', 'GH_TOKEN', 'GITHUB_TOKEN', 'AIDEV_TEST_KEEP', 'AIDEV_STAGE', 'AIDEV_GATE'])}
+      .map((k) => [k, process.env[k] ?? null]))), findings: [], hasPath: !!(process.env.PATH ?? process.env.Path) }));`;
+
+  it('scrubs secrets from gate processes by default; keeps PATH, other vars and AIDEV_*', async () => {
+    const r = repo({ ...BASE, 'env.mjs': ENV_GATE });
+    const saved = { ...process.env };
+    for (const k of SCRUBBED_ENV_VARS) process.env[k] = 'secret';
+    process.env.AIDEV_TEST_KEEP = 'kept';
+    try {
+      const s = await init(r, [{ name: 'env', run: 'node env.mjs' }]);
+      const [, res] = await s.run('g1', input(r));
+      const seen = JSON.parse(res!.summary) as Record<string, string | null>;
+      for (const k of SCRUBBED_ENV_VARS) expect(seen[k], k).toBeNull();
+      expect(seen).toMatchObject({ AIDEV_TEST_KEEP: 'kept', AIDEV_STAGE: 'g1', AIDEV_GATE: 'env' });
+      expect(Object.keys(defaultGateEnv({ PATH: '/bin', gh_token: 'x', GITHUB_TOKEN: 'y', OTHER: 'z' }))).toEqual(['PATH', 'OTHER']);
+
+      // An explicit env option is used as given.
+      const s2 = await new ScriptGateRunner({ env: { ...process.env } }).init({ taskId: 't1', workspace: r.handle, extraGates: [{ name: 'env', run: 'node env.mjs' }] });
+      const [, res2] = await s2.run('g1', input(r));
+      expect(JSON.parse(res2!.summary)).toMatchObject({ OPENAI_API_KEY: 'secret', GH_TOKEN: 'secret' });
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
   });
 });

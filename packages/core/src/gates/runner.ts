@@ -5,7 +5,7 @@
 import { DEFAULT_GATE_TIMEOUT_SEC, loadGatesConfig, type GatesConfig } from './config.js';
 import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
-import { abortedResult, referencedScripts, runScriptGate } from './scriptGate.js';
+import { abortedResult, defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
 import { snapshotWorktree } from './snapshot.js';
 import type {
   GateDefinition,
@@ -21,7 +21,10 @@ import type {
 export interface ScriptGateRunnerOptions {
   /** Timeout for gates without `timeout` (seconds). Default 600. */
   defaultTimeoutSec?: number;
-  /** Base environment for gate processes. Default `process.env`. */
+  /**
+   * Base environment for gate processes, used as given (not scrubbed).
+   * Default: `process.env` minus SCRUBBED_ENV_VARS (API keys, GitHub tokens).
+   */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -98,7 +101,7 @@ export class ScriptGateSession implements GateSession {
 
   private script(def: GateDefinition, stage: GateStage, input: GateStageInput, signal: AbortSignal): Promise<GateResult> {
     const env = {
-      ...(this.options.env ?? process.env),
+      ...(this.options.env ?? defaultGateEnv()),
       AIDEV_TASK_ID: input.taskId,
       AIDEV_ITERATION: String(input.iteration),
       AIDEV_STAGE: stage,

@@ -22,12 +22,22 @@ export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
+/**
+ * Whether the branch reached a remote. The workspace returns a `file://<repo>#<branch>` result exactly when
+ * nothing was pushed (no remote, or fake mode skipped a network remote); every other result follows a push
+ * (a PR, a compare link, or `<remote>#<branch>` for a remote without a web URL such as a local bare repo).
+ */
+export function branchPushed(pr: { kind?: string | null; url?: string | null }): boolean {
+  if (pr.kind === 'pr') return true;
+  return !!pr.url && !/^file:/i.test(pr.url);
+}
+
 /** What a PR_CREATED task really produced: only a real http(s) PR URL deserves the word "PR". */
 export function outcomeLabel(state: string, pr?: { kind?: string | null; url?: string | null }): string {
   if (state !== 'PR_CREATED' || !pr) return stateLabel(state);
   const web = !!pr.url && /^https?:\/\//.test(pr.url);
   if (pr.kind === 'pr' && web) return 'PR created';
-  return web ? 'Branch pushed' : 'Branch ready';
+  return branchPushed(pr) ? 'Branch pushed' : 'Branch ready';
 }
 
 export function stateLabel(state: string): string {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ErrorNote, StateBadge } from '../components';
+import { ErrorNote, StateBadge, inlineCode } from '../components';
 import { useLoad, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { outcomeLabel, reasonLabel } from '../lib/format';
@@ -195,8 +195,7 @@ export function TaskDetailPage() {
 
       {t.state === 'PR_CREATED' && t.prUrl && (
         <div className="alert alert-ok" data-testid="pr-result">
-          {t.prKind === 'pr' && /^https?:\/\//.test(t.prUrl) ? 'Pull request created: ' : /^https?:\/\//.test(t.prUrl) ? 'Branch pushed. Compare link: ' : 'Branch ready (no pull request was opened): '}
-          {/^https?:\/\//.test(t.prUrl) ? (
+          {outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })}: {/^https?:\/\//.test(t.prUrl) ? (
             <a href={t.prUrl} target="_blank" rel="noreferrer" data-testid="pr-link">
               {t.prUrl}
             </a>
@@ -214,7 +213,7 @@ export function TaskDetailPage() {
       {model.warnings.length > 0 && (
         <div className="alert alert-wait" data-testid="task-warnings">
           {model.warnings.map((w, i) => (
-            <div key={i}>⚠️ {w}</div>
+            <div key={i}>⚠️ {inlineCode(w)}</div>
           ))}
         </div>
       )}
@@ -225,16 +224,18 @@ export function TaskDetailPage() {
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} />
       {showJump && live && (
-        <button
-          className="btn primary jump"
-          data-testid="jump-latest"
-          onClick={() => {
-            atBottom.current = true;
-            window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
-          }}
-        >
-          Jump to latest ↓
-        </button>
+        <div className="jump-bar">
+          <button
+            className="btn primary"
+            data-testid="jump-latest"
+            onClick={() => {
+              atBottom.current = true;
+              window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+            }}
+          >
+            Jump to latest ↓
+          </button>
+        </div>
       )}
     </section>
   );

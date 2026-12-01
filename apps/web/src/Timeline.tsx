@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
 import { formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
@@ -154,14 +155,14 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
     case 'info':
       return (
         <div className="tl-note muted small" data-testid="timeline-item" data-kind="info">
-          {item.title}
+          {inlineCode(item.title)}
           {item.detail && <span className="mono"> · {item.detail.length > 120 ? `${item.detail.slice(0, 119)}…` : item.detail}</span>}
         </div>
       );
     case 'state':
       return (
         <div className="tl-note muted small" data-testid="timeline-item" data-kind="state" data-to={item.to}>
-          {stateLabel(item.from)} → <strong>{stateLabel(item.to)}</strong>
+          {stateLabel(item.from)} → <strong>{outcomeLabel(item.to, item.pr)}</strong>
           {item.reason && <> · {reasonLabel(item.reason)}</>}
           {item.detail && <> ({item.detail})</>}
         </div>
@@ -271,7 +272,7 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
       );
     case 'pr':
       return (
-        <Card kind="pr" tone="ok" ts={item.ts} title={item.prKind === 'pr' ? 'Pull request created' : 'Branch pushed (compare link)'}>
+        <Card kind="pr" tone="ok" ts={item.ts} title={outcomeLabel('PR_CREATED', { kind: item.prKind, url: item.url })}>
           {/^https?:\/\//.test(item.url) ? (
             <a href={item.url} target="_blank" rel="noreferrer" className="mono" data-testid="timeline-pr-link">
               {item.url}

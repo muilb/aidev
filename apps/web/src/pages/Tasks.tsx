@@ -22,7 +22,7 @@ export function TasksPage() {
       {tasks.data && tasks.data.length > 0 && (
         <div className="card flush">
           <div className="scroll-x">
-          <table className="table" data-testid="task-list">
+          <table className="table tasks-table" data-testid="task-list">
             <thead>
               <tr>
                 <th>#</th>
@@ -35,8 +35,8 @@ export function TasksPage() {
             <tbody>
               {tasks.data.map((t) => (
                 <tr key={t.id} data-testid="task-row" data-task-id={t.id} data-state={t.state}>
-                  <td className="muted">{t.seq}</td>
-                  <td>
+                  <td className="muted nowrap">{t.seq}</td>
+                  <td className="task-cell">
                     <Link to={`/tasks/${t.id}`} data-testid="task-link">
                       {truncate(t.description.split('\n')[0] ?? '', 90)}
                     </Link>

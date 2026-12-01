@@ -91,7 +91,7 @@ describe('formatters', () => {
     expect(outcomeLabel('PR_CREATED', { kind: 'pr', url: 'https://github.com/a/b/pull/1' })).toBe('PR created');
     expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'https://github.com/a/b/compare/x' })).toBe('Branch pushed');
     expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'file:///repo#aidev/x' })).toBe('Branch ready');
-    expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'origin#aidev/x' })).toBe('Branch ready');
+    expect(outcomeLabel('PR_CREATED', { kind: 'compare', url: 'origin#aidev/x' })).toBe('Branch pushed');
     expect(outcomeLabel('FAILED')).toBe('Failed');
     expect(plural(1, 'line')).toBe('1 line');
     expect(plural(2, 'line')).toBe('2 lines');

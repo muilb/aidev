@@ -132,7 +132,7 @@ export function AuditPage() {
                 <tr key={e.id} data-testid="audit-row" data-event-id={e.id} data-type={e.type}>
                   <td className="muted nowrap" data-label="#">{e.id}</td>
                   <td className="small nowrap">{formatDateTime(e.ts)}</td>
-                  <td className="small nowrap">{e.taskId ? <Link to={`/tasks/${e.taskId}`}>{e.taskId.slice(0, 8)}</Link> : <span className="muted">-</span>}</td>
+                  <td className="small nowrap">{e.taskId ? <Link className="mono" to={`/tasks/${e.taskId}`}>{e.taskId.slice(0, 8)}</Link> : <span className="muted">-</span>}</td>
                   <td className="nowrap">
                     <span className="chip">{e.actor}</span>
                   </td>

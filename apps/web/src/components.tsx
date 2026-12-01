@@ -33,3 +33,8 @@ export function Page({ title, actions, children }: { title: string; actions?: Re
     </section>
   );
 }
+
+/** Render `backtick` spans as <code>. */
+export function inlineCode(text: string): ReactNode[] {
+  return text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
+}

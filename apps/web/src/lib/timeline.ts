@@ -34,7 +34,7 @@ interface Base {
 
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
-  | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string })
+  | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
   | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
@@ -135,7 +135,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(m, 0, { ...base, kind: 'info', title: 'Task created', detail: d.description });
     case 'task_state': {
       m = { ...m, state: d.to, iteration: typeof d.iteration === 'number' ? d.iteration : m.iteration };
-      return addItem(m, m.iteration, { ...base, kind: 'state', from: d.from, to: d.to, reason: d.reason, detail: d.detail });
+      return addItem(m, m.iteration, { ...base, kind: 'state', from: d.from, to: d.to, reason: d.reason, detail: d.detail, pr: d.to === 'PR_CREATED' ? m.pr : undefined });
     }
     case 'workspace_created':
       return addItem(m, it, { ...base, kind: 'info', title: `Worktree ready on ${d.branch}`, detail: d.cwd });

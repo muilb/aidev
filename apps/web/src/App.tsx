@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
 import { useMeta } from './hooks';
 import { AuditPage } from './pages/Audit';
@@ -17,6 +18,21 @@ const NAV = [
 
 export function App() {
   const meta = useMeta();
+  const navRef = useRef<HTMLElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const check = () => setOverflows(el.scrollWidth > el.clientWidth + 1);
+    check();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : undefined;
+    ro?.observe(el);
+    window.addEventListener('resize', check);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', check);
+    };
+  }, []);
   return (
     <>
       <header className="topbar">
@@ -24,7 +40,7 @@ export function App() {
           <NavLink to="/" className="brand" data-testid="brand">
             aidev
           </NavLink>
-          <nav className="nav" aria-label="Main">
+          <nav ref={navRef} className={`nav${overflows ? ' overflows' : ''}`} aria-label="Main">
             {NAV.map((n) => (
               <NavLink key={n.to} to={n.to} end={n.end} data-testid={n.id} className={({ isActive }) => (isActive ? 'active' : '')}>
                 {n.label}

@@ -3,6 +3,7 @@
 > **Phạm vi:** chỉ FakeProvider (`AIDEV_FAKE`). Agent là kịch bản cố định; gate, git worktree, DB, audit, SSE và UI là thật.
 > **Không** kiểm tra Claude/Codex thật, `gh`, Jev, hook G0 (FakeProvider không chạy tool nên denylist không được thực thi), và chỉ chạy trên Linux + Chromium.
 > Theo D-14 đây không phải code test tự động: app thật được điều khiển bằng Playwright (script tạm, không nằm trong repo), mỗi ảnh đã được mở ra xem và mô tả lại ở cột "Quan sát".
+> **Lưu ý:** sau lượt chạy thứ hai, các điểm nhỏ N1–N6 ở mục "Vấn đề phát hiện" đã được sửa trong code (chỉ đổi hiển thị ở `apps/web`), nhưng ảnh trong thư mục này **chưa** được chụp lại sau lần sửa đó. Ảnh phản ánh bản `f277092`.
 
 ## Thông tin chạy
 

@@ -43,7 +43,7 @@ AIDEV_FAKE=pass pnpm dev          # PowerShell: $env:AIDEV_FAKE="pass"; pnpm dev
 
 Đợi tới khi thấy cả dòng `VITE ... ready` và `aidev listening on http://127.0.0.1:4317`, rồi mở **http://localhost:5173**. Thanh trên cùng có nhãn **FAKE MODE**: agent là kịch bản giả, không gọi mạng, không tốn token.
 
-Thử một task: tạo một repo git có ít nhất một commit, vào **Projects** nhập đường dẫn tuyệt đối của nó, rồi **New task** → nhập mô tả → **Create task**. Task chạy hết vòng và kết thúc ở **PR created / Branch ready** sau vài giây (mục 8).
+Thử một task: tạo một repo git có ít nhất một commit, vào **Projects** nhập đường dẫn tuyệt đối của nó, rồi **New task** → nhập mô tả → **Create task**. Sau vài giây task kết thúc ở `PR_CREATED`; với repo không có remote, trang task ghi **Branch ready (no pull request was opened)** (mục 8).
 
 Dùng với Claude/Codex thật: đăng nhập (mục 5) rồi chạy `pnpm dev` **không** có `AIDEV_FAKE`.
 
@@ -538,7 +538,7 @@ Jev (TypeSafe AI) là bộ ra quyết định phụ gọi qua HTTP. **Mặc đ�
 
 **Quy tắc:** câu hỏi bằng tiếng Anh, thứ tự phương án xáo trộn, chỉ chấp nhận câu trả lời hợp lệ có `confidence` ≥ 0.8, timeout 15 giây. Hết giờ, lỗi, sai định dạng hoặc confidence thấp: dùng fallback và ghi audit, không làm task fail (D-32, D-35, D-38). Jev không phải lớp bảo mật.
 
-> **Schema request là giả định, chưa kiểm chứng với dịch vụ thật (D-31).** Không truy cập được tài liệu TypeSafe khi viết. Định dạng đang dùng: `POST $TYPESAFE_API_URL`, header `Authorization: Bearer <key>`; body `{ "type": "choice", "question": "...", "options": [{ "id": "...", "text": "..." }] }` hoặc `{ "type": "yes_no", "question": "..." }`; trả lời mong đợi `{ "answer": "...", "confidence": 0..1 }`. Nếu API thật khác, sửa `buildJevRequest` / `parseJevResponse` trong [`packages/core/src/decider/jevAdapter.ts`](packages/core/src/decider/jevAdapter.ts). Khi API trả khác schema, aidev dùng fallback chứ không báo lỗi, nên **Jev sai cấu hình sẽ âm thầm không có tác dụng**; xem audit để biết Jev có thực sự trả lời không.
+> **Schema request là giả định, chưa kiểm chứng với dịch vụ thật (D-31).** Không truy cập được tài liệu TypeSafe khi viết. Định dạng đang dùng: `POST $TYPESAFE_API_URL`, header `Authorization: Bearer <key>`; body `{ "type": "choice", "question": "...", "options": [{ "id": "...", "text": "..." }] }` hoặc `{ "type": "yes_no", "question": "..." }`; trả lời mong đợi `{ "answer": "...", "confidence": 0..1 }`. Nếu API thật khác, sửa `buildJevRequest` / `parseJevResponse` trong [`packages/core/src/decider/jevAdapter.ts`](packages/core/src/decider/jevAdapter.ts). Khi API trả khác schema, aidev dùng fallback chứ không báo lỗi, nên **Jev sai cấu hình sẽ âm thầm không có tác dụng**; xem trường `source` (`jev` hay `fallback`) của event `skill_selected` / `finding_check` trong Audit.
 
 ---
 

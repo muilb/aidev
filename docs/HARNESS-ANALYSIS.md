@@ -180,6 +180,50 @@ Không làm "agent tự nhắn tin tự do" như demo: cách đó tốn token, k
 
 Chế độ *architect + peers* (một task cha chia thành nhiều task con có contract chung) để làm sau cùng và dựa trên đúng 4 cơ chế trên.
 
+## 5b. Nhiều agent và GitHub Copilot
+
+### Danh sách agent
+Mỗi agent trong danh sách là một cấu hình có tên, dùng chung giữa các flow:
+
+```yaml
+# ~/.aidev/agents.yaml  (hoặc <repo>/.aidev/agents.yaml)
+agents:
+  planner:         { provider: claude,  model: claude-opus-5-5,   effort: high,   access: read }
+  builder:         { provider: claude,  model: claude-sonnet-5-5, effort: medium, access: write }
+  tester:          { provider: claude,  model: claude-sonnet-5-5, access: write, allow_write: ["tests/**"] }
+  reviewer-codex:  { provider: codex,   model: gpt-5-codex,       access: read }
+  reviewer-claude: { provider: claude,  model: claude-opus-5-5,   access: read }
+  security:        { provider: copilot, model: gpt-5.2,           access: read, prompt: "Focus on injection, authz, secrets." }
+```
+
+Mỗi bước trong flow tham chiếu agent theo tên: `agents: [builder]`. Riêng bước `review` nhận được nhiều agent, kèm cách gộp kết quả:
+
+```yaml
+- id: review
+  kind: review
+  agents: [reviewer-codex, security]
+  merge: any-critical-blocks     # all-pass | any-critical-blocks | majority
+  on_fail: fix
+```
+
+### Quy tắc harness cho nhiều agent
+- **Mỗi worktree chỉ một agent được ghi tại một thời điểm.** Các bước `agent` chạy tuần tự. Song song chỉ áp dụng cho reviewer (chỉ đọc) và cho variant ở worktree riêng.
+- **`access: read` được ép ở tầng provider**: Claude dùng tool read-only và G0, Codex dùng sandbox read-only, Copilot chỉ được cấp tool đọc (mục dưới). G_PLAN kiểm tra lại bằng snapshot: một bước read-only mà làm đổi file thì fail.
+- **`allow_write` theo từng agent** được G0 ép trực tiếp (Claude). Với các provider khác, gate `scope` kiểm tra sau khi bước chạy xong. Ví dụ flow `bugfix`: `@builder` không được sửa test mà `@tester` đã viết. Gate kiểm tra bằng hash của các file test đó.
+- **Review chéo model.** Nếu reviewer trùng model với agent ghi thì cảnh báo; nếu trùng provider thì gợi ý đổi.
+- **Gộp findings.** Finding giống nhau (cùng file, dòng gần nhau, nội dung chuẩn hóa trùng) chỉ tính một lần. `G3` đếm trên kết quả đã gộp. Mỗi finding ghi rõ reviewer nào phát hiện.
+- **Mỗi agent có session riêng.** Context không bị chia sẻ, nên reviewer không thấy suy nghĩ của agent viết code, chỉ thấy diff và output của gate.
+
+### GitHub Copilot làm provider
+- Chạy được không cần giao diện: `copilot -p "<prompt>" --model <m> --allow-tool ... --deny-tool ... --no-ask-user`, với `-s` để có output sạch. Xác thực bằng tài khoản GitHub có Copilot; mỗi lần gọi tốn *premium request*.
+- `CopilotProvider` chạy CLI trong worktree, đọc output, và chuyển thành `AgentEvent` như các provider khác.
+- **Harness yếu hơn Claude**, vì không có hook in-process kiểu G0:
+  - Agent chỉ đọc: chỉ cấp tool đọc. Agent ghi: `--allow-tool` chỉ gồm `write` và các lệnh shell trong danh sách cho phép.
+  - Snapshot worktree trước và sau mỗi lượt. File thay đổi ngoài `allow_write`, hoặc chạm vào `.aidev/**`, thì lượt đó fail và bị revert.
+  - Nếu Copilot CLI hỗ trợ hook dạng *lệnh ngoài* trước mỗi tool (cần kiểm tra theo phiên bản), đây là lúc đáng làm `aidev-guard` bằng Rust (mục 4.3).
+  - Mặc định chỉ dùng Copilot cho **reviewer và các vai chỉ đọc**. Cho Copilot ghi file là tùy chọn, có cảnh báo trên UI.
+- Tên model và flag thay đổi theo phiên bản CLI. aidev đọc danh sách model mỗi lần "Check access", không viết cứng.
+
 ## 6. Thứ tự làm
 
 1. Contract v2 + `aidev_gate.py` + `runtime: python` (nhỏ, mở khóa mọi thứ phía sau).
@@ -188,4 +232,5 @@ Chế độ *architect + peers* (một task cha chia thành nhiều task con có
 4. `lock:`, chạy song song, cache (cần cho giai đoạn chạy song song của HARNESS-UI-PLAN).
 5. Phát hiện trùng file, base dịch, handoff (Live board).
 6. `PostToolUse` phản hồi nhanh, `aidev gate test`, theo dõi flaky.
-7. (Khi cần) `aidev-guard` bằng Rust cho agent chạy qua CLI ngoài.
+7. Danh sách agent + review nhiều agent (gộp findings), sau đó `CopilotProvider` (ưu tiên vai chỉ đọc).
+8. (Khi cần) `aidev-guard` bằng Rust cho agent chạy qua CLI ngoài.

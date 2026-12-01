@@ -121,6 +121,15 @@ Thay vì để agent nhắn tin tự do cho nhau, harness phát hiện và xử 
 
 **Tham khảo:** Conductor, Claude Squad/NTM, Crystal/Nimbalyst, Vibe Kanban, AWS CLI Agent Orchestrator, tmai.
 
+### Giai đoạn 4d: Nhiều agent + GitHub Copilot (chi tiết: HARNESS-ANALYSIS.md, mục 5b)
+
+- `agents.yaml`: các agent có tên (provider, model, effort, quyền đọc/ghi, `allow_write`, prompt riêng). Mỗi bước trong flow tham chiếu agent theo tên.
+- Bước review nhận nhiều agent, với cách gộp `all-pass`, `any-critical-blocks` hoặc `majority`. Findings trùng được gộp.
+- `CopilotProvider` chạy `copilot -p`. Harness dùng danh sách tool cho phép cộng snapshot và gate `scope` sau mỗi lượt. Mặc định Copilot chỉ làm vai chỉ đọc.
+- UI *New session*: cột Agents thành danh sách agent (+ Add agent, cảnh báo khi review cùng model). Mỗi bước có chip agent; bước review có nút "+ reviewer" và ô chọn cách gộp. *Settings* có thêm provider GitHub Copilot.
+
+**Xong khi:** flow `bugfix` chạy với `@tester` và `@builder` tách nhau (builder sửa test của tester thì bị chặn); review gồm Codex và Copilot, findings đã gộp hiện đúng nguồn.
+
 ### Giai đoạn 5: Hoàn thiện
 
 - Chi phí và ngân sách: cộng token và chi phí theo session (đã có usage theo lượt trong `claude.ts`). `budgetCap` dừng session ở trạng thái "Needs you" thay vì fail.
@@ -139,6 +148,7 @@ Thay vì để agent nhắn tin tự do cho nhau, harness phát hiện và xử 
 | 4. Skill | M | 1 (agents trong skill) | Có thể làm song song với 3 |
 | 4b. Harness + flow + gate Python | L | 1 | Bắt đầu bằng contract v2 (nhỏ) |
 | 4c. Live board cross-session | M | 3, 4b | Cần chạy song song và lock |
+| 4d. Nhiều agent + Copilot | M–L | 1, 4b | Copilot làm reviewer trước |
 | 5. Hoàn thiện | S–M | 2, 3 | |
 
 Bước đầu nên làm ngay: Giai đoạn 1 cùng phần "thẻ lỗi có hành động" của Giai đoạn 2 (chưa cần resume, chỉ cần "Create new session with same settings + model khác").

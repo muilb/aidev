@@ -21,7 +21,7 @@ export {
   MAX_FINDING_MESSAGE_CHARS,
   type ScriptGateContext,
 } from './scriptGate.js';
-export { runCommand, killProcessTree, TailBuffer, type RunCommandInput, type RunCommandResult } from './process.js';
+export { runCommand, killProcessTree, type RunCommandInput, type RunCommandResult } from './process.js';
 export {
   INTEGRITY_GATE,
   captureIntegrityBaseline,

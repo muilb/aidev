@@ -1,8 +1,17 @@
 /**
  * Cross-platform command execution for script gates: `shell: true`, timeout and abort with
  * best-effort process-tree kill, bounded output capture.
+ *
+ * stdout / stderr go to temp files, not pipes. Node's stdio pipes are sockets written
+ * asynchronously, so a Node gate script that prints and then calls `process.exit()` (the
+ * usual way to report the contract's exit code) loses queued output under load. Writes to
+ * files are synchronous in Node, so everything written before exit is kept. Files also mean
+ * we never wait for EOF on a pipe that a background descendant keeps open.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 export interface RunCommandInput {
   command: string;
@@ -11,13 +20,8 @@ export interface RunCommandInput {
   env?: NodeJS.ProcessEnv;
   /** Aborting kills the process tree; the result has `aborted: true`. */
   signal?: AbortSignal;
-  /** Max characters kept (the tail) for stdout and for the combined output. Default 10 MB. */
-  maxOutputChars?: number;
-  /**
-   * After the main process exits, how long to wait for background descendants that keep the
-   * output pipes open before killing them. Default 1500 ms.
-   */
-  exitGraceMs?: number;
+  /** Max bytes kept (the tail) of stdout and of stderr. Default 10 MB each. */
+  maxOutputBytes?: number;
 }
 
 export interface RunCommandResult {
@@ -29,37 +33,15 @@ export interface RunCommandResult {
   /** Set when the process could not be spawned. */
   spawnError?: string;
   stdout: string;
-  /** stdout + stderr in arrival order. */
+  stderr: string;
+  /** stdout followed by stderr (errors usually matter most, so they come last in the tail). */
   output: string;
   durationMs: number;
 }
 
 const DEFAULT_MAX_OUTPUT = 10 * 1024 * 1024;
-const DEFAULT_EXIT_GRACE_MS = 1500;
-/** After killing, wait at most this long for the streams to close before giving up on them. */
+/** After killing, wait at most this long for the `exit` event. */
 const KILL_GRACE_MS = 3000;
-
-/** Keeps the last `max` characters of a stream without quadratic string concatenation. */
-export class TailBuffer {
-  private chunks: string[] = [];
-  private length = 0;
-
-  constructor(private readonly max: number) {}
-
-  push(chunk: string): void {
-    if (!chunk) return;
-    this.chunks.push(chunk);
-    this.length += chunk.length;
-    while (this.chunks.length > 1 && this.length - this.chunks[0]!.length >= this.max) {
-      this.length -= this.chunks.shift()!.length;
-    }
-  }
-
-  toString(): string {
-    const s = this.chunks.join('');
-    return s.length > this.max ? s.slice(s.length - this.max) : s;
-  }
-}
 
 /**
  * Kill a process and its descendants, as well as we can portably:
@@ -90,28 +72,66 @@ export function killProcessTree(child: ChildProcess): void {
   }
 }
 
+/** Last `max` bytes of an open file, decoded as UTF-8. */
+function readTail(fd: number, max: number): string {
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, max);
+    const buf = Buffer.alloc(length);
+    let read = 0;
+    while (read < length) {
+      const n = readSync(fd, buf, read, length - read, size - length + read);
+      if (n <= 0) break;
+      read += n;
+    }
+    return buf.subarray(0, read).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function joinOutput(stdout: string, stderr: string): string {
+  if (!stderr) return stdout;
+  if (!stdout) return stderr;
+  return stdout.endsWith('\n') ? stdout + stderr : `${stdout}\n${stderr}`;
+}
+
 export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
-  const max = input.maxOutputChars ?? DEFAULT_MAX_OUTPUT;
+  const max = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   const started = Date.now();
-  const stdout = new TailBuffer(max);
-  const output = new TailBuffer(max);
-  const base = { stdout: '', output: '', timedOut: false, aborted: false };
+  const empty = { stdout: '', stderr: '', output: '', timedOut: false, aborted: false };
 
   if (input.signal?.aborted) {
-    return Promise.resolve({ ...base, exitCode: null, signal: null, aborted: true, durationMs: 0 });
+    return Promise.resolve({ ...empty, exitCode: null, signal: null, aborted: true, durationMs: 0 });
   }
+
+  const dir = mkdtempSync(join(tmpdir(), 'aidev-gate-'));
+  const outFd = openSync(join(dir, 'stdout'), 'w+');
+  const errFd = openSync(join(dir, 'stderr'), 'w+');
+  const cleanup = () => {
+    for (const fd of [outFd, errFd]) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* already closed */
+      }
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      /* Windows: a surviving descendant may still hold the file; leave it in tmp */
+    }
+  };
 
   return new Promise((resolve) => {
     let timedOut = false;
     let aborted = false;
     let settled = false;
-    let exitInfo: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     const timers: NodeJS.Timeout[] = [];
-    let child: ChildProcess;
+    let child: ChildProcess | undefined;
 
     const finish = (r: { exitCode: number | null; signal: NodeJS.Signals | null; spawnError?: string }) => {
       if (settled) return;
-      if (process.env.DBGP) console.log('FINISH', new Error().stack?.split('\n').slice(1,4).join('|'), JSON.stringify(r));
       settled = true;
       timers.forEach(clearTimeout);
       input.signal?.removeEventListener('abort', onAbort);
@@ -123,6 +143,9 @@ export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
           /* group already empty */
         }
       }
+      const stdout = readTail(outFd, max);
+      const stderr = readTail(errFd, max);
+      cleanup();
       const killed = timedOut || aborted;
       resolve({
         exitCode: killed ? null : r.exitCode,
@@ -130,28 +153,21 @@ export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
         timedOut,
         aborted,
         ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}),
-        stdout: stdout.toString(),
-        output: output.toString(),
+        stdout,
+        stderr,
+        output: joinOutput(stdout, stderr),
         durationMs: Date.now() - started,
       });
     };
 
-    /** Kill the tree; if the pipes still do not close, stop waiting for them. */
-    const killAndFinishSoon = (fallback: { exitCode: number | null; signal: NodeJS.Signals | null }) => {
-      killProcessTree(child);
-      timers.push(
-        setTimeout(() => {
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          finish(fallback);
-        }, KILL_GRACE_MS),
-      );
+    const kill = () => {
+      if (child) killProcessTree(child);
+      timers.push(setTimeout(() => finish({ exitCode: null, signal: 'SIGKILL' }), KILL_GRACE_MS));
     };
-
     const onAbort = () => {
       if (settled || aborted || timedOut) return;
       aborted = true;
-      killAndFinishSoon({ exitCode: null, signal: 'SIGKILL' });
+      kill();
     };
 
     try {
@@ -159,13 +175,14 @@ export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
         cwd: input.cwd,
         env: input.env ?? process.env,
         shell: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', outFd, errFd],
         windowsHide: true,
         // Own process group on POSIX so the whole tree can be killed.
         detached: process.platform !== 'win32',
       });
     } catch (e) {
-      resolve({ ...base, exitCode: null, signal: null, spawnError: e instanceof Error ? e.message : String(e), durationMs: Date.now() - started });
+      cleanup();
+      resolve({ ...empty, exitCode: null, signal: null, spawnError: e instanceof Error ? e.message : String(e), durationMs: Date.now() - started });
       return;
     }
 
@@ -174,34 +191,11 @@ export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
       setTimeout(() => {
         if (settled || aborted) return;
         timedOut = true;
-        killAndFinishSoon({ exitCode: null, signal: 'SIGKILL' });
+        kill();
       }, input.timeoutMs),
     );
-
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      stdout.push(chunk);
-      output.push(chunk);
-    });
-    child.stderr?.on('data', (chunk: string) => output.push(chunk));
     child.on('error', (e) => finish({ exitCode: null, signal: null, spawnError: e.message }));
-    child.on('exit', (code, signal) => {
-      exitInfo = { code, signal };
-      if (timedOut || aborted) return;
-      // Background descendants may hold the pipes open: after a grace period kill them and
-      // finish with the main process's real exit code.
-      timers.push(
-        setTimeout(() => {
-          killProcessTree(child);
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          finish({ exitCode: code, signal });
-        }, input.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS),
-      );
-    });
-    child.on('close', (code, signal) => {
-      finish({ exitCode: exitInfo?.code ?? code, signal: exitInfo?.signal ?? signal });
-    });
+    // With files instead of pipes, everything the process wrote is on disk once it has exited.
+    child.on('exit', (code, signal) => finish({ exitCode: code, signal }));
   });
 }

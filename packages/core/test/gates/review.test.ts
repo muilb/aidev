@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_CONTRACT_FINDINGS,
   ScriptGateRunner,
-  TailBuffer,
   capMessage,
   countSkipMarkers,
   countTests,
@@ -289,13 +288,20 @@ describe('contract parsing and caps', () => {
     expect(big.startsWith('[truncated]')).toBe(true);
   });
 
-  it('TailBuffer keeps only the tail', () => {
-    const b = new TailBuffer(10);
-    for (let i = 0; i < 1000; i++) b.push(`${i % 10}`);
-    expect(b.toString()).toBe('0123456789');
-    b.push('abcdefghijklmnop');
-    expect(b.toString()).toBe('ghijklmnop');
-  });
+  it('keeps all output written before process.exit(), and caps it to the tail', async () => {
+    const d = tempDir();
+    writeFileSync(join(d, 'burst.mjs'), "for (let i = 1; i <= 5000; i++) console.log('out ' + i); console.error('err last'); process.exit(1);");
+    const runs = await Promise.all(Array.from({ length: 8 }, () => runCommand({ command: 'node burst.mjs', cwd: d, timeoutMs: 30000 })));
+    for (const r of runs) {
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout.trim().split('\n')).toHaveLength(5000);
+      expect(r.stderr).toBe('err last\n');
+      expect(r.output.trim().split('\n').at(-1)).toBe('err last');
+    }
+    const capped = await runCommand({ command: 'node burst.mjs', cwd: d, timeoutMs: 30000, maxOutputBytes: 100 });
+    expect(capped.stdout.length).toBe(100);
+    expect(capped.stdout.endsWith('out 5000\n')).toBe(true);
+  }, 30000);
 });
 
 describe('snapshot', () => {

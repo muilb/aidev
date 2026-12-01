@@ -155,7 +155,7 @@ describe('script gates (contract)', () => {
     expect(res.status).toBe('fail');
     expect(res.summary).toBe('exit code 1');
     expect(res.findings).toHaveLength(1);
-    const lines = res.findings[0]!.message.split('\n'); if (lines.length !== 200) console.log('BAD', JSON.stringify(lines.slice(0,3)), JSON.stringify(lines.slice(-3)), res.durationMs);
+    const lines = res.findings[0]!.message.split('\n');
     expect(lines).toHaveLength(200);
     expect(lines[0]).toBe('line 101');
     expect(lines.at(-1)).toBe('line 300');

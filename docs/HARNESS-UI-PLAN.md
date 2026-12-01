@@ -1,6 +1,6 @@
 # Kế hoạch: biến aidev thành một "harness" dễ dùng
 
-Thiết kế UI: https://claude.ai/artifact/X8iWUdoGuvQSPQkTe235bV (6 màn hình: Sessions, Session detail, New session, Skills, Models & settings, Cross-session live view).
+Thiết kế UI: https://claude.ai/artifact/X8iWUdoGuvQSPQkTe235bV (7 màn hình: Sessions, Session detail, New session · Flow, Skills, Models & settings, Live board, Harness).
 
 ## 1. Vấn đề hiện tại (từ ảnh chụp task #2)
 
@@ -105,25 +105,21 @@ Mỗi giai đoạn tự đứng được và merge riêng. Thứ tự theo mức
 
 **Xong khi:** tạo skill `write-docs` trên UI, chạy một session với skill đó, session dùng đúng model và gate của skill. Sửa file YAML bằng tay thì UI thấy ngay.
 
-### Giai đoạn 4b: Cross-session (các session nhắn tin cho nhau) + màn hình live
+### Giai đoạn 4b: Harness, flow và gate Python (chi tiết: [HARNESS-ANALYSIS.md](HARNESS-ANALYSIS.md))
 
-Màn hình 6 của canvas. Ý tưởng: một task lớn được một **architect** (Opus) chia thành nhiều **peer session** (mỗi peer một worktree, ví dụ `@frontend`, `@backend-api`, `@db-migration`). Các peer báo cho nhau khi một contract dùng chung thay đổi. Cuối cùng architect gom kết quả, chạy gate và review, rồi mở **một** PR.
+- Contract gate v2 (`AIDEV_CONTEXT`), `runtime: python` dùng `uv run`, file helper `aidev_gate.py` chỉ dùng thư viện chuẩn.
+- Thư viện gate có sẵn: `scope`, `expect-fail`/`expect-pass`, `secrets`, `deps-changed`, `api-surface`, `md-links`.
+- Flow engine: định nghĩa flow bằng YAML trong `~/.aidev/flows` hoặc `<repo>/.aidev/flows`. Flow có sẵn: `standard` (giống hệt SPEC §4), `bugfix`, `quick`, `docs`, `refactor`, `review-only`. Màn hình *New session* có trình sửa flow (thêm, xóa, đổi thứ tự bước, và `on_fail` cho mỗi bước).
+- Màn hình *Harness*: các lớp L0–L5, thư viện gate với lịch sử pass/fail, gate flaky, gate "chưa từng fail", nút tự kiểm tra gate trên fixture.
+- Python dùng cho gate. G0 giữ TypeScript. Rust để sau, chỉ khi có hook dạng lệnh ngoài chạy mỗi lần gọi tool (xem phân tích, mục 4.3).
 
-**Core**
-- Bảng `session_messages(id, group_id, from_task, to_task | '@all', body, created_at, acked_at)`, ghi audit như mọi event khác. Tin nhắn là văn bản thuần, giới hạn độ dài, không bao giờ chứa transcript (để không rò context và không tốn token).
-- Tool `SendMessage(to, text)` và `ReadInbox()` cho agent. Với Claude: tool MCP do aidev cấp trong mỗi lượt. Với Codex: chèn inbox vào prompt của lượt sau. G0 guard vẫn áp dụng.
-- Định tuyến: khi người gửi không ghi rõ người nhận, `Decider` (Jev, hoặc Fallback khi không có Jev) chọn peer nhận; nếu đã ghi rõ thì gửi thẳng. Peer đang chạy một lượt sẽ nhận tin ở đầu lượt kế tiếp, không ngắt lượt đang chạy.
-- Architect là một task cha (`parent_task_id`). Nó sinh các task con kèm mô tả và contract, rồi chờ mọi con đạt G4. Sau đó nó merge các branch con vào branch của mình theo thứ tự, chạy lại gate full, gửi review, và tạo một PR.
-- Khóa tài nguyên theo tên (ví dụ `schema`), để hai peer không cùng chạy migration.
+### Giai đoạn 4c: Live board, cross-session theo kiểu aidev
 
-**Server/Web**
-- SSE `/api/groups/:id/live`: gửi thông số ~1–2 lần/giây (tiến độ, tok/s, hàng đợi tin nhắn, độ trễ) cùng log event dạng dòng.
-- Màn hình live kiểu terminal tối: cột architect, mailbox, router, các thẻ peer có thanh tiến độ và hoạt động hiện tại, khối sign-off, log `tail -f`, ô lệnh `Message @all`, nút pause. Bấm vào một peer để mở *Session detail* của peer đó.
-- Hoạt ảnh chỉ phản ánh event thật, không có số giả. Khi người dùng bật `prefers-reduced-motion` thì tắt các chấm chạy.
+Thay vì để agent nhắn tin tự do cho nhau, harness phát hiện và xử lý 4 chỗ các session đụng nhau: **cùng sửa một file**, **lock của gate**, **base bị dịch**, **handoff finding cần người dùng duyệt** (phân tích, mục 5). Màn hình *Live board*: mỗi session một dòng, chạy qua các bước của flow; bên phải là các sự kiện cross-session có nút quyết định; bên dưới là log của harness. Chế độ architect + peers để sau cùng.
 
-**Xong khi:** trong fake mode, một task được chia thành 3 peer; peer A gửi tin nhắn đổi contract, peer B nhận được ở lượt sau và sửa code theo; architect tạo một PR duy nhất.
+**Xong khi:** trong fake mode, 2 session cùng sửa `api.ts` thì hiện cảnh báo và có thể stack session này lên session kia; khi một session merge, session còn lại tự rebase rồi chạy lại G1/G2.
 
-**Tham khảo:** Conductor (sidebar workspace + diff + PR), Claude Squad/NTM (TUI theo tmux), Crystal/Nimbalyst (mỗi session một worktree), Vibe Kanban (bảng task → session), AWS CLI Agent Orchestrator (supervisor nhắn cho worker, inbox), tmai/TUICommander/AI Maestro (nhắn tin giữa các agent).
+**Tham khảo:** Conductor, Claude Squad/NTM, Crystal/Nimbalyst, Vibe Kanban, AWS CLI Agent Orchestrator, tmai.
 
 ### Giai đoạn 5: Hoàn thiện
 
@@ -141,7 +137,8 @@ Màn hình 6 của canvas. Ý tưởng: một task lớn được một **archit
 | 2. Trang session + resume | L | 1 (retry với model khác) | Thay đổi UI lớn nhất |
 | 3. Song song | L | 2 (UI cần stepper và "Needs you") | Rủi ro cao nhất, cần nhiều test |
 | 4. Skill | M | 1 (agents trong skill) | Có thể làm song song với 3 |
-| 4b. Cross-session + live view | L | 3, 4 | Cần chạy song song trước |
+| 4b. Harness + flow + gate Python | L | 1 | Bắt đầu bằng contract v2 (nhỏ) |
+| 4c. Live board cross-session | M | 3, 4b | Cần chạy song song và lock |
 | 5. Hoàn thiện | S–M | 2, 3 | |
 
 Bước đầu nên làm ngay: Giai đoạn 1 cùng phần "thẻ lỗi có hành động" của Giai đoạn 2 (chưa cần resume, chỉ cần "Create new session with same settings + model khác").

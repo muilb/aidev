@@ -118,3 +118,10 @@ Các quyết định bổ sung cho `docs/SPEC.md`. Khi spec chưa rõ: chọn ph
 - **D-77 — Fake mode (`AIDEV_FAKE=pass|fix-then-pass`).** Agent là FakeProvider (mới cho từng task); gate, git, DB, audit là thật. Luôn dùng `FallbackDecider`, tắt `gh`, chỉ push khi remote là đường dẫn local; remote mạng thì không push.
 - **D-78 — Audit export.** Dựng trong bộ nhớ (không stream) để không khóa kết nối SQLite của orchestrator.
 - **D-79 — Link PR trong UI.** Chỉ hiển thị thành link khi bắt đầu bằng http(s); kết quả dạng `origin#branch` / `file://…` hiển thị dạng chữ.
+
+## Bổ sung sau lượt nghiệm thu
+
+- **D-80 — Phiên bản Node thực tế.** `engines` là `^20.19.0 || >=22.12.0` (Vite 8 yêu cầu; `better-sqlite3` 12 không hỗ trợ Node 21).
+- **D-81 — Môi trường của gate.** Tiến trình gate không nhận các biến chứa bí mật (`ANTHROPIC_*`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `TYPESAFE_*`, `GH_TOKEN`, `GITHUB_TOKEN`).
+- **D-82 — Cảnh báo `.aidev/` chưa commit.** Khi tạo task, nếu `.aidev/` của repo có thay đổi chưa commit thì API trả `warnings` và UI hiển thị; task vẫn dùng bản đã commit (D-46).
+- **D-83 — Worktree không có dependency.** Worktree mới không có `node_modules`; lệnh gate phải tự cài dependency nếu cần (ví dụ `npm ci && npm test`).

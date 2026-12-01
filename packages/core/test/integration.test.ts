@@ -1,0 +1,284 @@
+/**
+ * Core-level composition: Orchestrator + real ScriptGateRunner + real GitWorkspace + FakeProvider
+ * on a temp git repo (with a bare "remote"). No real agents, no network.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AuditLog,
+  FakeDecider,
+  FakeProvider,
+  GitWorkspace,
+  InMemorySkillRegistry,
+  Orchestrator,
+  ProjectStore,
+  ScriptGateRunner,
+  TaskStore,
+  openDatabase,
+  reviewJson,
+  type Db,
+  type FakeProviderOptions,
+  type GhClient,
+  type OrchestratorEvent,
+  type Skill,
+} from '../src/index.js';
+import { tempDir } from './helpers.js';
+
+const dirs: string[] = [];
+const dbs: Db[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const saved = { g: process.env.GIT_CONFIG_GLOBAL, n: process.env.GIT_CONFIG_NOSYSTEM };
+let cfgDir: string;
+beforeAll(() => {
+  cfgDir = tempDir('aidev-int-cfg-');
+  writeFileSync(join(cfgDir, 'gitconfig'), '');
+  process.env.GIT_CONFIG_GLOBAL = join(cfgDir, 'gitconfig');
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+afterAll(() => {
+  if (saved.g === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+  else process.env.GIT_CONFIG_GLOBAL = saved.g;
+  if (saved.n === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+  else process.env.GIT_CONFIG_NOSYSTEM = saved.n;
+  rmSync(cfgDir, { recursive: true, force: true });
+});
+
+const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const noGh: GhClient = { available: async () => false, createPullRequest: async () => 'unused' };
+
+const SCRIPTS: Record<string, string> = {
+  // Writes typical gate artifacts: an untracked (not ignored) file and a rewritten tracked file.
+  'gates/artifact.mjs': `import { mkdirSync, writeFileSync } from 'node:fs';
+mkdirSync('coverage', { recursive: true });
+writeFileSync('coverage/lcov.info', 'TN:\\n');
+writeFileSync('README.md', 'rewritten by a formatter\\n');
+`,
+  'gates/check.mjs': `import { existsSync, readFileSync } from 'node:fs';
+const [file, expected] = process.argv.slice(2);
+const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+if (text.includes(expected)) { console.log(JSON.stringify({ gate: 'check', status: 'pass', summary: 'ok', findings: [] })); process.exit(0); }
+console.log(JSON.stringify({ gate: 'check', status: 'fail', summary: 'value wrong', findings: [{ file, line: 1, severity: 'major', message: 'expected ' + expected }] }));
+process.exit(1);
+`,
+  'gates/extra.mjs': `process.exit(0);\n`,
+  // A quick "build" whose (unignored) output a full "test" needs.
+  'gates/build.mjs': `import { mkdirSync, writeFileSync } from 'node:fs';
+mkdirSync('build', { recursive: true });
+writeFileSync('build/out.js', 'built\\n');
+`,
+  'gates/needs-build.mjs': `import { existsSync } from 'node:fs';
+if (existsSync('build/out.js')) process.exit(0);
+console.log(JSON.stringify({ gate: 'test', status: 'fail', summary: 'build/out.js missing', findings: [{ file: 'build/out.js', line: 0, severity: 'major', message: 'build output missing' }] }));
+process.exit(1);
+`,
+  'gates/exit.mjs': `process.exit(Number(process.argv[2]));\n`,
+  'gates/sleep.mjs': `import { writeFileSync } from 'node:fs';
+writeFileSync(process.env.PID_FILE, String(process.pid));
+setInterval(() => {}, 1000);
+`,
+};
+
+function setup(gatesYaml: string, provider: FakeProviderOptions, skills: Skill[] = []) {
+  const home = tempDir('aidev-int-home-');
+  const repo = tempDir('aidev-int-repo-');
+  const bare = tempDir('aidev-int-bare-');
+  dirs.push(home, repo, bare);
+  sh(repo, 'init', '-q', '-b', 'main');
+  sh(repo, 'config', 'user.name', 'T');
+  sh(repo, 'config', 'user.email', 't@example.com');
+  const files: Record<string, string> = { 'README.md': 'original readme\n', '.gitignore': 'node_modules/\n', '.aidev/gates.yaml': gatesYaml, ...SCRIPTS };
+  for (const [p, c] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, p)), { recursive: true });
+    writeFileSync(join(repo, p), c);
+  }
+  sh(repo, 'add', '-A');
+  sh(repo, 'commit', '-qm', 'init');
+  sh(bare, 'init', '-q', '--bare');
+  sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
+  sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
+  sh(repo, 'push', '-q', 'origin', 'main');
+
+  const pidFile = join(home, 'gate.pid');
+  const db = openDatabase({ path: join(home, 'aidev.db') });
+  dbs.push(db);
+  const tasks = new TaskStore(db);
+  const projects = new ProjectStore(db);
+  const audit = new AuditLog(db);
+  const fake = new FakeProvider(provider);
+  const deps = {
+    tasks,
+    projects,
+    audit,
+    implementer: fake,
+    reviewer: fake,
+    gates: new ScriptGateRunner({ env: { ...process.env, PID_FILE: pidFile }, defaultTimeoutSec: 60 }),
+    workspace: new GitWorkspace({ home, gh: noGh }),
+    decider: new FakeDecider(),
+    skills: new InMemorySkillRegistry(skills),
+  };
+  const orchestrator = new Orchestrator(deps, { agentTimeoutMs: 30_000 });
+  const events: OrchestratorEvent[] = [];
+  orchestrator.subscribe((e) => events.push(e));
+  const project = projects.create({ name: 'demo', path: repo });
+  return { home, repo, bare, pidFile, db, tasks, audit, deps, orchestrator, events, project };
+}
+
+function ofType<T extends OrchestratorEvent['type']>(events: OrchestratorEvent[], type: T) {
+  return events.filter((e) => e.type === type) as Extract<OrchestratorEvent, { type: T }>[];
+}
+
+async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > until) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const PLAN = { finalText: '1. write hello.txt' };
+const PASS = { finalText: reviewJson('pass') };
+
+describe('integration: Orchestrator + ScriptGateRunner + GitWorkspace', () => {
+  it('fix loop with real gates reaches PR_CREATED; gate artifacts never reach the diff, branch or push (D-85)', async () => {
+    const yaml = `gates:
+  quick: [{ name: artifact, run: "node gates/artifact.mjs", timeout: 30 }]
+  full: [{ name: check, run: "node gates/check.mjs hello.txt hello", timeout: 30 }]
+loop: { max_iterations: 3 }
+`;
+    const skill: Skill = {
+      name: 'implement-feature',
+      description: 'features',
+      implementPrompt: 'Implement it.',
+      reviewCriteria: 'Correct.',
+      extraGates: [{ name: 'extra', run: 'node gates/extra.mjs', timeout: 30 }],
+    };
+    const env = setup(yaml, { phases: { plan: PLAN, implement: [{ files: { 'hello.txt': 'helo\n' } }, { files: { 'hello.txt': 'hello\n' } }], review: PASS } }, [skill]);
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello', skill: 'implement-feature' });
+    await env.orchestrator.whenIdle();
+    const task = env.tasks.get(t.id)!;
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2, prKind: 'compare' });
+    expect(task.prUrl).toBe(`https://github.com/acme/demo/compare/main...aidev/${t.id}?expand=1`);
+
+    const g1 = ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1');
+    expect(g1[0]!.results.map((r) => r.gate)).toEqual(['integrity', 'artifact', 'extra']);
+    expect(g1.every((e) => e.results.every((r) => r.status === 'pass'))).toBe(true);
+
+    // Discarded artifacts are audited; the diff only ever contains the agent's file.
+    const restored = ofType(env.events, 'workspace_restored');
+    expect(restored.length).toBeGreaterThan(0);
+    expect(restored[0]!.discarded).toEqual(expect.arrayContaining(['README.md', 'coverage/lcov.info']));
+    for (const d of ofType(env.events, 'diff')) expect(d.diff.files).toEqual(['hello.txt']);
+    expect(ofType(env.events, 'gate_results').find((e) => e.stage === 'g4')!.results[0]!.status).toBe('pass');
+
+    const branch = `aidev/${t.id}`;
+    expect(sh(env.repo, 'rev-list', '--count', `main..${branch}`)).toBe('2'); // one commit per iteration, nothing extra
+    expect(sh(env.bare, 'rev-parse', `refs/heads/${branch}`)).toBe(sh(env.repo, 'rev-parse', branch));
+    const pushedFiles = sh(env.bare, 'ls-tree', '-r', '--name-only', `refs/heads/${branch}`).split('\n');
+    expect(pushedFiles).toContain('hello.txt');
+    expect(pushedFiles).not.toContain('coverage/lcov.info');
+    expect(sh(env.bare, 'show', `refs/heads/${branch}:README.md`)).toBe('original readme');
+    expect(sh(env.bare, 'log', '--format=%s', '-3', `refs/heads/${branch}`).split('\n')).toEqual([
+      `aidev(${t.id}): iteration 2`,
+      `aidev(${t.id}): iteration 1`,
+      'init',
+    ]);
+    expect(existsSync(join(task.worktreePath!, 'coverage'))).toBe(false);
+    expect(readFileSync(join(task.worktreePath!, 'README.md'), 'utf8')).toBe('original readme\n');
+    expect(env.audit.verify().ok).toBe(true);
+  });
+
+  it('full gates can use what quick gates built; build output still never reaches the branch (D-91)', async () => {
+    const yaml = `gates:
+  quick: [{ name: build, run: "node gates/build.mjs", timeout: 30 }]
+  full: [{ name: test, run: "node gates/needs-build.mjs", timeout: 30 }]
+`;
+    const env = setup(yaml, { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    const task = env.tasks.get(t.id)!;
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+    expect(ofType(env.events, 'workspace_restored').map((e) => [e.stage, e.discarded])).toEqual([['g2', ['build/out.js']]]);
+    expect(sh(env.bare, 'ls-tree', '-r', '--name-only', `refs/heads/aidev/${t.id}`).split('\n')).not.toContain('build/out.js');
+    expect(existsSync(join(task.worktreePath!, 'build'))).toBe(false);
+  });
+
+  it('uses loop.max_iterations from gates.yaml', async () => {
+    const yaml = `gates:
+  full: [{ name: check, run: "node gates/check.mjs hello.txt hello", timeout: 30 }]
+loop: { max_iterations: 1 }
+`;
+    const env = setup(yaml, { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'nope\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 1 });
+  });
+
+  it('env_error is retried twice, then FAILED gate_env_error', async () => {
+    const yaml = `gates:
+  quick: [{ name: env, run: "node gates/exit.mjs 2", timeout: 30 }]
+`;
+    const env = setup(yaml, { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'gate_env_error', iteration: 1 });
+    expect(ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1').map((e) => e.attempt)).toEqual([1, 2, 3]);
+  });
+
+  it('invalid gates.yaml → FAILED config_error (D-87)', async () => {
+    const env = setup('gates: { quick: "not a list" }\n', { phases: { plan: PLAN } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'x' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'config_error' });
+  });
+
+  const SLEEP_YAML = `gates:
+  full: [{ name: sleep, run: "node gates/sleep.mjs", timeout: 120 }]
+`;
+
+  it('stop during a running gate kills the gate process → STOPPED', async () => {
+    const env = setup(SLEEP_YAML, { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } } } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'x' });
+    await waitFor(() => existsSync(env.pidFile) && readFileSync(env.pidFile, 'utf8') !== '');
+    const pid = Number(readFileSync(env.pidFile, 'utf8'));
+    expect(alive(pid)).toBe(true);
+    expect(env.orchestrator.stop(t.id)).toBe(true);
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    await waitFor(() => !alive(pid), 5_000);
+  });
+
+  it('shutdown() kills the running gate, records no terminal state, starts nothing new; recover() marks it interrupted (D-86)', async () => {
+    const env = setup(SLEEP_YAML, { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } } } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'x' });
+    const queued = env.orchestrator.createTask({ projectId: env.project.id, description: 'queued' });
+    await waitFor(() => existsSync(env.pidFile) && readFileSync(env.pidFile, 'utf8') !== '');
+    const pid = Number(readFileSync(env.pidFile, 'utf8'));
+    await env.orchestrator.shutdown();
+    await waitFor(() => !alive(pid), 5_000);
+    expect(env.tasks.get(t.id)!.state).toBe('G2');
+    expect(env.tasks.get(queued.id)!.state).toBe('CREATED');
+    expect(env.orchestrator.runningTaskId()).toBeUndefined();
+    expect(ofType(env.events, 'task_finished')).toHaveLength(0);
+    // Simulated restart.
+    const next = new Orchestrator(env.deps);
+    const r = next.recover();
+    expect(r.interrupted).toEqual([t.id]);
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    await next.shutdown();
+  });
+});

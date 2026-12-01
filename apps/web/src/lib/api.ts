@@ -1,0 +1,72 @@
+import type { AuditRow, AuthStatus, Meta, Project, SettingsData, SkillInfo, Task, VerifyResult, WireEvent } from './types';
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+  const { json, ...rest } = init ?? {};
+  const res = await fetch(path, {
+    ...rest,
+    headers: { ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...rest.headers },
+    body: json !== undefined ? JSON.stringify(json) : rest.body,
+  });
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  let body: unknown = undefined;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {
+    // not JSON
+  }
+  if (!res.ok) {
+    const msg = (body as { error?: string } | undefined)?.error ?? (text.slice(0, 200) || res.statusText);
+    throw new ApiError(msg, res.status);
+  }
+  return body as T;
+}
+
+const post = <T = { ok: true }>(path: string, json?: unknown) => request<T>(path, { method: 'POST', json: json ?? {} });
+
+export function auditQueryString(f: Record<string, string | number | undefined>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== '') p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : '';
+}
+
+export const api = {
+  meta: () => request<Meta>('/api/meta'),
+  projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),
+  addProject: (path: string, name?: string) => post<{ project: Project }>('/api/projects', { path, ...(name ? { name } : {}) }).then((r) => r.project),
+  removeProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
+  skills: () => request<{ skills: SkillInfo[]; warnings: { name: string; message: string }[] }>('/api/skills'),
+  tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
+  task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),
+  createTask: (body: {
+    projectId: string;
+    description: string;
+    skill: string | null;
+    approvePlan: boolean;
+    approvePR: boolean;
+    maxIterations?: number | null;
+  }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
+  approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
+  rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
+  approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),
+  rejectPR: (id: string, comment?: string) => post(`/api/tasks/${id}/pr/reject`, { comment }),
+  stop: (id: string) => post(`/api/tasks/${id}/stop`),
+  history: (id: string) => request<{ events: WireEvent[] }>(`/api/tasks/${id}/history`).then((r) => r.events),
+  audit: (f: Record<string, string | number | undefined>) =>
+    request<{ total: number; limit: number; offset: number; events: AuditRow[] }>(`/api/audit${auditQueryString(f)}`),
+  auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
+  verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
+  settings: () => request<SettingsData>('/api/settings'),
+  saveSettings: (s: { defaultMaxIterations: number; denylist: string[] }) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
+};

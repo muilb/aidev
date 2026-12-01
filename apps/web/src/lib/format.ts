@@ -1,0 +1,155 @@
+export type Tone = 'run' | 'wait' | 'ok' | 'bad' | 'idle';
+
+const LABELS: Record<string, string> = {
+  CREATED: 'Queued',
+  PLANNING: 'Planning',
+  G_PLAN: 'Checking plan',
+  AWAITING_PLAN_APPROVAL: 'Awaiting plan approval',
+  IMPLEMENTING: 'Implementing',
+  G1: 'Gate G1',
+  G2: 'Gate G2',
+  VERIFYING_FINDINGS: 'Verifying findings',
+  REVIEWING: 'Reviewing',
+  G3: 'Gate G3',
+  G4: 'Gate G4',
+  AWAITING_PR_APPROVAL: 'Awaiting PR approval',
+  PR_CREATED: 'PR created',
+  STOPPED: 'Stopped',
+  FAILED: 'Failed',
+};
+
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/**
+ * Whether the branch reached a remote. The workspace returns a `file://<repo>#<branch>` result exactly when
+ * nothing was pushed (no remote, or fake mode skipped a network remote); every other result follows a push
+ * (a PR, a compare link, or `<remote>#<branch>` for a remote without a web URL such as a local bare repo).
+ */
+export function branchPushed(pr: { kind?: string | null; url?: string | null }): boolean {
+  if (pr.kind === 'pr') return true;
+  return !!pr.url && !/^file:/i.test(pr.url);
+}
+
+/** What a PR_CREATED task really produced: only a real http(s) PR URL deserves the word "PR". */
+export function outcomeLabel(state: string, pr?: { kind?: string | null; url?: string | null }): string {
+  if (state !== 'PR_CREATED' || !pr) return stateLabel(state);
+  const web = !!pr.url && /^https?:\/\//.test(pr.url);
+  if (pr.kind === 'pr' && web) return 'PR created';
+  return branchPushed(pr) ? 'Branch pushed' : 'Branch ready';
+}
+
+export function stateLabel(state: string): string {
+  return LABELS[state] ?? state;
+}
+
+export function stateTone(state: string): Tone {
+  if (state === 'PR_CREATED') return 'ok';
+  if (state === 'FAILED') return 'bad';
+  if (state === 'STOPPED') return 'idle';
+  if (state === 'CREATED' || state.startsWith('AWAITING')) return 'wait';
+  return 'run';
+}
+
+const REASONS: Record<string, string> = {
+  max_iterations: 'Reached the maximum number of iterations',
+  stuck: 'Stuck: the same findings came back twice in a row',
+  agent_error: 'The agent reported an error',
+  agent_timeout: 'The agent timed out',
+  review_parse_error: 'The review could not be parsed',
+  gate_env_error: 'A gate could not run because of the environment (missing tool, bad command) after retries',
+  plan_gate_failed: 'The plan did not pass its gate (it was empty, or files changed during planning)',
+  interrupted: 'The server was stopped or restarted while the task was running; start the task again',
+  config_error: 'Invalid .aidev/gates.yaml or skill file: fix it, commit it, and start a new task',
+  workspace_error: 'A git operation in the task worktree failed (create, commit, restore, or the branch moved)',
+  pr_error: 'Pushing the branch or creating the pull request failed; the branch is kept in the worktree',
+  internal_error: 'Internal error',
+  user_stop: 'Stopped by the user',
+  pr_rejected: 'The PR was rejected',
+};
+
+export const KNOWN_REASONS = Object.keys(REASONS);
+
+export interface ErrorHint {
+  kind: 'quota' | 'auth';
+  text: string;
+  /** Route to link to, if any. */
+  link?: string;
+}
+
+/** D-55: agent errors start with `quota:` or `auth:`. */
+export function errorHint(message: string | null | undefined): ErrorHint | undefined {
+  const m = message?.trimStart().toLowerCase() ?? '';
+  if (m.startsWith('quota:')) return { kind: 'quota', text: 'Usage limit reached. Wait for the limit to reset, or switch to an API key.' };
+  if (m.startsWith('auth:')) return { kind: 'auth', text: 'Not logged in. Check the sign-in status in Settings.', link: '/settings' };
+  return undefined;
+}
+
+export function reasonLabel(reason: string | null | undefined): string {
+  return reason ? (REASONS[reason] ?? reason) : '';
+}
+
+export function formatTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+export function formatDateTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+export function formatDuration(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms)) return '';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)} s`;
+  return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+}
+
+export function formatTokens(n: number): string {
+  return n >= 10_000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+export function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/** One-line summary of a tool call input for the timeline. */
+export function summarizeToolInput(input: unknown): string {
+  if (input === null || input === undefined) return '';
+  if (typeof input === 'string') return truncate(input, 160);
+  if (typeof input === 'object') {
+    const o = input as Record<string, unknown>;
+    for (const key of ['command', 'file_path', 'path', 'pattern', 'url', 'description']) {
+      if (typeof o[key] === 'string') return truncate(o[key] as string, 160);
+    }
+    try {
+      return truncate(JSON.stringify(input), 160);
+    } catch {
+      return '';
+    }
+  }
+  return String(input);
+}
+
+export function iterationTitle(iteration: number): string {
+  return iteration === 0 ? 'Setup and planning' : `Iteration ${iteration}`;
+}
+
+/** Like localInputToIso, but for an inclusive upper bound: the end of the selected minute. */
+export function localInputToEndIso(v: string): string | undefined {
+  if (!v) return undefined;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? undefined : new Date(d.getTime() + 59_999).toISOString();
+}
+
+/** Local `datetime-local` input value (no zone) → ISO string, or undefined when empty/invalid. */
+export function localInputToIso(v: string): string | undefined {
+  if (!v) return undefined;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}

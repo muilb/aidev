@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+# local data dir when AIDEV_HOME points inside the repo
+.aidev-home/

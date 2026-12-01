@@ -1,0 +1,226 @@
+import type { WireEvent } from './types';
+
+/* Pure reducer turning the orchestrator event stream into the per-iteration timeline model. */
+
+export interface FindingView {
+  id?: string;
+  file: string;
+  line: number;
+  severity: string;
+  message: string;
+  source?: string;
+}
+
+export interface GateResultView {
+  gate: string;
+  status: 'pass' | 'fail' | 'env_error';
+  summary: string;
+  findings: FindingView[];
+  durationMs?: number;
+}
+
+export type AgentEntry =
+  | { kind: 'message'; text: string }
+  | { kind: 'tool_call'; name: string; input: unknown; blocked: boolean; reason?: string; rule?: string }
+  | { kind: 'file_change'; path: string }
+  | { kind: 'usage'; inputTokens: number; outputTokens: number }
+  | { kind: 'error'; message: string }
+  | { kind: 'done'; finalText: string };
+
+interface Base {
+  id: number;
+  ts: string;
+}
+
+export type TimelineItem =
+  | (Base & { kind: 'info'; title: string; detail?: string })
+  | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
+  | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
+  | (Base & { kind: 'restored'; stage: string; discarded: string[] })
+  | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
+  | (Base & { kind: 'review'; attempt: number; verdict?: 'pass' | 'fail'; findings: FindingView[]; parseError?: string })
+  | (Base & { kind: 'finding_check'; finding: FindingView; resolved: boolean; reason?: string })
+  | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
+  | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
+  | (Base & { kind: 'pr'; prKind: string; url: string; note?: string })
+  | (Base & { kind: 'finished'; state: string; reason?: string; detail?: string; iterations: number; pr?: { kind: string; url: string } });
+
+export interface TimelineSection {
+  iteration: number;
+  items: TimelineItem[];
+}
+
+export interface TimelineModel {
+  lastId: number;
+  /** Latest state seen in the stream (null before the first task_state). */
+  state: string | null;
+  iteration: number;
+  sections: TimelineSection[];
+  /** Warnings recorded when the task was created (e.g. uncommitted .aidev/). */
+  warnings: string[];
+  /** Result of pr_created, if any. */
+  pr?: { kind: string; url: string };
+}
+
+export const emptyTimeline: TimelineModel = { lastId: 0, state: null, iteration: 0, sections: [], warnings: [] };
+
+function gateStatus(results: GateResultView[]): 'pass' | 'fail' | 'env_error' {
+  if (results.some((r) => r.status === 'fail')) return 'fail';
+  if (results.some((r) => r.status === 'env_error')) return 'env_error';
+  return 'pass';
+}
+
+function toEntry(ev: Record<string, unknown>): AgentEntry | undefined {
+  switch (ev.type) {
+    case 'message':
+      return { kind: 'message', text: String(ev.text ?? '') };
+    case 'tool_call': {
+      const input = ev.input as Record<string, unknown> | null;
+      const blocked = typeof input === 'object' && input !== null && input.blocked === true;
+      return {
+        kind: 'tool_call',
+        name: String(ev.name ?? ''),
+        input: blocked ? input.input : input,
+        blocked,
+        ...(blocked ? { reason: String(input.reason ?? ''), rule: typeof input.rule === 'string' ? input.rule : undefined } : {}),
+      };
+    }
+    case 'file_change':
+      return { kind: 'file_change', path: String(ev.path ?? '') };
+    case 'usage':
+      return { kind: 'usage', inputTokens: Number(ev.inputTokens) || 0, outputTokens: Number(ev.outputTokens) || 0 };
+    case 'error':
+      return { kind: 'error', message: String(ev.message ?? '') };
+    case 'done':
+      return { kind: 'done', finalText: String(ev.finalText ?? '') };
+    default:
+      return undefined;
+  }
+}
+
+function addItem(model: TimelineModel, iteration: number, item: TimelineItem): TimelineModel {
+  const sections = model.sections.slice();
+  const idx = sections.findIndex((s) => s.iteration === iteration);
+  if (idx >= 0) sections[idx] = { ...sections[idx]!, items: [...sections[idx]!.items, item] };
+  else {
+    sections.push({ iteration, items: [item] });
+    sections.sort((a, b) => a.iteration - b.iteration);
+  }
+  return { ...model, sections };
+}
+
+/** Replace the last item of a section. */
+function replaceLast(model: TimelineModel, iteration: number, item: TimelineItem): TimelineModel {
+  const sections = model.sections.map((s) => (s.iteration === iteration ? { ...s, items: [...s.items.slice(0, -1), item] } : s));
+  return { ...model, sections };
+}
+
+function lastOpenAgent(model: TimelineModel, iteration: number, role: string, phase: string): TimelineItem | undefined {
+  const items = model.sections.find((s) => s.iteration === iteration)?.items;
+  const last = items?.at(-1);
+  return last && last.kind === 'agent' && !last.finished && last.role === role && last.phase === phase ? last : undefined;
+}
+
+const findings = (v: unknown): FindingView[] => (Array.isArray(v) ? (v as FindingView[]) : []);
+
+export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
+  if (ev.id <= model.lastId) return model;
+  const d = (ev.data ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const base = { id: ev.id, ts: ev.ts };
+  let m: TimelineModel = { ...model, lastId: ev.id };
+  const it = typeof d.iteration === 'number' ? d.iteration : m.iteration;
+
+  switch (ev.type) {
+    case 'task_created':
+      return addItem(m, 0, { ...base, kind: 'info', title: 'Task created', detail: d.description });
+    case 'task_state': {
+      m = { ...m, state: d.to, iteration: typeof d.iteration === 'number' ? d.iteration : m.iteration };
+      return addItem(m, m.iteration, { ...base, kind: 'state', from: d.from, to: d.to, reason: d.reason, detail: d.detail, pr: d.to === 'PR_CREATED' ? m.pr : undefined });
+    }
+    case 'workspace_created':
+      return addItem(m, it, { ...base, kind: 'info', title: `Worktree ready on ${d.branch}`, detail: d.cwd });
+    case 'skill_selected':
+      return addItem(m, it, { ...base, kind: 'info', title: d.skill ? `Skill: ${d.skill}${d.auto ? ' (auto)' : ''}` : 'No skill' });
+    case 'agent_prompt':
+      return addItem(m, it, {
+        ...base,
+        kind: 'agent',
+        role: d.role,
+        phase: d.phase,
+        providerId: d.providerId,
+        prompt: d.prompt,
+        entries: [],
+        finished: false,
+      });
+    case 'agent_event': {
+      const entry = toEntry(d.event ?? {});
+      if (!entry) return m;
+      const open = lastOpenAgent(m, it, d.role, d.phase);
+      const finished = entry.kind === 'done' || entry.kind === 'error';
+      if (open && open.kind === 'agent') {
+        return replaceLast(m, it, { ...open, entries: [...open.entries, entry], finished });
+      }
+      return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, entries: [entry], finished });
+    }
+    case 'gate_results': {
+      const results = (d.results ?? []) as GateResultView[];
+      return addItem(m, it, { ...base, kind: 'gate', stage: d.stage, attempt: d.attempt ?? 1, results, status: gateStatus(results) });
+    }
+    case 'commit':
+      return addItem(m, it, { ...base, kind: 'info', title: d.sha ? `Committed ${String(d.sha).slice(0, 8)}` : 'Nothing to commit' });
+    case 'diff':
+      return addItem(m, it, {
+        ...base,
+        kind: 'diff',
+        files: d.diff?.files ?? [],
+        linesChanged: d.diff?.linesChanged ?? 0,
+        truncated: !!d.truncated,
+        patch: d.diff?.patch ?? '',
+      });
+    case 'workspace_restored':
+      return addItem(m, it, { ...base, kind: 'restored', stage: d.stage, discarded: (d.discarded ?? []) as string[] });
+    case 'decider_error':
+      return addItem(m, it, { ...base, kind: 'info', title: `Decider error (${d.call}), fallback used`, detail: d.error });
+    case 'finding_check':
+      return addItem(m, it, { ...base, kind: 'finding_check', finding: d.finding, resolved: !!d.resolution?.resolved, reason: d.resolution?.reason });
+    case 'review':
+      return addItem(m, it, {
+        ...base,
+        kind: 'review',
+        attempt: d.attempt ?? 1,
+        verdict: d.review?.verdict,
+        findings: findings(d.review?.findings),
+        parseError: d.parseError,
+      });
+    case 'awaiting_approval':
+      return addItem(m, it, { ...base, kind: 'approval_wait', approval: d.kind });
+    case 'approval':
+      return addItem(m, it, { ...base, kind: 'approval', approval: d.kind, approved: !!d.approved, comment: d.comment });
+    case 'task_warning':
+      return addItem({ ...m, warnings: [...m.warnings, ...((d.warnings ?? []) as string[])] }, 0, { ...base, kind: 'info', title: `Warning: ${(d.warnings ?? []).join('; ')}` });
+    case 'pr_created':
+      m = { ...m, pr: { kind: d.pr?.kind, url: d.pr?.url } };
+      return addItem(m, it, { ...base, kind: 'pr', prKind: d.pr?.kind, url: d.pr?.url, note: d.pr?.note });
+    case 'task_finished':
+      return addItem(m, it, { ...base, kind: 'finished', state: d.state, reason: d.reason, detail: d.detail, iterations: d.iterations ?? 0, pr: m.pr });
+    default:
+      return m;
+  }
+}
+
+export function applyEvents(model: TimelineModel, events: WireEvent[]): TimelineModel {
+  return events.reduce(applyEvent, model);
+}
+
+/** All diff items, newest last. */
+export function latestDiff(model: TimelineModel): Extract<TimelineItem, { kind: 'diff' }> | undefined {
+  for (let i = model.sections.length - 1; i >= 0; i--) {
+    const items = model.sections[i]!.items;
+    for (let j = items.length - 1; j >= 0; j--) {
+      const item = items[j]!;
+      if (item.kind === 'diff') return item;
+    }
+  }
+  return undefined;
+}

@@ -1,0 +1,126 @@
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { join, relative, sep } from 'node:path';
+import type { DiffResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from '../workspace/types.js';
+
+export interface FakeWorkspaceOptions {
+  /** Each task gets `<rootDir>/<taskId>` as its cwd (created on demand). */
+  rootDir: string;
+  /** Override the diff. Default: every file of the last commit reported as fully added (committed changes only, D-85). */
+  diff?: (handle: WorkspaceHandle) => DiffResult | Promise<DiffResult>;
+  prKind?: PullRequestResult['kind'];
+  /** Artificial delay for createPullRequest (ms), e.g. to test stop during the PR step. */
+  prDelayMs?: number;
+}
+
+function walk(dir: string, root: string, out: string[]): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name);
+    if (entry.isDirectory()) walk(abs, root, out);
+    else if (entry.isFile()) out.push(relative(root, abs).split(sep).join('/'));
+  }
+}
+
+function snapshot(cwd: string): Map<string, string> {
+  const files: string[] = [];
+  walk(cwd, cwd, files);
+  return new Map(files.sort().map((f) => [f, readFileSync(join(cwd, f), 'utf8')]));
+}
+
+function sameSnapshot(a: Map<string, string>, b: Map<string, string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) if (b.get(k) !== v) return false;
+  return true;
+}
+
+/**
+ * In-memory Workspace: a plain directory instead of a git worktree. The base is an empty tree;
+ * `commit` snapshots the directory, `diff` reports the last snapshot, `restore` rolls the directory
+ * back to it. Records commits, restores and PRs.
+ */
+export class FakeWorkspace implements Workspace {
+  readonly commits: { taskId: string; message: string; sha: string }[] = [];
+  readonly pullRequests: { taskId: string; title: string; body: string; url: string }[] = [];
+  /** The `signal` passed to each call, in call order (for asserting abort propagation). */
+  readonly signals: { method: keyof Workspace; signal?: AbortSignal }[] = [];
+  /** Paths discarded by each restore() call that discarded something. */
+  readonly restores: { taskId: string; discarded: string[] }[] = [];
+  private readonly committed = new Map<string, Map<string, string>>();
+
+  constructor(private readonly options: FakeWorkspaceOptions) {}
+
+  async create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+    this.signals.push({ method: 'create', signal: opts?.signal });
+    const cwd = join(this.options.rootDir, input.taskId);
+    mkdirSync(cwd, { recursive: true });
+    return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch: `aidev/${input.taskId}`, baseRef: input.baseRef ?? 'fake-base' };
+  }
+
+  async commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {
+    this.signals.push({ method: 'commit', signal: opts?.signal });
+    const snap = snapshot(handle.cwd);
+    if (sameSnapshot(snap, this.committed.get(handle.taskId) ?? new Map())) return { sha: null };
+    this.committed.set(handle.taskId, snap);
+    const sha = `fakesha${this.commits.length + 1}`;
+    this.commits.push({ taskId: handle.taskId, message, sha });
+    return { sha };
+  }
+
+  async diff(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<DiffResult> {
+    this.signals.push({ method: 'diff', signal: opts?.signal });
+    if (this.options.diff) return this.options.diff(handle);
+    const snap = this.committed.get(handle.taskId) ?? new Map<string, string>();
+    const files = [...snap.keys()];
+    let linesChanged = 0;
+    const patch = files
+      .map((f) => {
+        const lines = snap.get(f)!.split('\n');
+        if (lines.at(-1) === '') lines.pop();
+        linesChanged += lines.length;
+        return [`--- /dev/null`, `+++ b/${f}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n');
+      })
+      .join('\n');
+    return { patch, files, linesChanged };
+  }
+
+  async restore(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<{ discarded: string[] }> {
+    this.signals.push({ method: 'restore', signal: opts?.signal });
+    const snap = this.committed.get(handle.taskId) ?? new Map<string, string>();
+    const current = snapshot(handle.cwd);
+    const discarded: string[] = [];
+    for (const [f, content] of current) {
+      if (!snap.has(f)) {
+        rmSync(join(handle.cwd, f));
+        discarded.push(f);
+      } else if (snap.get(f) !== content) {
+        writeFileSync(join(handle.cwd, f), snap.get(f)!);
+        discarded.push(f);
+      }
+    }
+    for (const [f, content] of snap) {
+      if (!current.has(f)) {
+        mkdirSync(dirname(join(handle.cwd, f)), { recursive: true });
+        writeFileSync(join(handle.cwd, f), content);
+        discarded.push(f);
+      }
+    }
+    if (discarded.length) this.restores.push({ taskId: handle.taskId, discarded: discarded.sort() });
+    return { discarded };
+  }
+
+  async createPullRequest(
+    handle: WorkspaceHandle,
+    input: { title: string; body: string },
+    opts?: WorkspaceCallOptions,
+  ): Promise<PullRequestResult> {
+    this.signals.push({ method: 'createPullRequest', signal: opts?.signal });
+    if (this.options.prDelayMs) await new Promise((r) => setTimeout(r, this.options.prDelayMs));
+    const kind = this.options.prKind ?? 'compare';
+    const url =
+      kind === 'pr'
+        ? `https://example.invalid/pull/${this.pullRequests.length + 1}`
+        : `https://example.invalid/compare/${encodeURIComponent(handle.branch)}`;
+    this.pullRequests.push({ taskId: handle.taskId, title: input.title, body: input.body, url });
+    return { kind, url };
+  }
+}

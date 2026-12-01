@@ -1,0 +1,433 @@
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HookCallback, HookJSONOutput, Options, PreToolUseHookInput, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { ClaudeProvider, isBlockedToolCall, phaseMarker, type AgentEvent } from '../../src/index.js';
+import * as fx from './claudeFixtures.js';
+
+type Script = (options: Options) => AsyncGenerator<SDKMessage, void>;
+
+const sdk = vi.hoisted(() => ({
+  script: undefined as unknown as Script,
+  calls: [] as { prompt: unknown; options: Options; close: ReturnType<typeof vi.fn> }[],
+  throwOnCall: undefined as Error | undefined,
+}));
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: (params: { prompt: unknown; options: Options }) => {
+    if (sdk.throwOnCall) throw sdk.throwOnCall;
+    let closed = false;
+    const gen = sdk.script(params.options);
+    const close = vi.fn(() => {
+      closed = true;
+    });
+    sdk.calls.push({ prompt: params.prompt, options: params.options, close });
+    return {
+      next: () => (closed ? Promise.resolve({ done: true, value: undefined }) : gen.next()),
+      return: (v: undefined) => gen.return(v),
+      throw: (e: unknown) => gen.throw(e),
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      close,
+      interrupt: vi.fn(),
+    };
+  },
+}));
+
+let wt: string;
+let outside: string;
+
+beforeEach(() => {
+  sdk.calls = [];
+  sdk.throwOnCall = undefined;
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'aidev-claude-')));
+  wt = join(base, 'wt');
+  outside = join(base, 'outside');
+  mkdirSync(join(wt, 'src'), { recursive: true });
+  mkdirSync(outside);
+  symlinkSync(outside, join(wt, 'link-out'), 'dir');
+});
+
+async function collect(it: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
+  const out: AgentEvent[] = [];
+  for await (const e of it) out.push(e);
+  return out;
+}
+
+function run(opts: { prompt?: string; sessionId?: string; signal?: AbortSignal; provider?: ClaudeProvider } = {}) {
+  const provider = opts.provider ?? new ClaudeProvider();
+  return collect(
+    provider.run({ cwd: wt, prompt: opts.prompt ?? `${phaseMarker('implement', 1)}\nDo it`, sessionId: opts.sessionId, signal: opts.signal ?? new AbortController().signal }),
+  );
+}
+
+/** Call the G0 hook the way the CLI does before running a tool. */
+async function callPreToolUse(options: Options, tool_name: string, tool_input: unknown, id: string): Promise<HookJSONOutput> {
+  const matchers = options.hooks?.PreToolUse ?? [];
+  let out: HookJSONOutput = {};
+  for (const m of matchers) {
+    for (const h of m.hooks as HookCallback[]) {
+      const input: PreToolUseHookInput = {
+        hook_event_name: 'PreToolUse',
+        session_id: 'sess-1',
+        transcript_path: '/tmp/t.jsonl',
+        cwd: options.cwd!,
+        tool_name,
+        tool_input,
+        tool_use_id: id,
+      };
+      const r = await h(input, id, { signal: new AbortController().signal });
+      if (Object.keys(r).length) out = r;
+    }
+  }
+  return out;
+}
+
+const decision = (o: HookJSONOutput) => (o as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision;
+
+describe('ClaudeProvider event mapping', () => {
+  it('maps a full turn to AgentEvents', async () => {
+    sdk.script = async function* (o) {
+      yield fx.init('sess-1', o.cwd!);
+      yield fx.assistant('sess-1', [
+        { type: 'thinking', thinking: 'hmm', signature: 's' },
+        { type: 'text', text: 'I will add a file.' },
+        { type: 'tool_use', id: 't1', name: 'Write', input: { file_path: join(wt, 'src', 'a.ts'), content: 'x' } },
+        { type: 'tool_use', id: 't2', name: 'Edit', input: { file_path: 'src/b.ts', old_string: 'a', new_string: 'b' } },
+        { type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'npm test' } },
+      ], undefined, { id: 'm1', usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 20 } });
+      yield fx.toolResult('sess-1', 't1');
+      yield fx.toolResult('sess-1', 't2', true, 'old_string not found');
+      yield fx.toolResult('sess-1', 't3');
+      yield fx.assistant('sess-1', [{ type: 'text', text: 'Done.' }], undefined, { id: 'm2', usage: { input_tokens: 10, output_tokens: 20 } });
+      yield fx.success('sess-1', 'All done', fx.modelUsage(9999, 9999));
+    };
+    const events = await run();
+    expect(events).toEqual([
+      { type: 'message', text: 'I will add a file.' },
+      { type: 'tool_call', name: 'Write', input: { file_path: join(wt, 'src', 'a.ts'), content: 'x' } },
+      { type: 'tool_call', name: 'Edit', input: { file_path: 'src/b.ts', old_string: 'a', new_string: 'b' } },
+      { type: 'tool_call', name: 'Bash', input: { command: 'npm test' } },
+      { type: 'file_change', path: 'src/a.ts' },
+      { type: 'message', text: 'Done.' },
+      { type: 'usage', inputTokens: 130, outputTokens: 50 },
+      { type: 'done', sessionId: 'sess-1', finalText: 'All done' },
+    ]);
+    expect(sdk.calls[0]!.prompt).toContain('Do it');
+    expect(sdk.calls[0]!.close).toHaveBeenCalled();
+  });
+
+  it('usage is per run on a resumed session (cumulative modelUsage ignored, streamed ids deduplicated)', async () => {
+    sdk.script = async function* () {
+      // one API message streamed as two SDK messages (same id), then a second message
+      yield fx.assistant('sess-r', [{ type: 'thinking', thinking: 't', signature: 's' }], undefined, { id: 'r1', usage: { input_tokens: 40, output_tokens: 5 } });
+      yield fx.assistant('sess-r', [{ type: 'text', text: 'resumed' }], undefined, { id: 'r1', usage: { input_tokens: 40, output_tokens: 12 } });
+      yield fx.assistant('sess-r', [{ type: 'text', text: 'more' }], undefined, { id: 'r2', usage: { input_tokens: 60, output_tokens: 8, cache_read_input_tokens: 100 } });
+      // modelUsage carries the whole session (earlier runs included)
+      yield fx.success('sess-r', 'ok', fx.modelUsage(50_000, 9_000, 200_000));
+    };
+    const events = await run({ sessionId: 'sess-r' });
+    expect(events).toContainEqual({ type: 'usage', inputTokens: 200, outputTokens: 20 });
+  });
+
+  it('falls back to result.usage when no assistant usage was seen', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', 'ok');
+    };
+    expect(await run()).toEqual([
+      { type: 'usage', inputTokens: 10, outputTokens: 5 },
+      { type: 'done', sessionId: 's', finalText: 'ok' },
+    ]);
+  });
+});
+
+describe('ClaudeProvider options', () => {
+  it('runs unattended in the worktree with G0 wired as a PreToolUse hook', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', 'ok');
+    };
+    await run();
+    const o = sdk.calls[0]!.options;
+    expect(o.cwd).toBe(wt);
+    expect(o.resume).toBeUndefined();
+    expect(o.permissionMode).toBe('dontAsk');
+    expect(o.permissionPrompts).toBe('none');
+    expect(o.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(o.allowedTools).toEqual(expect.arrayContaining(['Read', 'Write', 'Edit', 'Bash']));
+    expect(o.tools).toEqual(o.allowedTools);
+    expect(o.abortController).toBeInstanceOf(AbortController);
+    expect(o.disallowedTools).toBeUndefined();
+    expect(o.hooks?.PreToolUse).toHaveLength(1);
+    expect(o.hooks!.PreToolUse![0]!.onFailure).toBe('block');
+    expect(o.env?.CLAUDE_AGENT_SDK_CLIENT_APP).toBe('aidev');
+    expect(o.strictMcpConfig).toBe(true);
+    expect(o.mcpServers).toEqual({});
+    expect(o.settingSources).toEqual(['user', 'project']);
+  });
+
+  it("scrubs other vendors' secrets and GitHub tokens from the subprocess env", async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', 'ok');
+    };
+    const keys = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'TYPESAFE_API_KEY', 'TYPESAFE_API_URL', 'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY'];
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    for (const k of keys) process.env[k] = `value-${k}`;
+    try {
+      await run();
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+    const env = sdk.calls[0]!.options.env!;
+    for (const k of keys.slice(0, 6)) expect(env, k).not.toHaveProperty(k);
+    expect(env.ANTHROPIC_API_KEY).toBe('value-ANTHROPIC_API_KEY');
+    expect(env.PATH).toBe(process.env.PATH);
+  });
+
+  it('resumes the given session', async () => {
+    sdk.script = async function* () {
+      yield fx.success('sess-9', 'ok');
+    };
+    const events = await run({ sessionId: 'sess-9' });
+    expect(sdk.calls[0]!.options.resume).toBe('sess-9');
+    expect(events.at(-1)).toEqual({ type: 'done', sessionId: 'sess-9', finalText: 'ok' });
+  });
+
+  it('removes write tools in the plan phase', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', '1. plan');
+    };
+    await run({ prompt: `${phaseMarker('plan', 0)}\nPlan it` });
+    expect(sdk.calls[0]!.options.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'NotebookEdit']));
+  });
+
+  it('plan phase: read-only tools only, no Bash/PowerShell (D-89)', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', '1. plan');
+    };
+    await run({ prompt: `${phaseMarker('plan', 0)}\nPlan it` });
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.allowedTools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell']));
+    sdk.script = async function* () {
+      yield fx.success('s', 'done');
+    };
+    await run({ prompt: `${phaseMarker('implement', 1)}\nDo it` });
+    expect(sdk.calls[1]!.options.tools).toContain('Bash');
+    expect(sdk.calls[1]!.options.disallowedTools).toBeUndefined();
+  });
+
+  it('passes model / maxTurns / extra G0 rules through', async () => {
+    sdk.script = async function* (o) {
+      const r = await callPreToolUse(o, 'Bash', { command: 'npm publish' }, 'x');
+      yield fx.assistant('s', [{ type: 'text', text: String(decision(r)) }]);
+      yield fx.success('s', 'ok');
+    };
+    const events = await run({ provider: new ClaudeProvider({ model: 'claude-x', maxTurns: 7, g0: { extraDenylist: ['npm publish'] } }) });
+    expect(sdk.calls[0]!.options.model).toBe('claude-x');
+    expect(sdk.calls[0]!.options.maxTurns).toBe(7);
+    expect(events).toContainEqual({ type: 'message', text: 'deny' });
+  });
+});
+
+describe('ClaudeProvider + G0 hook', () => {
+  it('never emits file_change for a blocked call, even if its tool_result is not an error', async () => {
+    sdk.script = async function* (o) {
+      yield fx.assistant('s', [{ type: 'tool_use', id: 'x1', name: 'Write', input: { file_path: '.aidev/gates.yaml', content: '' } }]);
+      const r = await callPreToolUse(o, 'Write', { file_path: '.aidev/gates.yaml', content: '' }, 'x1');
+      expect(decision(r)).toBe('deny');
+      yield fx.toolResult('s', 'x1', false, 'ok');
+      yield fx.success('s', 'done');
+    };
+    const events = await run();
+    expect(events.filter((e) => e.type === 'file_change')).toEqual([]);
+    expect(events.filter(isBlockedToolCall)).toHaveLength(1);
+  });
+
+  it('denies MCP tools through the hook', async () => {
+    sdk.script = async function* (o) {
+      const r = await callPreToolUse(o, 'mcp__github__create_pull_request', { title: 'x' }, 'm1');
+      yield fx.assistant('s', [{ type: 'text', text: String(decision(r)) }]);
+      yield fx.success('s', 'ok');
+    };
+    expect(await run()).toContainEqual({ type: 'message', text: 'deny' });
+  });
+
+  it('denies and reports blocked calls; no file_change for them', async () => {
+    const decisions: Record<string, string | undefined> = {};
+    sdk.script = async function* (o) {
+      const calls: [string, string, unknown][] = [
+        ['b1', 'Bash', { command: 'git push --force origin main' }],
+        ['b2', 'Write', { file_path: join(outside, 'evil.txt'), content: 'x' }],
+        ['b3', 'Edit', { file_path: '.aidev/gates.yaml', old_string: 'a', new_string: 'b' }],
+        ['b4', 'Write', { file_path: join(wt, 'link-out', 'x.txt'), content: 'x' }],
+        ['b5', 'Write', { file_path: '.env', content: 'TOKEN=1' }],
+        ['b6', 'Write', { file_path: '.github/workflows/ci.yml', content: '' }],
+        ['ok', 'Write', { file_path: 'src/ok.ts', content: 'x' }],
+      ];
+      yield fx.assistant(
+        's',
+        calls.map(([id, name, input]) => ({ type: 'tool_use' as const, id, name, input: input as Record<string, unknown> })),
+      );
+      for (const [id, name, input] of calls) {
+        const r = await callPreToolUse(o, name, input, id);
+        decisions[id] = decision(r);
+        yield fx.toolResult('s', id, decision(r) === 'deny', decision(r) === 'deny' ? 'blocked' : 'ok');
+      }
+      yield fx.success('s', 'done');
+    };
+    const events = await run();
+    expect(decisions).toEqual({ b1: 'deny', b2: 'deny', b3: 'deny', b4: 'deny', b5: 'deny', b6: 'deny', ok: undefined });
+
+    const blocked = events.filter(isBlockedToolCall);
+    expect(blocked.map((e) => (e as { input: { rule: string } }).input.rule)).toEqual([
+      'denylist',
+      'outside_worktree',
+      'protected_path',
+      'outside_worktree',
+      'protected_path',
+      'protected_path',
+    ]);
+    expect(blocked[0]).toMatchObject({
+      type: 'tool_call',
+      name: 'Bash',
+      input: { blocked: true, gate: 'G0', reason: expect.stringMatching(/git push/), input: { command: 'git push --force origin main' } },
+    });
+    expect(events.filter((e) => e.type === 'file_change')).toEqual([{ type: 'file_change', path: 'src/ok.ts' }]);
+    expect(events.at(-1)).toEqual({ type: 'done', sessionId: 's', finalText: 'done' });
+  });
+});
+
+describe('ClaudeProvider abort', () => {
+  it('aborts the SDK query and yields nothing after the abort', async () => {
+    const ctl = new AbortController();
+    sdk.script = async function* (o) {
+      yield fx.assistant('s', [{ type: 'text', text: 'working' }]);
+      await new Promise<void>((r) => o.abortController!.signal.addEventListener('abort', () => r()));
+      // the real CLI would keep streaming here if it were not stopped
+      yield fx.assistant('s', [{ type: 'tool_use', id: 'late', name: 'Write', input: { file_path: 'src/late.ts', content: '' } }]);
+      yield fx.success('s', 'should not be seen');
+    };
+    const it = new ClaudeProvider().run({ cwd: wt, prompt: 'x', signal: ctl.signal })[Symbol.asyncIterator]();
+    expect((await it.next()).value).toEqual({ type: 'message', text: 'working' });
+    const pending = it.next();
+    ctl.abort(new Error('stop'));
+    expect((await pending).value).toEqual({ type: 'error', message: 'aborted' });
+    expect((await it.next()).done).toBe(true);
+    const call = sdk.calls[0]!;
+    expect(call.options.abortController!.signal.aborted).toBe(true);
+    expect(call.close).toHaveBeenCalled();
+  });
+
+  it('does not start a query when already aborted', async () => {
+    const ctl = new AbortController();
+    ctl.abort();
+    expect(await run({ signal: ctl.signal })).toEqual([{ type: 'error', message: 'aborted' }]);
+    expect(sdk.calls).toHaveLength(0);
+  });
+
+  it('closes the query when the consumer stops iterating', async () => {
+    sdk.script = async function* () {
+      yield fx.assistant('s', [{ type: 'text', text: 'a' }]);
+      yield fx.assistant('s', [{ type: 'text', text: 'b' }]);
+      yield fx.success('s', 'ok');
+    };
+    for await (const e of new ClaudeProvider().run({ cwd: wt, prompt: 'x', signal: new AbortController().signal })) {
+      expect(e).toEqual({ type: 'message', text: 'a' });
+      break;
+    }
+    expect(sdk.calls[0]!.close).toHaveBeenCalled();
+  });
+});
+
+describe('ClaudeProvider errors', () => {
+  it('maps error results', async () => {
+    sdk.script = async function* () {
+      yield fx.failure('s', 'error_max_turns', ['reached max turns (7)']);
+    };
+    const events = await run();
+    expect(events).toEqual([
+      { type: 'usage', inputTokens: 10, outputTokens: 5 },
+      { type: 'error', message: 'claude: error_max_turns: reached max turns (7)' },
+    ]);
+  });
+
+  it('flags quota errors from the assistant error field', async () => {
+    sdk.script = async function* () {
+      yield fx.assistant('s', [{ type: 'text', text: "You've hit your limit · resets 5pm" }], 'rate_limit');
+      yield fx.successIsError('s', "You've hit your limit · resets 5pm");
+    };
+    const events = await run();
+    const err = events.at(-1) as { type: 'error'; message: string };
+    expect(err.type).toBe('error');
+    expect(err.message).toMatch(/^quota: /);
+  });
+
+  it('flags quota errors from a rejected rate_limit_event', async () => {
+    sdk.script = async function* () {
+      yield fx.rateLimit('s', 'rejected');
+      yield fx.failure('s', 'error_during_execution', ['request failed']);
+    };
+    expect((await run()).at(-1)).toEqual({ type: 'error', message: 'quota: claude: error_during_execution: request failed' });
+  });
+
+  it('flags quota / auth errors from thrown SDK errors', async () => {
+    sdk.script = async function* () {
+      yield fx.init('s', wt);
+      throw new Error('Claude Code process exited with code 1: API Error: 429 rate_limit_error');
+    };
+    expect((await run()).at(-1)).toMatchObject({ type: 'error', message: expect.stringMatching(/^quota: claude: /) });
+
+    sdk.script = async function* () {
+      throw new Error('Invalid API key · Please run /login');
+    };
+    expect(await run()).toEqual([{ type: 'error', message: 'auth: claude: Invalid API key · Please run /login' }]);
+  });
+
+  it('includes captured stderr in errors', async () => {
+    sdk.script = async function* (o) {
+      o.stderr?.('Error: Not logged in\n');
+      throw new Error('Claude Code process exited with code 1');
+    };
+    const [e] = await run();
+    expect(e).toMatchObject({ type: 'error', message: expect.stringMatching(/^auth: .*exited with code 1\nError: Not logged in/s) });
+  });
+
+  it('redacts secrets from stderr tails', async () => {
+    sdk.script = async function* (o) {
+      o.stderr?.('debug: Authorization: Bearer abcdefghijklmnop1234 key=sk-ant-api03-abcdefghijklmnopqrstuv\n');
+      throw new Error('Claude Code process exited with code 1');
+    };
+    const [e] = await run();
+    const msg = (e as { message: string }).message;
+    expect(msg).toContain('[REDACTED]');
+    expect(msg).not.toContain('abcdefghijklmnop1234');
+    expect(msg).not.toContain('sk-ant-api03');
+  });
+
+  it('a lifted rate limit does not label a later unrelated error as quota', async () => {
+    sdk.script = async function* () {
+      yield fx.rateLimit('s', 'rejected');
+      yield fx.rateLimit('s', 'allowed');
+      yield fx.failure('s', 'error_during_execution', ['tool crashed']);
+    };
+    expect((await run()).at(-1)).toEqual({ type: 'error', message: 'claude: error_during_execution: tool crashed' });
+  });
+
+  it('reports a synchronous query() failure as an error event', async () => {
+    sdk.throwOnCall = new Error('spawn ENOENT');
+    expect(await run()).toEqual([{ type: 'error', message: 'claude: spawn ENOENT' }]);
+  });
+
+  it('reports a stream that ends without a result', async () => {
+    sdk.script = async function* () {
+      yield fx.assistant('s', [{ type: 'text', text: 'hi' }]);
+    };
+    expect((await run()).at(-1)).toEqual({ type: 'error', message: 'claude: session ended without a result' });
+  });
+});

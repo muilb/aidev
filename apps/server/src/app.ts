@@ -1,0 +1,163 @@
+import {
+  AuditLog,
+  FallbackDecider,
+  FileSkillRegistry,
+  GitWorkspace,
+  Orchestrator,
+  type OrchestratorDeps,
+  ProjectStore,
+  ScriptGateRunner,
+  TaskStore,
+  aidevHome,
+  createDecider,
+  openDatabase,
+  seedBuiltinSkills,
+  skillsDir,
+  type Db,
+} from '@aidev/core';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './origin.js';
+import { createProviders, parseFakeMode, type FakeMode, type Providers } from './providers.js';
+import { registerRoutes } from './routes.js';
+import { SettingsStore } from './settings.js';
+import type { SseConnection } from './sse.js';
+import { FakeModeWorkspace } from './workspace.js';
+
+export interface AppOptions {
+  env?: NodeJS.ProcessEnv;
+  /** Overrides AIDEV_FAKE. */
+  fakeMode?: FakeMode | null;
+  /** Delay between fake agent events (ms). Default AIDEV_FAKE_DELAY_MS or 300. */
+  fakeDelayMs?: number;
+  /** Directory with the built web app; null disables static serving. Default: apps/web/dist next to this package. */
+  webDist?: string | null;
+  logger?: boolean;
+  /** Test hook: replace the providers. */
+  providers?: Providers;
+  sseHeartbeatMs?: number;
+  /** The port the server will listen on (for the Origin check). Default PORT or 4317. */
+  port?: number;
+  /** The Vite dev server port that may call the API. Default AIDEV_DEV_PORT or 5173. */
+  devPort?: number;
+}
+
+export interface AppContext {
+  db: Db;
+  orchestrator: Orchestrator;
+  projects: ProjectStore;
+  tasks: TaskStore;
+  audit: AuditLog;
+  skills: FileSkillRegistry;
+  settings: SettingsStore;
+  fakeMode: FakeMode | null;
+  env: NodeJS.ProcessEnv;
+  sseHeartbeatMs?: number;
+  /** Open SSE connections, ended on shutdown. */
+  sse: Set<SseConnection>;
+  /** The collaborators the orchestrator was built with (for wiring tests). */
+  deps: OrchestratorDeps;
+}
+
+export function defaultWebDist(): string {
+  // apps/server/dist/app.js (or src/app.ts) -> apps/web/dist
+  return join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist');
+}
+
+export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyInstance; ctx: AppContext }> {
+  const env = opts.env ?? process.env;
+  const fakeMode = opts.fakeMode !== undefined ? opts.fakeMode : parseFakeMode(env.AIDEV_FAKE);
+  const db = openDatabase({ env });
+  const projects = new ProjectStore(db);
+  const tasks = new TaskStore(db);
+  const audit = new AuditLog(db);
+  const settings = new SettingsStore(db);
+
+  await seedBuiltinSkills(skillsDir(env));
+  const skills = new FileSkillRegistry(skillsDir(env));
+
+  const delayRaw = Number(env.AIDEV_FAKE_DELAY_MS);
+  const providers =
+    opts.providers ??
+    createProviders({
+      fakeMode,
+      fakeDelayMs: opts.fakeDelayMs ?? (env.AIDEV_FAKE_DELAY_MS && Number.isFinite(delayRaw) ? delayRaw : 300),
+      settings,
+    });
+
+  const deps: OrchestratorDeps = {
+      tasks,
+      projects,
+      audit,
+      implementer: providers.implementer,
+      reviewer: providers.reviewer,
+      gates: new ScriptGateRunner(),
+      // Fake mode must not have side effects outside the machine: no Jev, no gh, push only to local remotes.
+      workspace: providers.fakeMode ? new FakeModeWorkspace({ home: aidevHome(env) }) : new GitWorkspace({ home: aidevHome(env) }),
+      decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
+      skills,
+  };
+  const orchestrator = new Orchestrator(deps, { maxIterations: settings.get().defaultMaxIterations });
+  // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
+  orchestrator.recover();
+
+  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set(), deps };
+
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1024 * 1024 });
+
+  const ownPort = opts.port ?? (Number(env.PORT) || 4317);
+  const devPort = opts.devPort ?? (Number(env.AIDEV_DEV_PORT) || 5173);
+
+  // D-15: local use only. Host check blocks DNS rebinding; Origin check blocks cross-site writes.
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isLocalHostHeader(req.headers.host)) return reply.code(403).send({ error: 'forbidden host' });
+    const origin = req.headers.origin;
+    if (origin !== undefined && STATE_CHANGING_METHODS.has(req.method)) {
+      const ports = new Set([ownPort, devPort]);
+      const bound = (app.server.address() as AddressInfo | null)?.port;
+      if (bound) ports.add(bound);
+      if (isLocalOrigin(origin, ports)) return undefined;
+      return reply.code(403).send({ error: 'forbidden origin' });
+    }
+    return undefined;
+  });
+
+  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+    const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (status >= 500) app.log.error(err);
+    void reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message });
+  });
+
+  registerRoutes(app, ctx);
+
+  const webDist = opts.webDist === undefined ? defaultWebDist() : opts.webDist;
+  if (webDist && existsSync(join(webDist, 'index.html'))) {
+    await app.register(fastifyStatic, { root: webDist, wildcard: false });
+    // Client-side routing: any other GET that is not the API serves the app shell.
+    app.setNotFoundHandler((req, reply) => {
+      if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.type('text/html').sendFile('index.html');
+      return reply.code(404).send({ error: 'not found' });
+    });
+  }
+
+  // Shutdown: end open SSE streams first (they would keep the server from closing).
+  app.addHook('preClose', async () => {
+    for (const c of [...ctx.sse]) c.close();
+  });
+  app.addHook('onClose', async () => {
+    // D-86: abort the running task and kill its gate process tree without recording a terminal state;
+    // recover() marks it FAILED `interrupted` on the next start (D-07).
+    await orchestrator.shutdown();
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+  });
+
+  return { app, ctx };
+}

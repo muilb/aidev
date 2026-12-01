@@ -1,0 +1,14 @@
+description: Diagnose and fix a bug or error, with a regression test.
+implementPrompt: |
+  You are fixing a bug. First reproduce or locate the root cause, then make the smallest
+  change that fixes it. Add a regression test that fails before the fix and passes after it.
+  Never delete, skip or weaken existing tests to make the change pass.
+  If you cannot reproduce the bug, do not guess a fix: report what you tried and what you
+  found, and make no speculative changes.
+reviewCriteria: |
+  Reject changes that delete, skip or weaken existing tests.
+  Check that the root cause (not just the symptom) is fixed, that a regression test exists,
+  and that the fix does not introduce side effects elsewhere.
+extraGates: []
+outputFormat: |
+  Finish with the root cause, the fix, and the regression test you added.

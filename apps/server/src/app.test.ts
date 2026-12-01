@@ -1,0 +1,380 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp, type AppContext } from './app.js';
+import { isLocalRemote } from './workspace.js';
+
+const LOCAL = { origin: 'http://localhost:5173' };
+const SECRETS = {
+  ANTHROPIC_API_KEY: 'sk-ant-SECRETVALUE-aaaa1111',
+  OPENAI_API_KEY: 'sk-openai-SECRETVALUE-bbbb2222',
+  TYPESAFE_API_KEY: 'ts-SECRETVALUE-cccc3333',
+};
+
+/** Read an SSE response until it ends or `stop` returns true; returns the parsed `data:` payloads. */
+async function readSse(url: string, opts: { headers?: Record<string, string>; stop?: (e: { id: number; type: string }) => boolean } = {}) {
+  const ctl = new AbortController();
+  const res = await fetch(url, { headers: opts.headers, signal: ctl.signal });
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const out: { id: number; type: string }[] = [];
+  let ended = false;
+  outer: for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      ended = true;
+      break;
+    }
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+      if (line) {
+        const e = JSON.parse(line.slice(6));
+        out.push(e);
+        if (opts.stop?.(e)) break outer;
+      }
+    }
+  }
+  ctl.abort();
+  return { events: out, ended };
+}
+
+function makeRepo(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const run = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+  run('init', '-q', '-b', 'main');
+  run('config', 'user.email', 't@example.com');
+  run('config', 'user.name', 't');
+  run('config', 'commit.gpgsign', 'false');
+  writeFileSync(join(dir, 'README.md'), '# test\n');
+  run('add', '-A');
+  run('commit', '-q', '-m', 'init');
+  return dir;
+}
+
+async function until<T>(fn: () => Promise<T | undefined | false>, ms = 15000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timeout waiting for condition');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+describe('server (fake mode)', () => {
+  let tmp: string;
+  let app: FastifyInstance;
+  let ctx: AppContext;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-srv-'));
+    repo = makeRepo(join(tmp, 'repo'));
+    ({ app, ctx } = await buildApp({
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, ...SECRETS },
+      fakeMode: 'pass',
+      fakeDelayMs: 0,
+      webDist: null,
+    }));
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
+  const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
+
+  async function registerProject(): Promise<string> {
+    const r = await post('/api/projects', { path: repo });
+    expect(r.statusCode).toBe(201);
+    return r.json().project.id as string;
+  }
+
+  it('meta reports fake mode', async () => {
+    expect(await getJson('/api/meta')).toMatchObject({ fake: true, fakeMode: 'pass' });
+  });
+
+  it('validates project paths and lists skills', async () => {
+    expect((await post('/api/projects', { path: join(tmp, 'nope') })).statusCode).toBe(400);
+    mkdirSync(join(tmp, 'plain'));
+    expect((await post('/api/projects', { path: join(tmp, 'plain') })).statusCode).toBe(400);
+    mkdirSync(join(repo, 'sub'));
+    expect((await post('/api/projects', { path: join(repo, 'sub') })).statusCode).toBe(400);
+    const id = await registerProject();
+    expect((await post('/api/projects', { path: repo })).statusCode).toBe(409);
+    const list = await getJson('/api/projects');
+    expect(list.projects).toHaveLength(1);
+    const skills = await getJson('/api/skills');
+    expect(skills.skills.map((s: { name: string }) => s.name).sort()).toEqual(['fix-bug', 'implement-feature']);
+    expect((await app.inject({ method: 'DELETE', url: `/api/projects/${id}`, headers: LOCAL })).statusCode).toBe(204);
+    expect((await getJson('/api/projects')).projects).toHaveLength(0);
+  });
+
+  it('runs a task with both approvals to PR_CREATED, with history and SSE replay', async () => {
+    const projectId = await registerProject();
+    const created = await post('/api/tasks', { projectId, description: 'Add a hello file', skill: 'auto', approvePlan: true, approvePR: true });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().task.id as string;
+
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    expect((await getJson(`/api/tasks/${id}`)).task.state).toBe('AWAITING_PLAN_APPROVAL');
+    // approving the wrong kind is a conflict
+    expect((await post(`/api/tasks/${id}/pr/approve`)).statusCode).toBe(409);
+    // reject needs a comment
+    expect((await post(`/api/tasks/${id}/plan/reject`, {})).statusCode).toBe(400);
+    expect((await post(`/api/tasks/${id}/plan/approve`)).statusCode).toBe(200);
+
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'pr');
+    const diff = (await getJson(`/api/tasks/${id}/diff`)).diff;
+    expect(diff.files).toContain('src/hello.txt');
+    expect(diff.patch).toContain('+hello');
+    expect((await post(`/api/tasks/${id}/pr/approve`)).statusCode).toBe(200);
+
+    const done = await until(async () => {
+      const t = (await getJson(`/api/tasks/${id}`)).task;
+      return t.state === 'PR_CREATED' ? t : undefined;
+    });
+    expect(done.prUrl).toBeTruthy();
+    expect(done.prKind).toBe('compare');
+    expect(done.resolvedSkill).toBeTruthy();
+    expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(409);
+
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { id: number; type: string }[];
+    const types = history.map((e) => e.type);
+    expect(types[0]).toBe('task_created');
+    expect(types).toContain('agent_event');
+    expect(types).toContain('gate_results');
+    expect(types).toContain('review');
+    expect(types).toContain('approval');
+    expect(types.at(-1)).toBe('task_finished');
+    const ids = history.map((e) => e.id);
+    expect([...ids].sort((a, b) => a - b)).toEqual(ids);
+
+    // SSE: full replay from audit, and resume with Last-Event-ID.
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}/api/tasks/${id}/events`;
+    const read = async (headers: Record<string, string> = {}, query = '') => {
+      const r = await readSse(base + query, { headers });
+      // the server ends the stream by itself once the task is finished
+      expect(r.ended).toBe(true);
+      return r.events;
+    };
+    const full = await read();
+    expect(full.map((e) => e.id)).toEqual(ids);
+    const half = ids[Math.floor(ids.length / 2)]!;
+    const rest = await read({ 'last-event-id': String(half) });
+    expect(rest.map((e) => e.id)).toEqual(ids.filter((i) => i > half));
+    const viaQuery = await read({}, `?since=${half}`);
+    expect(viaQuery.map((e) => e.id)).toEqual(rest.map((e) => e.id));
+
+    // Audit export + verify
+    const exp = await app.inject({ method: 'GET', url: `/api/audit/export?taskId=${id}` });
+    expect(exp.headers['content-disposition']).toContain('attachment');
+    const lines = exp.body.trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines.map((l) => l.id)).toEqual(ids);
+    expect((await getJson('/api/audit/verify')).ok).toBe(true);
+    const page = await getJson(`/api/audit?taskId=${id}&limit=5&offset=0`);
+    expect(page.total).toBe(ids.length);
+    expect(page.events).toHaveLength(5);
+    expect(page.events[0].id).toBe(ids.at(-1));
+    expect((await getJson(`/api/audit?projectId=${projectId}&limit=500`)).total).toBe(ids.length);
+    expect((await getJson(`/api/audit?from=2999-01-01T00:00:00Z`)).total).toBe(0);
+    expect((await app.inject({ method: 'GET', url: '/api/audit?from=garbage' })).statusCode).toBe(400);
+
+    // project with tasks cannot be removed
+    expect((await app.inject({ method: 'DELETE', url: `/api/projects/${projectId}`, headers: LOCAL })).statusCode).toBe(409);
+  });
+
+  it('rejecting a plan returns to planning; stop ends a waiting task', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'x', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    expect((await post(`/api/tasks/${id}/plan/reject`, { comment: 'smaller please' })).statusCode).toBe(200);
+    await until(async () => {
+      const ev = (await getJson(`/api/tasks/${id}/history`)).events as { type: string }[];
+      return ev.filter((e) => e.type === 'awaiting_approval').length === 2;
+    });
+    expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(200);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'STOPPED');
+  });
+
+  it('validates task input', async () => {
+    const projectId = await registerProject();
+    expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);
+    expect((await post('/api/tasks', { projectId: 'nope', description: 'x' })).statusCode).toBe(400);
+    expect((await post('/api/tasks', { projectId, description: 'x', skill: 'missing' })).statusCode).toBe(400);
+    expect((await post('/api/tasks', { projectId, description: 'x', maxIterations: 0 })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/api/tasks/unknown' })).statusCode).toBe(404);
+  });
+
+  it('rejects non-local origins on state-changing requests (D-15) and foreign hosts', async () => {
+    const evil = await app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: { origin: 'https://evil.example' } });
+    expect(evil.statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { defaultMaxIterations: 3 }, headers: { origin: 'http://localhost.evil.com' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: { origin: 'http://127.0.0.1:4317' } })).statusCode).toBe(201);
+    // localhost on an unrelated port is another local app, not ours
+    for (const origin of ['http://localhost:9999', 'http://127.0.0.1:80', 'http://[::1]:3000', 'file://', 'null']) {
+      expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { defaultMaxIterations: 3 }, headers: { origin } })).statusCode).toBe(403);
+    }
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { defaultMaxIterations: 3 }, headers: { origin: 'http://[::1]:5173' } })).statusCode).toBe(200);
+    // reads from other origins carry no state change; a foreign Host is refused (DNS rebinding)
+    expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { host: 'evil.example' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { origin: 'https://evil.example' } })).statusCode).toBe(200);
+  });
+
+  it('settings round-trip and validation; API keys are presence only', async () => {
+    const s0 = await getJson('/api/settings');
+    expect(s0).toMatchObject({ defaultMaxIterations: 5, denylist: [] });
+    expect(s0.apiKeys.map((k: { name: string }) => k.name)).toEqual(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'TYPESAFE_API_KEY']);
+    expect(JSON.stringify(s0)).not.toMatch(/sk-/);
+    const put = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultMaxIterations: 3, denylist: ['\\bterraform\\s+destroy\\b', ' ', 'kubectl delete'] } });
+    expect(put.statusCode).toBe(200);
+    expect(put.json()).toMatchObject({ defaultMaxIterations: 3, denylist: ['\\bterraform\\s+destroy\\b', 'kubectl delete'] });
+    expect(await getJson('/api/settings')).toMatchObject({ defaultMaxIterations: 3 });
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultMaxIterations: 0 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['('] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['a'.repeat(201)] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: Array.from({ length: 101 }, (_, i) => `x${i}`) } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: Array.from({ length: 100 }, (_, i) => `x${i}`) } })).statusCode).toBe(200);
+    await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['a', 'b'] } });
+    expect(ctx.settings.get().denylist).toHaveLength(2);
+    const auth = await getJson('/api/auth-status');
+    expect(['ok', 'missing', 'unknown']).toContain(auth.claude.status);
+    expect(auth.codex.provider).toBe('codex');
+  });
+
+  it('never exposes API key values (D-11)', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'x' })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const urls = [
+      '/api/meta', '/api/projects', '/api/skills', '/api/tasks', `/api/tasks/${id}`, `/api/tasks/${id}/history`, `/api/tasks/${id}/diff`,
+      '/api/settings', '/api/auth-status', '/api/audit?limit=500', '/api/audit/export', '/api/audit/verify',
+    ];
+    for (const url of urls) {
+      const body = (await app.inject({ method: 'GET', url })).body;
+      for (const v of Object.values(SECRETS)) expect(body, url).not.toContain(v);
+    }
+    const settings = await getJson('/api/settings');
+    expect(settings.apiKeys.every((k: { present: boolean }) => k.present)).toBe(true);
+    const auth = await getJson('/api/auth-status');
+    expect(auth.claude.status).toBe('ok');
+    expect(auth.claude.detail).not.toContain('SECRETVALUE');
+  });
+
+  it('streams live events after replay, in order and without duplicates; the server ends the stream', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'live', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    let approved = false;
+    const promise = readSse(`http://127.0.0.1:${port}/api/tasks/${id}/events`, {
+      stop: (e) => {
+        // after the replay of everything so far, approve; the rest must arrive live
+        if (e.type === 'awaiting_approval' && !approved) {
+          approved = true;
+          void post(`/api/tasks/${id}/plan/approve`);
+        }
+        return false;
+      },
+    });
+    const { events, ended } = await promise;
+    expect(ended).toBe(true);
+    const ids = events.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort((a, b) => a - b)).toEqual(ids);
+    const types = events.map((e) => e.type);
+    expect(types.indexOf('awaiting_approval')).toBeLessThan(types.indexOf('approval'));
+    expect(types.at(-1)).toBe('task_finished');
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { id: number }[];
+    expect(ids).toEqual(history.map((e) => e.id));
+  });
+
+  it('closes quickly while SSE connections are open', async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const ctl = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: ctl.signal });
+    await res.body!.getReader().read();
+    const t0 = Date.now();
+    await app.close();
+    expect(Date.now() - t0).toBeLessThan(3000);
+    ctl.abort();
+  });
+
+  it('fake scenarios replay identically for every task', async () => {
+    const fresh = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home2'), PATH: process.env.PATH, HOME: tmp }, fakeMode: 'fix-then-pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const p = (await fresh.app.inject({ method: 'POST', url: '/api/projects', payload: { path: repo }, headers: LOCAL })).json().project.id as string;
+      for (let n = 0; n < 2; n++) {
+        const id = (await fresh.app.inject({ method: 'POST', url: '/api/tasks', payload: { projectId: p, description: `t${n}` }, headers: LOCAL })).json().task.id as string;
+        const task = await until(async () => {
+          const t = fresh.ctx.tasks.get(id)!;
+          return t.state === 'PR_CREATED' || t.state === 'FAILED' ? t : undefined;
+        });
+        expect(task.state).toBe('PR_CREATED');
+        expect(task.iteration).toBe(2);
+      }
+    } finally {
+      await fresh.ctx.orchestrator.whenIdle();
+      await fresh.app.close();
+    }
+  });
+
+  it('fake mode: no gh, fallback decider, no push to network remotes, push to local bare remotes', async () => {
+    const projectId = await registerProject();
+    // network remote: push must be skipped
+    execFileSync('git', ['remote', 'add', 'origin', 'https://example.invalid/acme/app.git'], { cwd: repo });
+    const a = (await post('/api/tasks', { projectId, description: 'net' })).json().task.id as string;
+    const ta = await until(async () => (ctx.tasks.get(a)!.state === 'PR_CREATED' ? ctx.tasks.get(a) : undefined));
+    expect(ta.prKind).toBe('compare');
+    expect(ta.prUrl).toMatch(/^file:\/\//);
+    // local bare remote: pushed
+    const bare = join(tmp, 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    execFileSync('git', ['remote', 'set-url', 'origin', bare], { cwd: repo });
+    const b = (await post('/api/tasks', { projectId, description: 'local' })).json().task.id as string;
+    const tb = await until(async () => (ctx.tasks.get(b)!.state === 'PR_CREATED' ? ctx.tasks.get(b) : undefined));
+    expect(tb.prKind).toBe('compare');
+    expect(execFileSync('git', ['branch', '--list', `aidev/${b}`], { cwd: bare }).toString()).toContain(`aidev/${b}`);
+    const events = (await getJson(`/api/tasks/${b}/history`)).events as { type: string; data: any }[];
+    expect(events.find((e) => e.type === 'pr_created')!.data.pr.kind).toBe('compare');
+  });
+
+  it('classifies local and network git remotes', () => {
+    for (const u of ['/srv/git/x.git', '../x.git', 'C:\\repos\\x.git', 'file:///srv/x.git', 'relative/x.git']) expect(isLocalRemote(u), u).toBe(true);
+    for (const u of ['https://github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@host/a/b', 'git://host/x', 'host:path/x.git', '']) expect(isLocalRemote(u), u).toBe(false);
+  });
+
+  it('warns when .aidev/ has uncommitted changes (and records it in the audit log)', async () => {
+    const projectId = await registerProject();
+    const clean = await post('/api/tasks', { projectId, description: 'clean' });
+    expect(clean.json().warnings).toEqual([]);
+    await until(async () => (await getJson(`/api/tasks/${clean.json().task.id}`)).task.state === 'PR_CREATED');
+    mkdirSync(join(repo, '.aidev'));
+    writeFileSync(join(repo, '.aidev', 'gates.yaml'), 'gates:\n  quick: []\n');
+    const dirty = await post('/api/tasks', { projectId, description: 'dirty' });
+    const body = dirty.json();
+    expect(body.warnings).toHaveLength(1);
+    expect(body.warnings[0]).toContain('uncommitted');
+    const history = (await getJson(`/api/tasks/${body.task.id}/history`)).events as { type: string; data: { warnings?: string[] } }[];
+    expect(history[0]!.type).toBe('task_created');
+    expect(history[1]).toMatchObject({ type: 'task_warning', data: { warnings: body.warnings } });
+    // committed .aidev/ gives no warning
+    await until(async () => (await getJson(`/api/tasks/${body.task.id}`)).task.state === 'PR_CREATED');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'gates'], { cwd: repo });
+    expect((await post('/api/tasks', { projectId, description: 'committed' })).json().warnings).toEqual([]);
+  });
+});

@@ -1,0 +1,54 @@
+import type { AgentEvent } from '../providers/types.js';
+import type { AgentPhase } from '../providers/phase.js';
+import type { GateResult, GateStage } from '../gates/types.js';
+import type { FindingResolution, SkillChoice } from '../decider/types.js';
+import type { DiffResult, PullRequestResult } from '../workspace/types.js';
+import type { EndReason, Finding, ReviewResult, TaskState } from '../types.js';
+
+export type AgentRole = 'implementer' | 'reviewer';
+
+export interface UsageTotals {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/**
+ * Everything the orchestrator reports. Each event is also written to the audit log
+ * with `type` as the audit type; the emitted copy carries `auditId` and `ts`
+ * (usable as the SSE event id).
+ */
+export type OrchestratorEventBody =
+  | {
+      type: 'task_created';
+      taskId: string;
+      description: string;
+      skill: string | null;
+      approvePlan: boolean;
+      approvePR: boolean;
+      maxIterations: number | null;
+    }
+  | { type: 'task_state'; taskId: string; from: TaskState; to: TaskState; iteration: number; reason?: EndReason; detail?: string }
+  | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string }
+  | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
+  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string }
+  | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
+  /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
+  | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
+  | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[] }
+  | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
+  /** Uncommitted files (gate artifacts) discarded after a gate stage or before the PR (D-85). Only recorded when non-empty. */
+  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr'; discarded: string[] }
+  /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
+  | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
+  /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
+  | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'isFindingResolved'; error: string; fallback: unknown }
+  | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
+  | { type: 'review'; taskId: string; iteration: number; attempt: number; review?: ReviewResult; parseError?: string }
+  | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
+  | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
+  | { type: 'pr_created'; taskId: string; pr: PullRequestResult }
+  | { type: 'task_finished'; taskId: string; state: TaskState; reason?: EndReason; detail?: string; iterations: number; usage: Record<AgentRole, UsageTotals> };
+
+export type OrchestratorEvent = OrchestratorEventBody & { auditId: number; ts: string };
+
+export type OrchestratorListener = (event: OrchestratorEvent) => void;

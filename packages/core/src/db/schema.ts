@@ -1,0 +1,75 @@
+import type Database from 'better-sqlite3';
+
+/**
+ * Schema migrations, tracked with PRAGMA user_version.
+ * Append new entries; never edit an applied one.
+ */
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE projects (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    path        TEXT NOT NULL UNIQUE,
+    created_at  TEXT NOT NULL
+  );
+
+  CREATE TABLE tasks (
+    id              TEXT PRIMARY KEY,
+    seq             INTEGER NOT NULL UNIQUE,
+    project_id      TEXT NOT NULL REFERENCES projects(id),
+    description     TEXT NOT NULL,
+    skill           TEXT,
+    approve_plan    INTEGER NOT NULL DEFAULT 0,
+    approve_pr      INTEGER NOT NULL DEFAULT 0,
+    max_iterations  INTEGER,
+    state           TEXT NOT NULL,
+    iteration       INTEGER NOT NULL DEFAULT 0,
+    end_reason      TEXT,
+    end_detail      TEXT,
+    plan            TEXT,
+    branch          TEXT,
+    worktree_path   TEXT,
+    pr_url          TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+  );
+  CREATE INDEX tasks_state ON tasks(state);
+  CREATE INDEX tasks_project ON tasks(project_id);
+
+  CREATE TABLE audit_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    TEXT,
+    ts         TEXT NOT NULL,
+    actor      TEXT NOT NULL,
+    type       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    hash_prev  TEXT NOT NULL,
+    hash       TEXT NOT NULL
+  );
+  CREATE INDEX audit_events_task ON audit_events(task_id, id);
+  CREATE INDEX audit_events_ts ON audit_events(ts);
+
+  -- audit_events is append-only (SPEC §9).
+  CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
+  BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+  CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
+  BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+  `,
+  // 2: keep the task's `skill` as requested (NULL = Auto) and store the resolved one separately; PR kind.
+  `
+  ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+  ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+  `,
+];
+
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+export function migrate(db: Database.Database): void {
+  const current = db.pragma('user_version', { simple: true }) as number;
+  for (let v = current; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v]!);
+      db.pragma(`user_version = ${v + 1}`);
+    })();
+  }
+}

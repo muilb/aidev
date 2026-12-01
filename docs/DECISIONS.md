@@ -33,3 +33,17 @@ Các quyết định bổ sung cho `docs/SPEC.md`. Khi spec chưa rõ: chọn ph
 ## Quy trình làm
 
 - Mỗi milestone do một sub-agent làm, agent khác model (Opus 5.5 ↔ Sonnet 5.5) review chéo, người viết sửa theo findings.
+
+## Bổ sung khi làm M1
+
+- **D-20 — Phiên bản phụ thuộc cho Node 20.** Bản mới nhất của `better-sqlite3` (13.x) và `vitest` (5.x) yêu cầu Node 22, TypeScript 7 là bản native mới. Để giữ "Node 20+": `better-sqlite3` ^12, `vitest` ^4, `typescript` ~5.9.
+- **D-21 — Ai chạy lại gate khi lỗi môi trường (D-03).** Orchestrator chạy lại *cả stage* (tối đa 2 lần) khi có kết quả `env_error`; `retry_on_flaky` là việc của GateRunner.
+- **D-22 — G_PLAN fail.** Task → FAILED (`plan_gate_failed`), không tự lập plan lại.
+- **D-23 — Thứ tự ưu tiên `max_iterations`.** Giá trị của task > `loop.max_iterations` trong `gates.yaml` > mặc định của app (5).
+- **D-24 — Đếm vòng.** Một vòng = một lần IMPLEMENTING. Reject Plan không tính vòng. Khi vòng fail: kiểm tra loop kẹt trước, rồi mới kiểm tra `max_iterations`.
+- **D-25 — State `VERIFYING_FINDINGS`.** Bước kiểm tra finding (mục 6.2) là một state riêng giữa G2 và REVIEWING, chỉ chạy khi review trước để lại finding chưa đóng. G4 fail thì xoá danh sách finding review đang mở.
+- **D-26 — Phase marker trong prompt.** Dòng đầu mỗi prompt là `<!-- aidev:phase=<plan|implement|review> iteration=<n> -->`. FakeProvider dùng nó để chọn kịch bản theo phase; giữ nguyên interface `AgentProvider` của SPEC §3.
+- **D-27 — Audit.** Chuỗi hash là một chuỗi toàn cục (không theo task); hash gồm `hash_prev`, `id` và mọi cột của dòng; thêm cột `hash` của chính dòng đó; trigger SQLite chặn UPDATE/DELETE. Không phát hiện được việc xoá các dòng cuối cùng. `actor` của agent theo vai trò: implementer → `claude`, reviewer → `codex` (kể cả khi dùng FakeProvider); `providerId` ghi trong payload.
+- **D-28 — Thời điểm tạo worktree.** Worktree, skill và GateRunner được khởi tạo ngay sau khi vào PLANNING. Dừng một task đang xếp hàng → STOPPED.
+- **D-29 — Chọn skill Auto.** Không có skill nào → chạy không có skill. Decider trả tên không hợp lệ → dùng skill đầu tiên.
+- **D-30 — Lỗi agent.** Mọi event `error` của agent (kể cả hết quota) → FAILED `agent_error`, chi tiết là message; M1 không phân loại riêng lỗi quota.

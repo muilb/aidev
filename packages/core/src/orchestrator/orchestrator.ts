@@ -1,0 +1,650 @@
+import type { AuditLog } from '../audit/auditLog.js';
+import type { NewTaskInput, ProjectStore, Task, TaskStore } from '../db/stores.js';
+import type { Decider, SkillChoice } from '../decider/types.js';
+import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
+import type { AgentPhase } from '../providers/phase.js';
+import type { AgentEvent, AgentProvider } from '../providers/types.js';
+import type { Skill, SkillRegistry } from '../skills/types.js';
+import type { Actor, EndReason, Finding, ReviewResult, TaskState } from '../types.js';
+import { isTerminalState } from '../types.js';
+import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
+import type { AgentRole, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, UsageTotals } from './events.js';
+import { findingSetKey } from './findings.js';
+import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt } from './prompts.js';
+import { parseReview } from './review.js';
+import { assertTransition } from './stateMachine.js';
+
+/** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6). */
+export interface OrchestratorDeps {
+  tasks: TaskStore;
+  projects: ProjectStore;
+  audit: AuditLog;
+  /** Claude in production: PLANNING and IMPLEMENTING. */
+  implementer: AgentProvider;
+  /** Codex in production: REVIEWING. May be the same instance as `implementer` in tests. */
+  reviewer: AgentProvider;
+  gates: GateRunner;
+  workspace: Workspace;
+  decider: Decider;
+  skills: SkillRegistry;
+}
+
+export interface OrchestratorConfig {
+  /** Used when neither the task nor gates.yaml sets max_iterations. Default 5. */
+  maxIterations?: number;
+  /** Per agent turn (D-18). Default 30 minutes. */
+  agentTimeoutMs?: number;
+  /** How many times a stage is re-run while a gate reports env_error (D-03). Default 2. */
+  gateEnvRetries?: number;
+}
+
+export type ApprovalKind = 'plan' | 'pr';
+
+export interface ApprovalDecision {
+  approved: boolean;
+  comment?: string;
+}
+
+/** Thrown inside a run to end the task in a terminal state. */
+class TaskEnd extends Error {
+  constructor(
+    readonly state: 'FAILED' | 'STOPPED',
+    readonly reason: EndReason,
+    readonly detail?: string,
+  ) {
+    super(`${state}: ${reason}${detail ? ` (${detail})` : ''}`);
+  }
+}
+
+interface RunContext {
+  task: Task;
+  state: TaskState;
+  iteration: number;
+  stop: AbortController;
+  handle?: WorkspaceHandle;
+  skill?: Skill;
+  implementerSession?: string;
+  usage: Record<AgentRole, UsageTotals>;
+}
+
+interface PendingApproval {
+  taskId: string;
+  kind: ApprovalKind;
+  resolve: (d: ApprovalDecision) => void;
+}
+
+const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 'codex' };
+
+function anySignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
+  const ctl = new AbortController();
+  const cleanups: (() => void)[] = [];
+  for (const s of signals) {
+    if (s.aborted) {
+      ctl.abort(s.reason);
+      break;
+    }
+    const on = () => ctl.abort(s.reason);
+    s.addEventListener('abort', on, { once: true });
+    cleanups.push(() => s.removeEventListener('abort', on));
+  }
+  return { signal: ctl.signal, dispose: () => cleanups.forEach((c) => c()) };
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Runs tasks through the SPEC §4 state machine, one at a time (D-06, FIFO queue).
+ * Every step is written to the audit log and emitted to subscribers.
+ */
+export class Orchestrator {
+  private readonly listeners = new Set<OrchestratorListener>();
+  private readonly queue: string[] = [];
+  private current?: { taskId: string; ctx?: RunContext; stop: AbortController };
+  private pending?: PendingApproval;
+  private idleWaiters: (() => void)[] = [];
+  private readonly config: Required<OrchestratorConfig>;
+
+  constructor(
+    private readonly deps: OrchestratorDeps,
+    config: OrchestratorConfig = {},
+  ) {
+    this.config = {
+      maxIterations: config.maxIterations ?? 5,
+      agentTimeoutMs: config.agentTimeoutMs ?? 30 * 60 * 1000,
+      gateEnvRetries: config.gateEnvRetries ?? 2,
+    };
+  }
+
+  // ---------------------------------------------------------------- public API
+
+  subscribe(listener: OrchestratorListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Create a task in CREATED and queue it (D-06). */
+  createTask(input: NewTaskInput): Task {
+    if (!this.deps.projects.get(input.projectId)) throw new Error(`project not found: ${input.projectId}`);
+    if (input.maxIterations != null && input.maxIterations < 1) throw new Error('maxIterations must be >= 1');
+    const task = this.deps.tasks.create(input);
+    this.record(
+      {
+        type: 'task_created',
+        taskId: task.id,
+        description: task.description,
+        skill: task.skill,
+        approvePlan: task.approvePlan,
+        approvePR: task.approvePR,
+        maxIterations: task.maxIterations,
+      },
+      'user',
+    );
+    this.queue.push(task.id);
+    this.kick();
+    return task;
+  }
+
+  /**
+   * Call once at startup (D-07): tasks left mid-run are marked FAILED `interrupted`
+   * (never resumed); tasks still in CREATED are queued again in creation order.
+   */
+  recover(): { interrupted: string[]; queued: string[] } {
+    const interrupted: string[] = [];
+    const queued: string[] = [];
+    for (const t of this.deps.tasks.list()) {
+      if (this.current?.taskId === t.id || this.queue.includes(t.id)) continue;
+      if (t.state === 'CREATED') {
+        this.queue.push(t.id);
+        queued.push(t.id);
+      } else if (!isTerminalState(t.state)) {
+        this.endStored(t, 'FAILED', 'interrupted', 'server restarted while the task was running');
+        interrupted.push(t.id);
+      }
+    }
+    this.kick();
+    return { interrupted, queued };
+  }
+
+  /** User stop: aborts the running task (→ STOPPED) or removes a queued one. Returns false if not found. */
+  stop(taskId: string): boolean {
+    if (this.current?.taskId === taskId) {
+      this.current.stop.abort(new Error('stopped by user'));
+      return true;
+    }
+    const i = this.queue.indexOf(taskId);
+    if (i >= 0) {
+      this.queue.splice(i, 1);
+      const t = this.deps.tasks.get(taskId);
+      if (t) this.endStored(t, 'STOPPED', 'user_stop');
+      this.kick();
+      return true;
+    }
+    return false;
+  }
+
+  approvePlan(taskId: string): void {
+    this.decide(taskId, 'plan', { approved: true });
+  }
+
+  /** D-04: back to PLANNING with the comment as feedback. */
+  rejectPlan(taskId: string, comment: string): void {
+    this.decide(taskId, 'plan', { approved: false, comment });
+  }
+
+  approvePR(taskId: string): void {
+    this.decide(taskId, 'pr', { approved: true });
+  }
+
+  /** D-04: task → STOPPED, branch/worktree kept. */
+  rejectPR(taskId: string, comment?: string): void {
+    this.decide(taskId, 'pr', { approved: false, comment });
+  }
+
+  /** The approval the running task is waiting for, if any. */
+  pendingApproval(): { taskId: string; kind: ApprovalKind } | undefined {
+    return this.pending && { taskId: this.pending.taskId, kind: this.pending.kind };
+  }
+
+  runningTaskId(): string | undefined {
+    return this.current?.taskId;
+  }
+
+  queuedTaskIds(): string[] {
+    return [...this.queue];
+  }
+
+  /** Resolves when no task is running and the queue is empty. */
+  whenIdle(): Promise<void> {
+    if (!this.current && this.queue.length === 0) return Promise.resolve();
+    return new Promise((res) => this.idleWaiters.push(res));
+  }
+
+  // ---------------------------------------------------------------- queue
+
+  private kick(): void {
+    if (this.current) return;
+    const taskId = this.queue.shift();
+    if (!taskId) {
+      const waiters = this.idleWaiters;
+      this.idleWaiters = [];
+      waiters.forEach((w) => w());
+      return;
+    }
+    const stop = new AbortController();
+    this.current = { taskId, stop };
+    // Start asynchronously so createTask() returns before any transition happens.
+    void Promise.resolve()
+      .then(() => this.execute(taskId, stop))
+      .catch(() => undefined)
+      .finally(() => {
+        this.current = undefined;
+        this.kick();
+      });
+  }
+
+  private async execute(taskId: string, stop: AbortController): Promise<void> {
+    const task = this.deps.tasks.get(taskId);
+    if (!task || task.state !== 'CREATED') return;
+    const ctx: RunContext = {
+      task,
+      state: task.state,
+      iteration: 0,
+      stop,
+      usage: { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
+    };
+    if (this.current) this.current.ctx = ctx;
+    let end: TaskEnd | undefined;
+    try {
+      await this.runTask(ctx);
+    } catch (e) {
+      end =
+        e instanceof TaskEnd
+          ? e
+          : stop.signal.aborted
+            ? new TaskEnd('STOPPED', 'user_stop')
+            : new TaskEnd('FAILED', 'internal_error', errorMessage(e));
+      if (!isTerminalState(ctx.state)) {
+        this.transition(ctx, end.state, { reason: end.reason, detail: end.detail });
+      }
+    } finally {
+      if (this.pending?.taskId === taskId) this.pending = undefined;
+    }
+    this.record(
+      { type: 'task_finished', taskId, state: ctx.state, reason: end?.reason, detail: end?.detail, iterations: ctx.iteration, usage: ctx.usage },
+      'system',
+    );
+  }
+
+  // ---------------------------------------------------------------- the loop
+
+  private async runTask(ctx: RunContext): Promise<void> {
+    const { deps, config } = this;
+    const { task } = ctx;
+
+    this.transition(ctx, 'PLANNING');
+    const project = deps.projects.get(task.projectId);
+    if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
+    const handle = await deps.workspace.create({ taskId: task.id, repoPath: project.path });
+    ctx.handle = handle;
+    deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd });
+    this.record({ type: 'workspace_created', taskId: task.id, branch: handle.branch, cwd: handle.cwd, baseRef: handle.baseRef }, 'system');
+    this.checkStopped(ctx);
+
+    ctx.skill = await this.resolveSkill(ctx);
+    const gates = await deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [] });
+    const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
+    this.checkStopped(ctx);
+
+    // ---- PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL]
+    let plan = '';
+    let feedback: string | undefined;
+    for (;;) {
+      if (ctx.state !== 'PLANNING') this.transition(ctx, 'PLANNING');
+      plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: task.description, skill: ctx.skill, feedback }))).finalText.trim();
+      deps.tasks.update(task.id, { plan });
+      this.transition(ctx, 'G_PLAN');
+      const planResults = await this.runGateStage(ctx, gates, 'plan', { plan });
+      if (planResults.some((r) => r.status === 'fail')) {
+        throw new TaskEnd('FAILED', 'plan_gate_failed', this.gateFindings(planResults).map((f) => f.message).join('; '));
+      }
+      if (!task.approvePlan) break;
+      this.transition(ctx, 'AWAITING_PLAN_APPROVAL');
+      const d = await this.waitForApproval(ctx, 'plan');
+      if (d.approved) break;
+      feedback = d.comment?.trim() || 'The plan was rejected. Propose a different plan.';
+    }
+
+    // ---- IMPLEMENTING → G1 → G2 → [VERIFYING_FINDINGS] → REVIEWING → G3 → G4
+    let findings: Finding[] = [];
+    let previousFailKey: string | undefined;
+    let openReviewFindings: Finding[] = [];
+    for (;;) {
+      ctx.iteration++;
+      this.transition(ctx, 'IMPLEMENTING');
+      await this.runAgent(
+        ctx,
+        'implementer',
+        'implement',
+        implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings }),
+      );
+      const { sha } = await deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`);
+      this.record({ type: 'commit', taskId: task.id, iteration: ctx.iteration, sha }, 'system');
+
+      const outcome = await this.checkIteration(ctx, gates, plan, openReviewFindings);
+      if (outcome.passed) break;
+      openReviewFindings = outcome.openReviewFindings;
+
+      // D-09: same normalized finding set as the previous failed round → stuck.
+      const key = findingSetKey(outcome.findings);
+      if (previousFailKey !== undefined && key === previousFailKey) {
+        throw new TaskEnd('FAILED', 'stuck', `same findings in iterations ${ctx.iteration - 1} and ${ctx.iteration}`);
+      }
+      if (ctx.iteration >= maxIterations) {
+        throw new TaskEnd('FAILED', 'max_iterations', `max_iterations=${maxIterations} reached`);
+      }
+      previousFailKey = key;
+      findings = outcome.findings;
+    }
+
+    // ---- [AWAITING_PR_APPROVAL] → PR_CREATED
+    if (task.approvePR) {
+      this.transition(ctx, 'AWAITING_PR_APPROVAL');
+      const d = await this.waitForApproval(ctx, 'pr');
+      if (!d.approved) throw new TaskEnd('STOPPED', 'pr_rejected', d.comment);
+    }
+    const pr = await deps.workspace.createPullRequest(handle, {
+      title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
+      body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
+    });
+    deps.tasks.update(task.id, { prUrl: pr.url });
+    this.record({ type: 'pr_created', taskId: task.id, pr }, 'system');
+    this.transition(ctx, 'PR_CREATED');
+  }
+
+  /** Gates + review for one iteration. Returns the findings to send back to the implementer on failure. */
+  private async checkIteration(
+    ctx: RunContext,
+    gates: GateSession,
+    plan: string,
+    openReviewFindings: Finding[],
+  ): Promise<{ passed: true } | { passed: false; findings: Finding[]; openReviewFindings: Finding[] }> {
+    const { deps } = this;
+    const handle = ctx.handle!;
+    const fail = (findings: Finding[], open: Finding[] = openReviewFindings) => ({ passed: false as const, findings, openReviewFindings: open });
+
+    for (const stage of ['g1', 'g2'] as const) {
+      this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
+      const results = await this.runGateStage(ctx, gates, stage, {});
+      if (results.some((r) => r.status === 'fail')) return fail(this.gateFindings(results));
+    }
+
+    let diff: DiffResult | undefined;
+    const getDiff = async () => {
+      if (!diff) {
+        diff = await deps.workspace.diff(handle);
+        this.record({ type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff }, 'system');
+      }
+      return diff;
+    };
+
+    // SPEC §6.2: before calling GPT again, check that previous review findings were addressed.
+    if (openReviewFindings.length > 0) {
+      this.transition(ctx, 'VERIFYING_FINDINGS');
+      const { patch } = await getDiff();
+      const unresolved: Finding[] = [];
+      for (const finding of openReviewFindings) {
+        const resolution = await deps.decider.isFindingResolved({ taskDescription: ctx.task.description, finding, diff: patch });
+        this.record(
+          { type: 'finding_check', taskId: ctx.task.id, iteration: ctx.iteration, finding, resolution },
+          resolution.source === 'jev' ? 'jev' : 'system',
+        );
+        if (!resolution.resolved) unresolved.push(finding);
+      }
+      this.checkStopped(ctx);
+      // D-05: returning to the implementer still counts as an iteration.
+      if (unresolved.length > 0) return fail(unresolved, unresolved);
+    }
+
+    this.transition(ctx, 'REVIEWING');
+    const review = await this.runReview(ctx, plan, (await getDiff()).patch);
+    this.transition(ctx, 'G3');
+    const g3 = await this.runGateStage(ctx, gates, 'g3', { review });
+    if (g3.some((r) => r.status === 'fail')) {
+      const reviewFindings = review.findings.length > 0 ? review.findings : this.gateFindings(g3);
+      return fail(reviewFindings, review.findings);
+    }
+
+    this.transition(ctx, 'G4');
+    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff() });
+    if (g4.some((r) => r.status === 'fail')) return fail(this.gateFindings(g4), []);
+    return { passed: true };
+  }
+
+  /** REVIEWING: ask the reviewer; on unparsable JSON retry once, then FAILED (SPEC §4). */
+  private async runReview(ctx: RunContext, plan: string, patch: string): Promise<ReviewResult> {
+    const first = await this.runAgent(
+      ctx,
+      'reviewer',
+      'review',
+      reviewPrompt({ task: ctx.task.description, plan, iteration: ctx.iteration, diff: patch, skill: ctx.skill }),
+    );
+    let parsed = parseReview(first.finalText);
+    this.recordReview(ctx, 1, parsed);
+    if (parsed.ok) return parsed.review;
+
+    const second = await this.runAgent(ctx, 'reviewer', 'review', reviewRetryPrompt({ iteration: ctx.iteration, error: parsed.error }), first.sessionId);
+    parsed = parseReview(second.finalText);
+    this.recordReview(ctx, 2, parsed);
+    if (parsed.ok) return parsed.review;
+    throw new TaskEnd('FAILED', 'review_parse_error', parsed.error);
+  }
+
+  private recordReview(ctx: RunContext, attempt: number, parsed: ReturnType<typeof parseReview>): void {
+    this.record(
+      {
+        type: 'review',
+        taskId: ctx.task.id,
+        iteration: ctx.iteration,
+        attempt,
+        ...(parsed.ok ? { review: parsed.review } : { parseError: parsed.error }),
+      },
+      'codex',
+    );
+  }
+
+  private async resolveSkill(ctx: RunContext): Promise<Skill | undefined> {
+    const { deps } = this;
+    const { task } = ctx;
+    let skill: Skill | undefined;
+    let choice: SkillChoice | undefined;
+    if (task.skill) {
+      skill = await deps.skills.get(task.skill);
+      if (!skill) throw new TaskEnd('FAILED', 'internal_error', `unknown skill: ${task.skill}`);
+    } else {
+      const all = await deps.skills.list();
+      if (all.length > 0) {
+        choice = await deps.decider.chooseSkill({
+          taskDescription: task.description,
+          options: all.map((s) => ({ name: s.name, description: s.description })),
+        });
+        // An invalid answer falls back to the first skill (safe default).
+        skill = all.find((s) => s.name === choice!.skill) ?? all[0];
+        deps.tasks.update(task.id, { skill: skill!.name });
+      }
+    }
+    this.record({ type: 'skill_selected', taskId: task.id, skill: skill?.name ?? null, choice }, choice?.source === 'jev' ? 'jev' : 'system');
+    return skill;
+  }
+
+  // ---------------------------------------------------------------- steps
+
+  /** Run a gate stage; re-run up to `gateEnvRetries` times while any gate reports env_error (D-03). */
+  private async runGateStage(
+    ctx: RunContext,
+    gates: GateSession,
+    stage: GateStage,
+    extra: Pick<GateStageInput, 'plan' | 'review' | 'diff'>,
+  ): Promise<GateResult[]> {
+    for (let attempt = 1; ; attempt++) {
+      const results = await gates.run(stage, { ...extra, taskId: ctx.task.id, iteration: ctx.iteration, workspace: ctx.handle! });
+      this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results }, 'gate');
+      this.checkStopped(ctx);
+      const envErrors = results.filter((r) => r.status === 'env_error');
+      if (envErrors.length === 0) return results;
+      if (attempt > this.config.gateEnvRetries) {
+        throw new TaskEnd('FAILED', 'gate_env_error', envErrors.map((r) => `${r.gate}: ${r.summary}`).join('; '));
+      }
+    }
+  }
+
+  /** Findings of failed gates; a failed gate without findings contributes one finding from its summary. */
+  private gateFindings(results: GateResult[]): Finding[] {
+    return results
+      .filter((r) => r.status === 'fail')
+      .flatMap((r) =>
+        r.findings.length > 0
+          ? r.findings.map((f) => ({ ...f, source: f.source ?? r.gate }))
+          : [{ file: '', line: 0, severity: 'major' as const, message: `${r.gate} failed: ${r.summary}`, source: r.gate }],
+      );
+  }
+
+  /** One agent turn with stop + timeout (D-18). Records the prompt and every event. */
+  private async runAgent(
+    ctx: RunContext,
+    role: AgentRole,
+    phase: AgentPhase,
+    prompt: string,
+    sessionId?: string,
+  ): Promise<{ finalText: string; sessionId: string }> {
+    const provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
+    const actor = ROLE_ACTOR[role];
+    const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
+    this.record({ type: 'agent_prompt', ...base, prompt }, actor);
+
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(new Error('agent timeout')), this.config.agentTimeoutMs);
+    const { signal, dispose } = anySignal([ctx.stop.signal, timeout.signal]);
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
+    aborted.catch(() => undefined);
+
+    const iterator = provider
+      .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal })
+      [Symbol.asyncIterator]();
+    let done: Extract<AgentEvent, { type: 'done' }> | undefined;
+    try {
+      while (!done) {
+        const r = await Promise.race([iterator.next(), aborted]);
+        if (r.done) break;
+        const event = r.value;
+        if (signal.aborted) break;
+        this.record({ type: 'agent_event', ...base, event }, actor);
+        if (event.type === 'usage') {
+          ctx.usage[role].inputTokens += event.inputTokens;
+          ctx.usage[role].outputTokens += event.outputTokens;
+        } else if (event.type === 'error') {
+          throw new TaskEnd('FAILED', 'agent_error', event.message);
+        } else if (event.type === 'done') {
+          done = event;
+        }
+      }
+      if (signal.aborted) throw signal.reason;
+    } catch (e) {
+      if (signal.aborted) {
+        if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
+        throw new TaskEnd('FAILED', 'agent_timeout', `agent turn exceeded ${this.config.agentTimeoutMs} ms`);
+      }
+      if (e instanceof TaskEnd) throw e;
+      throw new TaskEnd('FAILED', 'agent_error', errorMessage(e));
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      dispose();
+      try {
+        void iterator.return?.()?.catch(() => undefined);
+      } catch {
+        // generator already finished or running; nothing to clean up
+      }
+    }
+    if (!done) throw new TaskEnd('FAILED', 'agent_error', 'agent finished without a done event');
+    if (role === 'implementer') ctx.implementerSession = done.sessionId;
+    return { finalText: done.finalText, sessionId: done.sessionId };
+  }
+
+  private waitForApproval(ctx: RunContext, kind: ApprovalKind): Promise<ApprovalDecision> {
+    this.record({ type: 'awaiting_approval', taskId: ctx.task.id, kind }, 'system');
+    const signal = ctx.stop.signal;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new TaskEnd('STOPPED', 'user_stop'));
+      const onAbort = () => {
+        this.pending = undefined;
+        reject(new TaskEnd('STOPPED', 'user_stop'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.pending = {
+        taskId: ctx.task.id,
+        kind,
+        resolve: (d) => {
+          signal.removeEventListener('abort', onAbort);
+          this.pending = undefined;
+          resolve(d);
+        },
+      };
+    });
+  }
+
+  private decide(taskId: string, kind: ApprovalKind, decision: ApprovalDecision): void {
+    const p = this.pending;
+    if (!p || p.taskId !== taskId || p.kind !== kind) {
+      throw new Error(`task ${taskId} is not waiting for ${kind} approval`);
+    }
+    this.record({ type: 'approval', taskId, kind, approved: decision.approved, comment: decision.comment }, 'user');
+    p.resolve(decision);
+  }
+
+  // ---------------------------------------------------------------- state + audit
+
+  private checkStopped(ctx: RunContext): void {
+    if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
+  }
+
+  private transition(ctx: RunContext, to: TaskState, end?: { reason: EndReason; detail?: string }): void {
+    if (!isTerminalState(to)) this.checkStopped(ctx);
+    assertTransition(ctx.state, to);
+    const from = ctx.state;
+    ctx.state = to;
+    this.deps.tasks.update(ctx.task.id, {
+      state: to,
+      iteration: ctx.iteration,
+      endReason: end?.reason,
+      endDetail: end?.detail,
+    });
+    this.record({ type: 'task_state', taskId: ctx.task.id, from, to, iteration: ctx.iteration, reason: end?.reason, detail: end?.detail }, 'system');
+  }
+
+  /** End a task that is not being run by this orchestrator (queued, or interrupted by a restart). */
+  private endStored(task: Task, to: 'FAILED' | 'STOPPED', reason: EndReason, detail?: string): void {
+    assertTransition(task.state, to);
+    this.deps.tasks.update(task.id, { state: to, endReason: reason, endDetail: detail });
+    this.record({ type: 'task_state', taskId: task.id, from: task.state, to, iteration: task.iteration, reason, detail }, 'system');
+  }
+
+  private record(body: OrchestratorEventBody, actor: Actor): void {
+    const { type, taskId, ...payload } = body;
+    const stored = this.deps.audit.append({ taskId, actor, type, payload });
+    const event: OrchestratorEvent = { ...body, auditId: stored.id, ts: stored.ts };
+    for (const l of this.listeners) {
+      try {
+        l(event);
+      } catch {
+        // a faulty listener must not break the run
+      }
+    }
+  }
+}

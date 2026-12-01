@@ -1,0 +1,78 @@
+/**
+ * Gate contracts (SPEC §5, D-01, D-03). Real implementation: gates/ (M2).
+ */
+import type { Finding, ReviewResult } from '../types.js';
+import type { DiffResult, WorkspaceHandle } from '../workspace/types.js';
+
+/** Result of one gate, in the SPEC §5 stdout contract shape. */
+export interface GateResult {
+  gate: string;
+  /** exit 0 → pass, 1 → fail, 2 → env_error (not counted as a fix round). */
+  status: 'pass' | 'fail' | 'env_error';
+  summary: string;
+  findings: Finding[];
+  /** Hash of the gate script/command, recorded in the audit log (SPEC §9). */
+  scriptHash?: string;
+  durationMs?: number;
+}
+
+/** One configured command gate, as in `.aidev/gates.yaml` (`quick` / `full`) or a skill's `extraGates`. */
+export interface GateDefinition {
+  name: string;
+  run: string;
+  /** Seconds. */
+  timeout?: number;
+  retry_on_flaky?: number;
+}
+
+/**
+ * Gate stages run by the orchestrator:
+ *  - plan: G_PLAN — plan non-empty and no file changed during PLANNING (D-01)
+ *  - g1:   `quick` gates + integrity + skill extraGates (D-01, D-13)
+ *  - g2:   `full` gates
+ *  - g3:   review verdict vs `verdict.max_critical` / `verdict.max_major`
+ *  - g4:   diff size vs `pre_pr.max_diff_lines`
+ */
+export type GateStage = 'plan' | 'g1' | 'g2' | 'g3' | 'g4';
+
+export interface GateInitInput {
+  taskId: string;
+  workspace: WorkspaceHandle;
+  /** Skill extraGates, appended to G1 (D-13). */
+  extraGates: GateDefinition[];
+}
+
+export interface GateStageInput {
+  taskId: string;
+  /** 0 for the plan stage, otherwise the current IMPLEMENTING iteration (1-based). */
+  iteration: number;
+  workspace: WorkspaceHandle;
+  /** stage 'plan': the plan text produced by PLANNING. */
+  plan?: string;
+  /** stage 'g3': the parsed review. */
+  review?: ReviewResult;
+  /** stage 'g4': the current diff vs the base ref. */
+  diff?: DiffResult;
+}
+
+/** Settings read from `.aidev/gates.yaml` that the orchestrator needs. */
+export interface GateLoopSettings {
+  /** `loop.max_iterations`, if configured in the repo. */
+  maxIterations?: number;
+}
+
+/** Per-task gate session; holds baselines captured at task start (integrity, `.aidev/**` checksum). */
+export interface GateSession {
+  readonly loop: GateLoopSettings;
+  /**
+   * Run every gate of a stage and return one result per gate.
+   * Must not throw for gate failures — report them as `fail` / `env_error`.
+   * The orchestrator re-runs the whole stage at most 2 times while any result is `env_error` (D-03).
+   */
+  run(stage: GateStage, input: GateStageInput): Promise<GateResult[]>;
+}
+
+export interface GateRunner {
+  /** Called once per task after the worktree exists and before PLANNING. Reads gates.yaml, captures baselines. */
+  init(input: GateInitInput): Promise<GateSession>;
+}

@@ -1,0 +1,210 @@
+import { randomBytes } from 'node:crypto';
+import type { Clock, EndReason, TaskState } from '../types.js';
+import { systemClock } from '../types.js';
+import type { Db } from './database.js';
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  createdAt: string;
+}
+
+export interface Task {
+  id: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  /** Skill name, or null for Auto (decider chooses). */
+  skill: string | null;
+  approvePlan: boolean;
+  approvePR: boolean;
+  /** Per-task override; null → gates.yaml `loop.max_iterations` → orchestrator default. */
+  maxIterations: number | null;
+  state: TaskState;
+  iteration: number;
+  endReason: EndReason | null;
+  endDetail: string | null;
+  plan: string | null;
+  branch: string | null;
+  worktreePath: string | null;
+  prUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewTaskInput {
+  projectId: string;
+  description: string;
+  skill?: string | null;
+  approvePlan?: boolean;
+  approvePR?: boolean;
+  maxIterations?: number | null;
+}
+
+export type TaskPatch = Partial<
+  Pick<Task, 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'skill'>
+>;
+
+/** Short, sortable, branch-safe id. */
+export function newId(): string {
+  return `${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
+}
+
+interface TaskRow {
+  id: string;
+  seq: number;
+  project_id: string;
+  description: string;
+  skill: string | null;
+  approve_plan: number;
+  approve_pr: number;
+  max_iterations: number | null;
+  state: string;
+  iteration: number;
+  end_reason: string | null;
+  end_detail: string | null;
+  plan: string | null;
+  branch: string | null;
+  worktree_path: string | null;
+  pr_url: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function toTask(r: TaskRow): Task {
+  return {
+    id: r.id,
+    seq: r.seq,
+    projectId: r.project_id,
+    description: r.description,
+    skill: r.skill,
+    approvePlan: r.approve_plan === 1,
+    approvePR: r.approve_pr === 1,
+    maxIterations: r.max_iterations,
+    state: r.state as TaskState,
+    iteration: r.iteration,
+    endReason: r.end_reason as EndReason | null,
+    endDetail: r.end_detail,
+    plan: r.plan,
+    branch: r.branch,
+    worktreePath: r.worktree_path,
+    prUrl: r.pr_url,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
+  state: 'state',
+  iteration: 'iteration',
+  endReason: 'end_reason',
+  endDetail: 'end_detail',
+  plan: 'plan',
+  branch: 'branch',
+  worktreePath: 'worktree_path',
+  prUrl: 'pr_url',
+  skill: 'skill',
+};
+
+export class ProjectStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+    private readonly idGen: () => string = newId,
+  ) {}
+
+  create(input: { name: string; path: string }): Project {
+    const p: Project = { id: this.idGen(), name: input.name, path: input.path, createdAt: this.clock.now().toISOString() };
+    this.db
+      .prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)')
+      .run(p.id, p.name, p.path, p.createdAt);
+    return p;
+  }
+
+  get(id: string): Project | undefined {
+    const r = this.db.prepare('SELECT id, name, path, created_at FROM projects WHERE id = ?').get(id) as
+      | { id: string; name: string; path: string; created_at: string }
+      | undefined;
+    return r && { id: r.id, name: r.name, path: r.path, createdAt: r.created_at };
+  }
+
+  list(): Project[] {
+    const rows = this.db.prepare('SELECT id, name, path, created_at FROM projects ORDER BY created_at, id').all() as {
+      id: string;
+      name: string;
+      path: string;
+      created_at: string;
+    }[];
+    return rows.map((r) => ({ id: r.id, name: r.name, path: r.path, createdAt: r.created_at }));
+  }
+}
+
+export class TaskStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+    private readonly idGen: () => string = newId,
+  ) {}
+
+  create(input: NewTaskInput): Task {
+    const now = this.clock.now().toISOString();
+    const id = this.idGen();
+    const seqRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM tasks').get() as { next: number };
+    this.db
+      .prepare(
+        `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
+           state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+      )
+      .run(
+        id,
+        seqRow.next,
+        input.projectId,
+        input.description,
+        input.skill ?? null,
+        input.approvePlan ? 1 : 0,
+        input.approvePR ? 1 : 0,
+        input.maxIterations ?? null,
+        now,
+        now,
+      );
+    return this.get(id)!;
+  }
+
+  get(id: string): Task | undefined {
+    const r = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+    return r && toTask(r);
+  }
+
+  list(filter: { projectId?: string; states?: TaskState[] } = {}): Task[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.projectId) {
+      where.push('project_id = ?');
+      params.push(filter.projectId);
+    }
+    if (filter.states?.length) {
+      where.push(`state IN (${filter.states.map(() => '?').join(', ')})`);
+      params.push(...filter.states);
+    }
+    const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq`;
+    return (this.db.prepare(sql).all(...params) as TaskRow[]).map(toTask);
+  }
+
+  update(id: string, patch: TaskPatch): Task {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    for (const [key, value] of Object.entries(patch) as [keyof TaskPatch, unknown][]) {
+      if (value === undefined) continue;
+      sets.push(`${PATCH_COLUMNS[key]} = ?`);
+      params.push(value);
+    }
+    sets.push('updated_at = ?');
+    params.push(this.clock.now().toISOString(), id);
+    this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    const t = this.get(id);
+    if (!t) throw new Error(`task not found: ${id}`);
+    return t;
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "aidev",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "dev": "node scripts/dev.mjs"
+  }
+}

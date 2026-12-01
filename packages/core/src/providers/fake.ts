@@ -1,0 +1,227 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
+import { parsePhaseMarker, type AgentPhase } from './phase.js';
+
+/**
+ * One scripted agent turn. Emission order:
+ *   events… → file_change per written file → usage → done | error
+ * Each emitted event is preceded by `delayMs` (or the provider default).
+ */
+export interface FakeTurn {
+  /** Emitted first, in order (message / tool_call / … — do not put `done` here). */
+  events?: AgentEvent[];
+  /** Files to write, relative to `cwd` (must stay inside it). Each produces a `file_change` event. */
+  files?: Record<string, string>;
+  /** Emitted as a `usage` event before `done`. */
+  usage?: { inputTokens: number; outputTokens: number };
+  /** `done.finalText` (default ''). For the reviewer this is the review JSON. */
+  finalText?: string;
+  /** `done.sessionId`; defaults to the input sessionId or `fake-session-<n>`. */
+  sessionId?: string;
+  /** End with `{type:'error', message}` instead of `done` (e.g. quota exhausted). */
+  error?: string;
+  /** Never finish; only an abort ends the turn (for stop / timeout tests). */
+  hang?: boolean;
+  /** Delay in ms before each emitted event; overrides the provider default. */
+  delayMs?: number;
+}
+
+export interface FakeCall {
+  /** 0-based index of this call on the provider. */
+  index: number;
+  /** From the prompt's phase marker, if present. */
+  phase?: AgentPhase;
+  iteration?: number;
+  /** 0-based index of this call within its phase. */
+  phaseIndex: number;
+  cwd: string;
+  prompt: string;
+  sessionId?: string;
+}
+
+export type FakeScriptFn = (call: FakeCall) => FakeTurn | Promise<FakeTurn>;
+
+export interface FakeProviderOptions {
+  id?: AgentProvider['id'];
+  /**
+   * Turns per phase. An array is consumed one turn per call; the last turn repeats once exhausted.
+   * Used when the prompt has a phase marker for which a script exists.
+   */
+  phases?: Partial<Record<AgentPhase, FakeTurn | FakeTurn[]>>;
+  /**
+   * Fallback (array: per call, last repeats) or full control (function: called for every call,
+   * takes precedence over `phases`).
+   */
+  script?: FakeTurn[] | FakeScriptFn;
+  /** Default delay before each emitted event (ms). Default 0. */
+  delayMs?: number;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((res, rej) => {
+    if (signal.aborted) return rej(signal.reason);
+    const onAbort = () => {
+      clearTimeout(t);
+      rej(signal.reason);
+    };
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      res();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function pick<T>(list: T[], index: number): T | undefined {
+  return list.length ? list[Math.min(index, list.length - 1)] : undefined;
+}
+
+/**
+ * Deterministic, scripted AgentProvider for tests and the UI e2e run (SPEC §3, D-14).
+ * Records every call in `calls`.
+ */
+export class FakeProvider implements AgentProvider {
+  readonly id: AgentProvider['id'];
+  readonly calls: FakeCall[] = [];
+  private readonly phaseCounts = new Map<string, number>();
+  private sessionCounter = 0;
+
+  constructor(private readonly options: FakeProviderOptions = {}) {
+    this.id = options.id ?? 'fake';
+  }
+
+  async *run(input: AgentRunInput): AsyncIterable<AgentEvent> {
+    const marker = parsePhaseMarker(input.prompt);
+    const phaseKey = marker?.phase ?? '';
+    const phaseIndex = this.phaseCounts.get(phaseKey) ?? 0;
+    this.phaseCounts.set(phaseKey, phaseIndex + 1);
+    const call: FakeCall = {
+      index: this.calls.length,
+      phase: marker?.phase,
+      iteration: marker?.iteration,
+      phaseIndex,
+      cwd: input.cwd,
+      prompt: input.prompt,
+      sessionId: input.sessionId,
+    };
+    this.calls.push(call);
+
+    const turn = await this.resolveTurn(call);
+    const delay = turn.delayMs ?? this.options.delayMs ?? 0;
+    const { signal } = input;
+    const step = async () => {
+      if (delay > 0) await sleep(delay, signal);
+      if (signal.aborted) throw signal.reason;
+    };
+
+    try {
+      for (const e of turn.events ?? []) {
+        await step();
+        yield e;
+      }
+      for (const [rel, content] of Object.entries(turn.files ?? {})) {
+        const abs = resolve(input.cwd, rel);
+        const r = relative(resolve(input.cwd), abs);
+        if (r.startsWith('..') || isAbsolute(r)) throw new Error(`FakeProvider: path escapes cwd: ${rel}`);
+        await step();
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, content);
+        yield { type: 'file_change', path: rel };
+      }
+      if (turn.hang) {
+        await new Promise<never>((_, rej) => {
+          if (signal.aborted) return rej(signal.reason);
+          signal.addEventListener('abort', () => rej(signal.reason), { once: true });
+        });
+      }
+      if (turn.usage) {
+        await step();
+        yield { type: 'usage', ...turn.usage };
+      }
+      await step();
+      if (turn.error !== undefined) {
+        yield { type: 'error', message: turn.error };
+        return;
+      }
+      const sessionId = turn.sessionId ?? input.sessionId ?? `fake-session-${++this.sessionCounter}`;
+      yield { type: 'done', sessionId, finalText: turn.finalText ?? '' };
+    } catch (err) {
+      if (signal.aborted) {
+        yield { type: 'error', message: 'aborted' };
+        return;
+      }
+      throw err;
+    }
+  }
+
+  private async resolveTurn(call: FakeCall): Promise<FakeTurn> {
+    const { script, phases } = this.options;
+    if (typeof script === 'function') return script(call);
+    if (call.phase && phases?.[call.phase] !== undefined) {
+      const p = phases[call.phase]!;
+      return (Array.isArray(p) ? pick(p, call.phaseIndex) : p) ?? {};
+    }
+    if (Array.isArray(script)) return pick(script, call.index) ?? {};
+    return { finalText: 'ok' };
+  }
+}
+
+/** Build a review JSON string (SPEC §4 schema) for scripting the reviewer. */
+export function reviewJson(
+  verdict: 'pass' | 'fail',
+  findings: { id?: string; file?: string; line?: number; severity: 'critical' | 'major' | 'minor'; message: string }[] = [],
+): string {
+  return JSON.stringify({
+    verdict,
+    findings: findings.map((f, i) => ({ id: f.id ?? `F${i + 1}`, file: f.file ?? '', line: f.line ?? 0, severity: f.severity, message: f.message })),
+  });
+}
+
+export interface FakeScenarioOptions {
+  /** Per-event delay so a UI can watch the stream (ms). Default 0. */
+  delayMs?: number;
+  /** Write files into cwd during IMPLEMENTING (default true). */
+  writeFiles?: boolean;
+}
+
+/**
+ * Ready-made whole-task scripts for one FakeProvider used as both implementer and reviewer:
+ *  - 'pass':           plan → implement (writes a file) → review pass
+ *  - 'fix-then-pass':  review fails with a major finding once, the fix round passes
+ */
+export function fakeScenario(name: 'pass' | 'fix-then-pass', opts: FakeScenarioOptions = {}): FakeProviderOptions {
+  const writeFiles = opts.writeFiles ?? true;
+  const plan: FakeTurn = {
+    events: [{ type: 'message', text: 'Reading the repository…' }],
+    usage: { inputTokens: 120, outputTokens: 40 },
+    finalText: '1. Add src/hello.txt\n2. Done',
+  };
+  const implement = (n: number, content: string): FakeTurn => ({
+    events: [
+      { type: 'message', text: `Implementing (round ${n})…` },
+      { type: 'tool_call', name: 'Write', input: { file_path: 'src/hello.txt' } },
+    ],
+    files: writeFiles ? { 'src/hello.txt': content } : undefined,
+    usage: { inputTokens: 300, outputTokens: 150 },
+    finalText: `Round ${n} done.`,
+  });
+  const reviewPass: FakeTurn = { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };
+  if (name === 'pass') {
+    return { delayMs: opts.delayMs, phases: { plan, implement: implement(1, 'hello\n'), review: reviewPass } };
+  }
+  return {
+    delayMs: opts.delayMs,
+    phases: {
+      plan,
+      implement: [implement(1, 'helo\n'), implement(2, 'hello\n')],
+      review: [
+        {
+          usage: { inputTokens: 500, outputTokens: 60 },
+          finalText: reviewJson('fail', [{ file: 'src/hello.txt', line: 1, severity: 'major', message: 'Typo: "helo"' }]),
+        },
+        reviewPass,
+      ],
+    },
+  };
+}

@@ -1,0 +1,349 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  fakeScenario,
+  gateEnvError,
+  gateFail,
+  gatePass,
+  reviewJson,
+  type FakeTurn,
+  type OrchestratorEvent,
+  type Skill,
+} from '../src/index.js';
+import { createHarness, type Harness } from './helpers.js';
+
+let h: Harness;
+afterEach(() => h?.close());
+
+const PLAN: FakeTurn = { finalText: '1. do it' };
+const IMPL: FakeTurn = { finalText: 'done', usage: { inputTokens: 10, outputTokens: 5 } };
+const PASS: FakeTurn = { finalText: reviewJson('pass') };
+const failReview = (message: string): FakeTurn => ({
+  finalText: reviewJson('fail', [{ file: 'src/a.ts', line: 1, severity: 'major', message }]),
+});
+
+function ofType<T extends OrchestratorEvent['type']>(events: OrchestratorEvent[], type: T) {
+  return events.filter((e) => e.type === type) as Extract<OrchestratorEvent, { type: T }>[];
+}
+
+function implementPrompts(h: Harness): string[] {
+  return h.implementer.calls.filter((c) => c.phase === 'implement').map((c) => c.prompt);
+}
+
+describe('Orchestrator — main branches (M1 done criterion)', () => {
+  it('pass: runs straight through to PR_CREATED', async () => {
+    h = createHarness({ provider: fakeScenario('pass') });
+    const task = await h.run();
+
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1, endReason: null, branch: `aidev/${task.id}` });
+    expect(task.prUrl).toContain('compare');
+    expect(h.states(task.id)).toEqual(['CREATED', 'PLANNING', 'G_PLAN', 'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'G3', 'G4', 'PR_CREATED']);
+    expect(readFileSync(join(task.worktreePath!, 'src/hello.txt'), 'utf8')).toBe('hello\n');
+    expect(h.workspace.commits).toHaveLength(1);
+    expect(h.gates.calls.map((c) => c.stage)).toEqual(['plan', 'g1', 'g2', 'g3', 'g4']);
+    expect(h.gates.calls.find((c) => c.stage === 'g4')!.input.diff!.files).toEqual(['src/hello.txt']);
+
+    // Everything is in the audit log and the chain verifies.
+    const types = new Set(h.audit.list({ taskId: task.id }).map((e) => e.type));
+    for (const t of ['task_created', 'task_state', 'agent_prompt', 'agent_event', 'gate_results', 'commit', 'diff', 'review', 'pr_created', 'task_finished']) {
+      expect(types).toContain(t);
+    }
+    expect(h.audit.verify().ok).toBe(true);
+    const finished = ofType(h.events, 'task_finished')[0]!;
+    expect(finished.usage.implementer).toEqual({ inputTokens: 420, outputTokens: 190 });
+    expect(finished.usage.reviewer).toEqual({ inputTokens: 500, outputTokens: 20 });
+    // Emitted events carry the audit id (usable as SSE id).
+    expect(h.events.every((e, i) => i === 0 || e.auditId > h.events[i - 1]!.auditId)).toBe(true);
+  });
+
+  it('fail → fix → pass: review finding goes back to the implementer', async () => {
+    h = createHarness({ provider: fakeScenario('fix-then-pass') });
+    const task = await h.run();
+
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(h.states(task.id)).toEqual([
+      'CREATED', 'PLANNING', 'G_PLAN',
+      'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'G3',
+      'IMPLEMENTING', 'G1', 'G2', 'VERIFYING_FINDINGS', 'REVIEWING', 'G3', 'G4',
+      'PR_CREATED',
+    ]);
+    const prompts = implementPrompts(h);
+    expect(prompts[1]).toContain('Typo: "helo"');
+    expect(readFileSync(join(task.worktreePath!, 'src/hello.txt'), 'utf8')).toBe('hello\n');
+    expect(h.workspace.commits.map((c) => c.message)).toEqual([
+      `aidev(${task.id}): iteration 1`,
+      `aidev(${task.id}): iteration 2`,
+    ]);
+    // FallbackDecider-like fake marks the open finding resolved (D-05).
+    expect(h.decider.resolutionCalls).toHaveLength(1);
+    // Implementer session is resumed across turns.
+    expect(h.implementer.calls.filter((c) => c.phase === 'implement')[1]!.sessionId).toBe('fake-session-1');
+  });
+
+  it('fail → fix → pass: gate (G1) findings go back to the implementer', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      gates: { stages: { g1: [[gateFail('lint', [{ file: 'src/x.ts', line: 7, message: 'no-unused-vars' }])], [gatePass('lint')]] } },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(implementPrompts(h)[1]).toMatch(/\(lint\) src\/x\.ts:7 — no-unused-vars/);
+    expect(h.states(task.id)).not.toContain('VERIFYING_FINDINGS');
+  });
+
+  it('max_iterations exceeded → FAILED', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      // Different findings every round so the stuck rule does not fire first.
+      gates: { stages: { g2: (_input, n) => [gateFail('test', [{ file: 'a.test.ts', message: `failure kind ${'abc'[n] ?? 'z'}` }])] } },
+      config: { maxIterations: 3 },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3 });
+    expect(implementPrompts(h)).toHaveLength(3);
+    expect(h.states(task.id).at(-2)).toBe('G2');
+  });
+
+  it('stuck loop (same findings twice in a row) → FAILED', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: [failReview('Null check missing on line 10'), failReview('null check  MISSING on line 12')] } },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+    expect(implementPrompts(h)).toHaveLength(2);
+  });
+});
+
+describe('Orchestrator — other paths', () => {
+  it('max_iterations: task setting > gates.yaml loop.max_iterations > default', async () => {
+    // A different finding every round so the stuck rule never fires (digits are normalised away, so use letters).
+    let n = 0;
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      gates: { stages: { g1: () => [gateFail('lint', [{ message: `kind ${String.fromCharCode(97 + n++)}` }])] }, loop: { maxIterations: 2 } },
+    });
+    expect(await h.run()).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 2 });
+    expect(await h.run({ maxIterations: 4 })).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 4 });
+  });
+
+  it('stuck also triggers across sources (gate then decider-unresolved review finding)', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: [failReview('bug'), PASS] } },
+      decider: { isResolved: () => false },
+    });
+    const task = await h.run();
+    // iteration 1: review fails with "bug"; iteration 2: decider says unresolved → same set → stuck.
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+    expect(h.reviewer.calls.filter((c) => c.phase === 'review')).toHaveLength(1);
+  });
+
+  it('decider "not resolved" returns to the implementer and counts an iteration (D-05)', async () => {
+    const twoFindings: FakeTurn = {
+      finalText: reviewJson('fail', [
+        { file: 'a.ts', severity: 'major', message: 'first problem' },
+        { file: 'b.ts', severity: 'major', message: 'second problem' },
+      ]),
+    };
+    let checks = 0;
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: [twoFindings, PASS] } },
+      // Iteration 2: "first problem" unresolved, "second problem" resolved. Iteration 3: resolved.
+      decider: { isResolved: (f) => f.message !== 'first problem' || ++checks > 1 },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 3 });
+    expect(implementPrompts(h)[2]).toContain('first problem');
+    expect(implementPrompts(h)[2]).not.toContain('second problem');
+    expect(h.reviewer.calls.filter((c) => c.phase === 'review')).toHaveLength(2);
+    expect(h.states(task.id).filter((s) => s === 'VERIFYING_FINDINGS')).toHaveLength(2);
+  });
+
+  it('gate env_error is retried without counting an iteration (D-03)', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      gates: { stages: { g2: [[gateEnvError('test')], [gateEnvError('test')], [gatePass('test')]] } },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+    expect(ofType(h.events, 'gate_results').filter((e) => e.stage === 'g2').map((e) => e.attempt)).toEqual([1, 2, 3]);
+  });
+
+  it('gate env_error persisting after 2 re-runs → FAILED', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, gates: { stages: { g1: [[gateEnvError('lint', 'npm missing')]] } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'gate_env_error', iteration: 1 });
+    expect(task.endDetail).toContain('npm missing');
+    expect(h.gates.calls.filter((c) => c.stage === 'g1')).toHaveLength(3);
+  });
+
+  it('review JSON: one retry, then success', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: [{ finalText: 'LGTM!' }, PASS] } } });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    const reviewCalls = h.reviewer.calls.filter((c) => c.phase === 'review');
+    expect(reviewCalls).toHaveLength(2);
+    expect(reviewCalls[1]!.prompt).toContain('could not be parsed');
+    expect(reviewCalls[1]!.sessionId).toBeDefined();
+  });
+
+  it('review JSON: invalid twice → FAILED', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: { finalText: 'not json' } } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'review_parse_error' });
+    expect(ofType(h.events, 'review').map((e) => e.attempt)).toEqual([1, 2]);
+  });
+
+  it('separate reviewer provider is used for REVIEWING', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    expect(h.implementer.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
+    expect(h.reviewer.calls.map((c) => c.phase)).toEqual(['review']);
+    const reviewerEvents = h.audit.list({ taskId: task.id }).filter((e) => e.actor === 'codex');
+    expect(reviewerEvents.length).toBeGreaterThan(0);
+  });
+
+  it('agent error event (e.g. quota) → FAILED', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: { error: 'usage limit reached' } } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: 'usage limit reached' });
+  });
+
+  it('agent turn timeout → FAILED (D-18)', async () => {
+    h = createHarness({ provider: { phases: { plan: { hang: true } } }, config: { agentTimeoutMs: 30 } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_timeout' });
+  });
+
+  it('G_PLAN failure → FAILED', async () => {
+    h = createHarness({ provider: { phases: { plan: { finalText: '   ' } } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'plan_gate_failed' });
+  });
+});
+
+describe('Orchestrator — approvals and stop', () => {
+  it('plan rejection re-plans with the comment, then approval continues (D-04)', async () => {
+    h = createHarness({ provider: { phases: { plan: [{ finalText: 'plan A' }, { finalText: 'plan B' }], implement: IMPL, review: PASS } } });
+    let rejected = false;
+    h.orchestrator.subscribe((e) => {
+      if (e.type !== 'awaiting_approval' || e.kind !== 'plan') return;
+      setTimeout(() => {
+        if (!rejected) {
+          rejected = true;
+          h.orchestrator.rejectPlan(e.taskId, 'Use plan B please');
+        } else h.orchestrator.approvePlan(e.taskId);
+      }, 1);
+    });
+    const task = await h.run({ approvePlan: true });
+    expect(task).toMatchObject({ state: 'PR_CREATED', plan: 'plan B' });
+    expect(h.states(task.id).slice(0, 7)).toEqual([
+      'CREATED', 'PLANNING', 'G_PLAN', 'AWAITING_PLAN_APPROVAL', 'PLANNING', 'G_PLAN', 'AWAITING_PLAN_APPROVAL',
+    ]);
+    expect(h.implementer.calls[1]!.prompt).toContain('Use plan B please');
+    expect(h.audit.list({ taskId: task.id }).filter((e) => e.type === 'approval').map((e) => e.actor)).toEqual(['user', 'user']);
+  });
+
+  it('PR approval creates the PR; PR rejection → STOPPED (D-04)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    const decisions = [true, false];
+    h.orchestrator.subscribe((e) => {
+      if (e.type === 'awaiting_approval' && e.kind === 'pr') {
+        const ok = decisions.shift();
+        setTimeout(() => (ok ? h.orchestrator.approvePR(e.taskId) : h.orchestrator.rejectPR(e.taskId, 'not now')), 1);
+      }
+    });
+    const approved = await h.run({ approvePR: true });
+    expect(approved.state).toBe('PR_CREATED');
+    expect(h.states(approved.id).slice(-2)).toEqual(['AWAITING_PR_APPROVAL', 'PR_CREATED']);
+
+    const rejected = await h.run({ approvePR: true });
+    expect(rejected).toMatchObject({ state: 'STOPPED', endReason: 'pr_rejected', endDetail: 'not now' });
+    expect(h.workspace.pullRequests).toHaveLength(1);
+    expect(existsSync(rejected.worktreePath!)).toBe(true);
+  });
+
+  it('approve API rejects calls when nothing is pending', async () => {
+    h = createHarness();
+    expect(() => h.orchestrator.approvePlan('nope')).toThrow(/not waiting/);
+  });
+
+  it('stop while the agent is running → STOPPED', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: { hang: true } } } });
+    h.orchestrator.subscribe((e) => {
+      if (e.type === 'agent_prompt' && e.phase === 'implement') setTimeout(() => h.orchestrator.stop(e.taskId), 5);
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+  });
+
+  it('stop while waiting for approval → STOPPED', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN } } });
+    h.orchestrator.subscribe((e) => {
+      if (e.type === 'awaiting_approval') setTimeout(() => h.orchestrator.stop(e.taskId), 1);
+    });
+    const task = await h.run({ approvePlan: true });
+    expect(task).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(h.orchestrator.pendingApproval()).toBeUndefined();
+  });
+});
+
+describe('Orchestrator — queue, recovery, skills', () => {
+  it('runs one task at a time in FIFO order (D-06); queued tasks can be stopped', async () => {
+    h = createHarness({ provider: { delayMs: 2, phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: h.project.id, description: 'b' });
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'c' });
+    expect(h.tasks.get(b.id)!.state).toBe('CREATED');
+    expect(h.orchestrator.stop(c.id)).toBe(true);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
+    expect(h.tasks.get(b.id)!.state).toBe('PR_CREATED');
+    expect(h.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    const started = ofType(h.events, 'task_state').filter((e) => e.to === 'PLANNING').map((e) => e.taskId);
+    expect(started).toEqual([a.id, b.id]);
+    const aDone = h.events.findIndex((e) => e.type === 'task_finished' && e.taskId === a.id);
+    const bStart = h.events.findIndex((e) => e.type === 'task_state' && e.taskId === b.id && e.to === 'PLANNING');
+    expect(aDone).toBeLessThan(bStart);
+  });
+
+  it('recover() fails interrupted tasks and re-queues CREATED ones (D-07)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    const running = h.tasks.create({ projectId: h.project.id, description: 'was running' });
+    h.tasks.update(running.id, { state: 'IMPLEMENTING', iteration: 2 });
+    const queued = h.tasks.create({ projectId: h.project.id, description: 'queued' });
+    const r = h.orchestrator.recover();
+    expect(r).toEqual({ interrupted: [running.id], queued: [queued.id] });
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(running.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    expect(h.tasks.get(queued.id)!.state).toBe('PR_CREATED');
+  });
+
+  it('Auto skill: decider chooses; skill prompts and extraGates are used', async () => {
+    const skills: Skill[] = [
+      { name: 'implement-feature', description: 'features', implementPrompt: 'FEATURE MODE', reviewCriteria: 'check features', extraGates: [] },
+      {
+        name: 'fix-bug',
+        description: 'bugs',
+        implementPrompt: 'BUG MODE',
+        reviewCriteria: 'check regression test',
+        extraGates: [{ name: 'regression', run: 'node check.js', timeout: 30 }],
+        outputFormat: 'Explain root cause',
+      },
+    ];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills, decider: { chooseSkill: () => 'fix-bug' } });
+    const task = await h.run({ description: 'Fix crash on empty input' });
+    expect(task).toMatchObject({ state: 'PR_CREATED', skill: 'fix-bug' });
+    expect(h.gates.inits[0]!.extraGates.map((g) => g.name)).toEqual(['regression']);
+    const impl = implementPrompts(h)[0]!;
+    expect(impl).toContain('BUG MODE');
+    expect(impl).toContain('Explain root cause');
+    expect(h.reviewer.calls.find((c) => c.phase === 'review')!.prompt).toContain('check regression test');
+  });
+
+  it('unknown explicit skill → FAILED', async () => {
+    h = createHarness();
+    expect(await h.run({ skill: 'nope' })).toMatchObject({ state: 'FAILED', endReason: 'internal_error' });
+  });
+});

@@ -1,7 +1,7 @@
 import { cleanEnv } from '@aidev/core';
 import { execFile } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 
 function git(cwd: string, args: string[]): Promise<{ code: number; stdout: string }> {
   return new Promise((res) => {
@@ -36,4 +36,17 @@ export async function validateRepoPath(input: string): Promise<{ path: string } 
   const head = await git(real, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   if (head.code !== 0) return { error: 'repository has no commits yet (make an initial commit first)' };
   return { path: real };
+}
+
+export const AIDEV_DIR_WARNING =
+  '`.aidev/` has uncommitted changes — the task uses the committed version; uncommitted gates are ignored';
+
+/** Warnings about the repo's `.aidev/` directory that matter for a new task (worktrees only contain committed files, D-46). */
+export async function aidevWarnings(repoPath: string): Promise<string[]> {
+  const status = await git(repoPath, ['status', '--porcelain', '--', '.aidev']);
+  let dirty = status.code === 0 && status.stdout.trim() !== '';
+  if (!dirty && existsSync(join(repoPath, '.aidev', 'gates.yaml'))) {
+    dirty = (await git(repoPath, ['cat-file', '-e', 'HEAD:.aidev/gates.yaml'])).code !== 0;
+  }
+  return dirty ? [AIDEV_DIR_WARNING] : [];
 }

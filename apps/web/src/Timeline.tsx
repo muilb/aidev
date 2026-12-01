@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { parseDiff } from './lib/diff';
-import { formatDuration, formatTime, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
 const GATE_NAMES: Record<string, string> = {
@@ -46,13 +46,13 @@ function GateRow({ r }: { r: GateResultView }) {
       <strong>{r.gate}</strong>
       <span className="muted">{r.summary}</span>
       {r.durationMs !== undefined && <span className="muted small">{formatDuration(r.durationMs)}</span>}
-      {has && <span className="muted small">{r.findings.length} finding{r.findings.length === 1 ? '' : 's'}</span>}
+      {has && <span className="muted small">{plural(r.findings.length, 'finding')}</span>}
     </>
   );
   return (
     <div className="gate-row" data-testid="gate-result" data-gate={r.gate} data-status={r.status}>
       {has ? (
-        <details>
+        <details open={r.status === 'fail'}>
           <summary>{head}</summary>
           <Findings findings={r.findings} />
         </details>
@@ -218,7 +218,7 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
       );
     case 'diff':
       return (
-        <Card kind="diff" ts={item.ts} title="Diff" meta={`${item.files.length} file${item.files.length === 1 ? '' : 's'} · ${item.linesChanged} lines · `}>
+        <Card kind="diff" ts={item.ts} title="Diff" meta={`${plural(item.files.length, 'file')} · ${plural(item.linesChanged, 'line')} · `}>
           {item.truncated && <p className="alert alert-wait small">The diff was truncated because it is very large.</p>}
           <DiffView patch={item.patch} defaultOpen={item.id === latestDiffId} />
         </Card>
@@ -288,8 +288,8 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
           kind="finished"
           tone={item.state === 'PR_CREATED' ? 'ok' : item.state === 'FAILED' ? 'bad' : 'idle'}
           ts={item.ts}
-          title={`Task finished: ${stateLabel(item.state)}`}
-          meta={`${item.iterations} iteration${item.iterations === 1 ? '' : 's'} · `}
+          title={`Task finished: ${outcomeLabel(item.state, item.pr)}`}
+          meta={`${plural(item.iterations, 'iteration')} · `}
         >
           {item.reason && (
             <p className="small">

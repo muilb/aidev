@@ -18,6 +18,18 @@ const LABELS: Record<string, string> = {
   FAILED: 'Failed',
 };
 
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/** What a PR_CREATED task really produced: only a real http(s) PR URL deserves the word "PR". */
+export function outcomeLabel(state: string, pr?: { kind?: string | null; url?: string | null }): string {
+  if (state !== 'PR_CREATED' || !pr) return stateLabel(state);
+  const web = !!pr.url && /^https?:\/\//.test(pr.url);
+  if (pr.kind === 'pr' && web) return 'PR created';
+  return web ? 'Branch pushed' : 'Branch ready';
+}
+
 export function stateLabel(state: string): string {
   return LABELS[state] ?? state;
 }

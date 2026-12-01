@@ -55,7 +55,7 @@ export const api = {
     approvePlan: boolean;
     approvePR: boolean;
     maxIterations?: number | null;
-  }) => post<{ task: Task }>('/api/tasks', body).then((r) => r.task),
+  }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),

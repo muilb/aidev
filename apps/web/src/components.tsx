@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
 import { stateLabel, stateTone } from './lib/format';
 
-export function StateBadge({ state, testId = 'state-badge' }: { state: string; testId?: string }) {
+export function StateBadge({ state, label, testId = 'state-badge' }: { state: string; label?: string; testId?: string }) {
   return (
     <span className={`badge tone-${stateTone(state)}`} data-testid={testId} data-state={state}>
       {stateTone(state) === 'run' && <span className="pulse" aria-hidden />}
-      {stateLabel(state)}
+      {label ?? stateLabel(state)}
     </span>
   );
 }

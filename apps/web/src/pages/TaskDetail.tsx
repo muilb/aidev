@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { ErrorNote, StateBadge } from '../components';
 import { useLoad, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
-import { reasonLabel } from '../lib/format';
+import { outcomeLabel, reasonLabel } from '../lib/format';
 import { isTerminal, type Task } from '../lib/types';
 import { Timeline } from '../Timeline';
 
@@ -150,7 +150,7 @@ export function TaskDetailPage() {
           </h1>
         </div>
         <div className="page-actions">
-          <StateBadge state={t.state} />
+          <StateBadge state={t.state} label={outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })} />
           {live && (
             <button className="btn danger" onClick={stop} disabled={stopping} data-testid="stop-button">
               {stopping ? 'Stopping…' : 'Stop'}
@@ -195,7 +195,7 @@ export function TaskDetailPage() {
 
       {t.state === 'PR_CREATED' && t.prUrl && (
         <div className="alert alert-ok" data-testid="pr-result">
-          {t.prKind === 'pr' ? 'Pull request created: ' : 'Branch pushed. Compare link: '}
+          {t.prKind === 'pr' && /^https?:\/\//.test(t.prUrl) ? 'Pull request created: ' : /^https?:\/\//.test(t.prUrl) ? 'Branch pushed. Compare link: ' : 'Branch ready (no pull request was opened): '}
           {/^https?:\/\//.test(t.prUrl) ? (
             <a href={t.prUrl} target="_blank" rel="noreferrer" data-testid="pr-link">
               {t.prUrl}
@@ -209,6 +209,13 @@ export function TaskDetailPage() {
         <div className={`alert ${t.state === 'FAILED' ? 'alert-bad' : 'alert-wait'}`} data-testid="end-reason">
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${t.endDetail})` : ''}
+        </div>
+      )}
+      {model.warnings.length > 0 && (
+        <div className="alert alert-wait" data-testid="task-warnings">
+          {model.warnings.map((w, i) => (
+            <div key={i}>⚠️ {w}</div>
+          ))}
         </div>
       )}
       {t.queued && <div className="alert alert-wait">Queued: another task is running. Tasks run one at a time.</div>}

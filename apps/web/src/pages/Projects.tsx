@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Empty, ErrorNote, Page } from '../components';
 import { useLoad } from '../hooks';
 import { api } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, plural } from '../lib/format';
 
 export function ProjectsPage() {
   const projects = useLoad(() => api.projects());
@@ -68,22 +68,24 @@ export function ProjectsPage() {
       {projects.data && projects.data.length > 0 && (
         <ul className="list" data-testid="project-list">
           {projects.data.map((p) => (
-            <li key={p.id} className="card row" data-testid="project-item" data-project-id={p.id} data-project-name={p.name}>
+            <li key={p.id} className="card row project-row" data-testid="project-item" data-project-id={p.id} data-project-name={p.name}>
               <div className="grow">
                 <strong data-testid="project-name">{p.name}</strong>
                 <div className="mono muted" data-testid="project-path">
                   {p.path}
                 </div>
                 <div className="muted small">
-                  Added {formatDateTime(p.createdAt)} · {p.taskCount} task{p.taskCount === 1 ? '' : 's'}
+                  Added {formatDateTime(p.createdAt)} · {plural(p.taskCount, 'task')}
                 </div>
               </div>
+              <div className="btn-row nowrap-row">
               <Link className="btn" to={`/new?project=${p.id}`} data-testid="project-new-task">
                 New task
               </Link>
               <button className="btn danger" onClick={() => remove(p.id)} data-testid="project-remove-button" title="Remove this project">
                 Remove
               </button>
+              </div>
             </li>
           ))}
         </ul>

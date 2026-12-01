@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
-import { validateRepoPath } from './projects.js';
+import { aidevWarnings, validateRepoPath } from './projects.js';
 import { validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { toTaskView } from './taskView.js';
@@ -139,6 +139,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
     if (skill && !(await skills.get(skill))) throw new HttpError(400, `unknown skill: ${skill}`);
+    const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const task = orchestrator.createTask({
       projectId: body.projectId,
       description: body.description,
@@ -147,8 +148,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       approvePR: body.approvePR ?? false,
       maxIterations: body.maxIterations ?? null,
     });
+    // Recorded right after creation (still synchronous, so before the task's first event).
+    if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
     void reply.code(201);
-    return { task: await view(task.id) };
+    return { task: await view(task.id), warnings };
   });
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));

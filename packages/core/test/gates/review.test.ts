@@ -332,8 +332,8 @@ describe('snapshot', () => {
 
 describe('gate environment', () => {
   const ENV_GATE = `console.log(JSON.stringify({ summary: JSON.stringify(Object.fromEntries(
-    ${JSON.stringify(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'TYPESAFE_API_KEY', 'TYPESAFE_API_URL', 'GH_TOKEN', 'GITHUB_TOKEN', 'AIDEV_TEST_KEEP', 'AIDEV_STAGE', 'AIDEV_GATE'])}
-      .map((k) => [k, process.env[k] ?? null]))), findings: [], hasPath: !!(process.env.PATH ?? process.env.Path) }));`;
+    ${JSON.stringify(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'TYPESAFE_API_KEY', 'TYPESAFE_API_URL', 'GH_TOKEN', 'GITHUB_TOKEN', 'AIDEV_TEST_KEEP', 'AIDEV_STAGE', 'AIDEV_GATE', process.platform === 'win32' ? 'Path' : 'PATH'])}
+      .map((k) => [k, process.env[k] ?? null]))), findings: [] }));`;
 
   it('scrubs secrets from gate processes by default; keeps PATH, other vars and AIDEV_*', async () => {
     const r = repo({ ...BASE, 'env.mjs': ENV_GATE });
@@ -345,6 +345,7 @@ describe('gate environment', () => {
       const [, res] = await s.run('g1', input(r));
       const seen = JSON.parse(res!.summary) as Record<string, string | null>;
       for (const k of SCRUBBED_ENV_VARS) expect(seen[k], k).toBeNull();
+      expect(seen[process.platform === 'win32' ? 'Path' : 'PATH']).toBeTruthy();
       expect(seen).toMatchObject({ AIDEV_TEST_KEEP: 'kept', AIDEV_STAGE: 'g1', AIDEV_GATE: 'env' });
       expect(Object.keys(defaultGateEnv({ PATH: '/bin', gh_token: 'x', GITHUB_TOKEN: 'y', OTHER: 'z' }))).toEqual(['PATH', 'OTHER']);
 

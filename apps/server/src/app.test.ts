@@ -356,4 +356,25 @@ describe('server (fake mode)', () => {
     for (const u of ['/srv/git/x.git', '../x.git', 'C:\\repos\\x.git', 'file:///srv/x.git', 'relative/x.git']) expect(isLocalRemote(u), u).toBe(true);
     for (const u of ['https://github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@host/a/b', 'git://host/x', 'host:path/x.git', '']) expect(isLocalRemote(u), u).toBe(false);
   });
+
+  it('warns when .aidev/ has uncommitted changes (and records it in the audit log)', async () => {
+    const projectId = await registerProject();
+    const clean = await post('/api/tasks', { projectId, description: 'clean' });
+    expect(clean.json().warnings).toEqual([]);
+    await until(async () => (await getJson(`/api/tasks/${clean.json().task.id}`)).task.state === 'PR_CREATED');
+    mkdirSync(join(repo, '.aidev'));
+    writeFileSync(join(repo, '.aidev', 'gates.yaml'), 'gates:\n  quick: []\n');
+    const dirty = await post('/api/tasks', { projectId, description: 'dirty' });
+    const body = dirty.json();
+    expect(body.warnings).toHaveLength(1);
+    expect(body.warnings[0]).toContain('uncommitted');
+    const history = (await getJson(`/api/tasks/${body.task.id}/history`)).events as { type: string; data: { warnings?: string[] } }[];
+    expect(history[0]!.type).toBe('task_created');
+    expect(history[1]).toMatchObject({ type: 'task_warning', data: { warnings: body.warnings } });
+    // committed .aidev/ gives no warning
+    await until(async () => (await getJson(`/api/tasks/${body.task.id}`)).task.state === 'PR_CREATED');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'gates'], { cwd: repo });
+    expect((await post('/api/tasks', { projectId, description: 'committed' })).json().warnings).toEqual([]);
+  });
 });

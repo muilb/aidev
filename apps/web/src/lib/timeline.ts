@@ -43,7 +43,7 @@ export type TimelineItem =
   | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
   | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
   | (Base & { kind: 'pr'; prKind: string; url: string; note?: string })
-  | (Base & { kind: 'finished'; state: string; reason?: string; detail?: string; iterations: number });
+  | (Base & { kind: 'finished'; state: string; reason?: string; detail?: string; iterations: number; pr?: { kind: string; url: string } });
 
 export interface TimelineSection {
   iteration: number;
@@ -56,9 +56,13 @@ export interface TimelineModel {
   state: string | null;
   iteration: number;
   sections: TimelineSection[];
+  /** Warnings recorded when the task was created (e.g. uncommitted .aidev/). */
+  warnings: string[];
+  /** Result of pr_created, if any. */
+  pr?: { kind: string; url: string };
 }
 
-export const emptyTimeline: TimelineModel = { lastId: 0, state: null, iteration: 0, sections: [] };
+export const emptyTimeline: TimelineModel = { lastId: 0, state: null, iteration: 0, sections: [], warnings: [] };
 
 function gateStatus(results: GateResultView[]): 'pass' | 'fail' | 'env_error' {
   if (results.some((r) => r.status === 'fail')) return 'fail';
@@ -190,10 +194,13 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(m, it, { ...base, kind: 'approval_wait', approval: d.kind });
     case 'approval':
       return addItem(m, it, { ...base, kind: 'approval', approval: d.kind, approved: !!d.approved, comment: d.comment });
+    case 'task_warning':
+      return addItem({ ...m, warnings: [...m.warnings, ...((d.warnings ?? []) as string[])] }, 0, { ...base, kind: 'info', title: `Warning: ${(d.warnings ?? []).join('; ')}` });
     case 'pr_created':
+      m = { ...m, pr: { kind: d.pr?.kind, url: d.pr?.url } };
       return addItem(m, it, { ...base, kind: 'pr', prKind: d.pr?.kind, url: d.pr?.url, note: d.pr?.note });
     case 'task_finished':
-      return addItem(m, it, { ...base, kind: 'finished', state: d.state, reason: d.reason, detail: d.detail, iterations: d.iterations ?? 0 });
+      return addItem(m, it, { ...base, kind: 'finished', state: d.state, reason: d.reason, detail: d.detail, iterations: d.iterations ?? 0, pr: m.pr });
     default:
       return m;
   }

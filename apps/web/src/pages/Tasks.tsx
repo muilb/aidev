@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Empty, ErrorNote, Page, StateBadge } from '../components';
 import { useLoad, useTaskListEvents } from '../hooks';
 import { api } from '../lib/api';
-import { formatDateTime, truncate } from '../lib/format';
+import { formatDateTime, outcomeLabel, truncate } from '../lib/format';
 
 export function TasksPage() {
   const tasks = useLoad(() => api.tasks());
@@ -43,7 +43,7 @@ export function TasksPage() {
                   </td>
                   <td className="muted">{t.projectName}</td>
                   <td>
-                    <StateBadge state={t.state} testId="task-row-state" />
+                    <StateBadge state={t.state} label={outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })} testId="task-row-state" />
                   </td>
                   <td className="muted small">{formatDateTime(t.createdAt)}</td>
                 </tr>

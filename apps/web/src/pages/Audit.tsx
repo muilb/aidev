@@ -116,7 +116,7 @@ export function AuditPage() {
       {page.data && page.data.events.length === 0 && <Empty>No audit events match these filters.</Empty>}
       {page.data && page.data.events.length > 0 && (
         <div className="card flush scroll-x">
-          <table className="table" data-testid="audit-table">
+          <table className="table audit-table" data-testid="audit-table">
             <thead>
               <tr>
                 <th>#</th>
@@ -130,7 +130,7 @@ export function AuditPage() {
             <tbody>
               {page.data.events.map((e) => (
                 <tr key={e.id} data-testid="audit-row" data-event-id={e.id} data-type={e.type}>
-                  <td className="muted nowrap">{e.id}</td>
+                  <td className="muted nowrap" data-label="#">{e.id}</td>
                   <td className="small nowrap">{formatDateTime(e.ts)}</td>
                   <td className="small nowrap">{e.taskId ? <Link to={`/tasks/${e.taskId}`}>{e.taskId.slice(0, 8)}</Link> : <span className="muted">-</span>}</td>
                   <td className="nowrap">

@@ -28,7 +28,7 @@ export function NewTaskPage() {
     try {
       const max = maxIterations.trim() === '' ? null : Number(maxIterations);
       if (max !== null && (!Number.isInteger(max) || max < 1)) throw new Error('Max iterations must be a whole number of at least 1');
-      const task = await api.createTask({
+      const { task } = await api.createTask({
         projectId: selected,
         description: description.trim(),
         skill: skill === 'auto' ? null : skill,

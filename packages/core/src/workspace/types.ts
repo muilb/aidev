@@ -28,13 +28,22 @@ export interface PullRequestResult {
   url: string;
 }
 
+/** Optional per-call options; `signal` is aborted when the user stops the task. */
+export interface WorkspaceCallOptions {
+  signal?: AbortSignal;
+}
+
 export interface Workspace {
   /** Create worktree + branch `aidev/<taskId>` from the repo's current HEAD (or baseRef if given). */
-  create(input: { taskId: string; repoPath: string; baseRef?: string }): Promise<WorkspaceHandle>;
+  create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
   /** Stage everything and commit on the task branch. Returns null sha when there was nothing to commit. */
-  commit(handle: WorkspaceHandle, message: string): Promise<{ sha: string | null }>;
+  commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }>;
   /** Diff of the task branch (including uncommitted changes) vs baseRef. */
-  diff(handle: WorkspaceHandle): Promise<DiffResult>;
+  diff(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<DiffResult>;
   /** Push branch and open a PR via `gh`, or fall back to a compare link. Never pushes main/develop. */
-  createPullRequest(handle: WorkspaceHandle, input: { title: string; body: string }): Promise<PullRequestResult>;
+  createPullRequest(
+    handle: WorkspaceHandle,
+    input: { title: string; body: string },
+    opts?: WorkspaceCallOptions,
+  ): Promise<PullRequestResult>;
 }

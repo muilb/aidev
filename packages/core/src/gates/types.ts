@@ -40,6 +40,8 @@ export interface GateInitInput {
   workspace: WorkspaceHandle;
   /** Skill extraGates, appended to G1 (D-13). */
   extraGates: GateDefinition[];
+  /** Aborted when the user stops the task; long-running work should cancel. */
+  signal?: AbortSignal;
 }
 
 export interface GateStageInput {
@@ -53,6 +55,8 @@ export interface GateStageInput {
   review?: ReviewResult;
   /** stage 'g4': the current diff vs the base ref. */
   diff?: DiffResult;
+  /** Aborted when the user stops the task; running gate processes should be killed. */
+  signal?: AbortSignal;
 }
 
 /** Settings read from `.aidev/gates.yaml` that the orchestrator needs. */
@@ -70,6 +74,8 @@ export interface GateSession {
    * The orchestrator re-runs the whole stage at most 2 times while any result is `env_error` (D-03).
    */
   run(stage: GateStage, input: GateStageInput): Promise<GateResult[]>;
+  /** Release resources (temp files, child processes). Called once when the task ends, in any terminal state. */
+  dispose?(): void | Promise<void>;
 }
 
 export interface GateRunner {

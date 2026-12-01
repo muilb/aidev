@@ -46,13 +46,21 @@ export interface FakeGateRunnerOptions {
 export class FakeGateRunner implements GateRunner {
   readonly calls: { stage: GateStage; input: GateStageInput }[] = [];
   readonly inits: GateInitInput[] = [];
+  /** Number of sessions disposed. */
+  disposed = 0;
   private readonly counts = new Map<GateStage, number>();
 
   constructor(private readonly options: FakeGateRunnerOptions = {}) {}
 
   async init(input: GateInitInput): Promise<GateSession> {
     this.inits.push(input);
-    return { loop: this.options.loop ?? {}, run: (stage, stageInput) => this.run(stage, stageInput) };
+    return {
+      loop: this.options.loop ?? {},
+      run: (stage, stageInput) => this.run(stage, stageInput),
+      dispose: () => {
+        this.disposed++;
+      },
+    };
   }
 
   private async run(stage: GateStage, input: GateStageInput): Promise<GateResult[]> {

@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
 import { parsePhaseMarker, type AgentPhase } from './phase.js';
 
@@ -108,6 +108,16 @@ export class FakeProvider implements AgentProvider {
     this.calls.push(call);
 
     const turn = await this.resolveTurn(call);
+    // Validate every path before emitting anything, so a bad script never half-writes.
+    const root = resolve(input.cwd);
+    const files = Object.entries(turn.files ?? {}).map(([rel, content]) => {
+      const abs = resolve(root, rel);
+      const r = relative(root, abs);
+      if (r === '' || r === '..' || r.startsWith(`..${sep}`) || isAbsolute(r)) {
+        throw new Error(`FakeProvider: path escapes cwd: ${rel}`);
+      }
+      return { rel, abs, content };
+    });
     const delay = turn.delayMs ?? this.options.delayMs ?? 0;
     const { signal } = input;
     const step = async () => {
@@ -120,10 +130,7 @@ export class FakeProvider implements AgentProvider {
         await step();
         yield e;
       }
-      for (const [rel, content] of Object.entries(turn.files ?? {})) {
-        const abs = resolve(input.cwd, rel);
-        const r = relative(resolve(input.cwd), abs);
-        if (r.startsWith('..') || isAbsolute(r)) throw new Error(`FakeProvider: path escapes cwd: ${rel}`);
+      for (const { rel, abs, content } of files) {
         await step();
         await mkdir(dirname(abs), { recursive: true });
         await writeFile(abs, content);

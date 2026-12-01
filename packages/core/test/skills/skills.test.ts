@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -54,6 +54,42 @@ describe('skills', () => {
     expect(skills).toHaveLength(1);
     expect(skills[0]).toMatchObject({ name: 'good', outputFormat: 'o', extraGates: [{ name: 'lint', run: 'npm run lint', timeout: 30 }] });
     expect(warnings.map((w) => w.name).sort()).toEqual(['badyaml', 'missing', 'nofile']);
+  });
+
+  it('does not re-seed a built-in the user deleted', async () => {
+    const dir = skillsDir({ AIDEV_HOME: home });
+    await seedBuiltinSkills(dir);
+    await rm(join(dir, 'fix-bug'), { recursive: true });
+    expect(await seedBuiltinSkills(dir)).toEqual([]);
+    expect((await loadSkills(dir)).skills.map((s) => s.name)).toEqual(['implement-feature']);
+  });
+
+  it('missing source dir -> []', async () => {
+    expect(await seedBuiltinSkills(join(home, 'skills'), join(home, 'nosource'))).toEqual([]);
+  });
+
+  it('unknown keys warn but load; null extraGates/outputFormat use defaults', async () => {
+    const dir = join(home, 'skills');
+    await mkdir(join(dir, 'a'), { recursive: true });
+    await writeFile(join(dir, 'a', 'skill.yaml'), 'description: d\nimplementPrompt: i\nreviewCriteria: r\nextra_gates: []\nextraGates:\noutputFormat:\n');
+    const { skills, warnings } = await loadSkills(dir);
+    expect(skills).toHaveLength(1);
+    expect(skills[0]!.extraGates).toEqual([]);
+    expect(skills[0]!.outputFormat).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toContain('extra_gates');
+  });
+
+  it('follows symlinked skill dirs and sorts by code unit', async () => {
+    const dir = join(home, 'skills');
+    const real = join(home, 'elsewhere');
+    await mkdir(real, { recursive: true });
+    await mkdir(join(dir, 'B'), { recursive: true });
+    const body = 'description: d\nimplementPrompt: i\nreviewCriteria: r\n';
+    await writeFile(join(real, 'skill.yaml'), body);
+    await writeFile(join(dir, 'B', 'skill.yaml'), body);
+    await symlink(real, join(dir, 'a'));
+    expect((await loadSkills(dir)).skills.map((s) => s.name)).toEqual(['B', 'a']);
   });
 
   it('missing skills dir -> empty', async () => {

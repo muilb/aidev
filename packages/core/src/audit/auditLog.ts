@@ -51,7 +51,7 @@ export function canonicalJson(value: unknown): string {
   });
 }
 
-/** sha256 over the previous hash and every stored column of the row. */
+/** sha256 over JSON.stringify of [hash_prev, id, task_id, ts, actor, type, payload]; null task_id ≠ ''. */
 export function computeEventHash(e: {
   id: number;
   taskId: string | null;
@@ -62,7 +62,7 @@ export function computeEventHash(e: {
   hashPrev: string;
 }): string {
   return createHash('sha256')
-    .update([e.hashPrev, String(e.id), e.taskId ?? '', e.ts, e.actor, e.type, e.payload].join('\n'))
+    .update(JSON.stringify([e.hashPrev, e.id, e.taskId, e.ts, e.actor, e.type, e.payload]))
     .digest('hex');
 }
 

@@ -5,13 +5,11 @@
  * schema is known; nothing else needs to change.
  *
  * Assumed contract:
- *   POST $TYPESAFE_API_URL   (Authorization: Bearer <key>)
+ *   POST $TYPESAFE_API_URL (required, no default)  (Authorization: Bearer <key>)
  *   choice: { "type": "choice", "question": str, "options": [{ "id": str, "text": str }] }
  *   yes/no: { "type": "yes_no", "question": str }
  *   reply:  { "answer": str, "confidence": number 0..1 }   (choice: option id; yes/no: "yes" | "no")
  */
-export const DEFAULT_JEV_URL = 'https://api.typesafe.ai/v1/jev/decide';
-
 export type JevQuestion =
   | { kind: 'choice'; question: string; options: Array<{ id: string; text: string }> }
   | { kind: 'yes_no'; question: string };
@@ -31,6 +29,6 @@ export function buildJevRequest(q: JevQuestion): unknown {
 export function parseJevResponse(json: unknown): JevAnswer | undefined {
   if (typeof json !== 'object' || json === null) return undefined;
   const { answer, confidence } = json as Record<string, unknown>;
-  if (typeof answer !== 'string' || typeof confidence !== 'number' || !Number.isFinite(confidence)) return undefined;
+  if (typeof answer !== 'string' || typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) return undefined;
   return { answer, confidence };
 }

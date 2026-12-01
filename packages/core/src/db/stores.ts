@@ -15,8 +15,10 @@ export interface Task {
   seq: number;
   projectId: string;
   description: string;
-  /** Skill name, or null for Auto (decider chooses). */
+  /** Skill name as requested, or null for Auto (decider chooses). Never overwritten. */
   skill: string | null;
+  /** The skill actually used (the explicit one, or the one chosen in Auto mode); null = none. */
+  resolvedSkill: string | null;
   approvePlan: boolean;
   approvePR: boolean;
   /** Per-task override; null → gates.yaml `loop.max_iterations` → orchestrator default. */
@@ -29,6 +31,8 @@ export interface Task {
   branch: string | null;
   worktreePath: string | null;
   prUrl: string | null;
+  /** 'pr' (created with gh) or 'compare' (fallback link). */
+  prKind: 'pr' | 'compare' | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -43,7 +47,7 @@ export interface NewTaskInput {
 }
 
 export type TaskPatch = Partial<
-  Pick<Task, 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'skill'>
+  Pick<Task, 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill'>
 >;
 
 /** Short, sortable, branch-safe id. */
@@ -57,6 +61,7 @@ interface TaskRow {
   project_id: string;
   description: string;
   skill: string | null;
+  resolved_skill: string | null;
   approve_plan: number;
   approve_pr: number;
   max_iterations: number | null;
@@ -68,6 +73,7 @@ interface TaskRow {
   branch: string | null;
   worktree_path: string | null;
   pr_url: string | null;
+  pr_kind: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -79,6 +85,7 @@ function toTask(r: TaskRow): Task {
     projectId: r.project_id,
     description: r.description,
     skill: r.skill,
+    resolvedSkill: r.resolved_skill,
     approvePlan: r.approve_plan === 1,
     approvePR: r.approve_pr === 1,
     maxIterations: r.max_iterations,
@@ -90,6 +97,7 @@ function toTask(r: TaskRow): Task {
     branch: r.branch,
     worktreePath: r.worktree_path,
     prUrl: r.pr_url,
+    prKind: r.pr_kind as Task['prKind'],
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -104,7 +112,8 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   branch: 'branch',
   worktreePath: 'worktree_path',
   prUrl: 'pr_url',
-  skill: 'skill',
+  prKind: 'pr_kind',
+  resolvedSkill: 'resolved_skill',
 };
 
 export class ProjectStore {

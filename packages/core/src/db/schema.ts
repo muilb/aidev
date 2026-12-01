@@ -55,6 +55,11 @@ const MIGRATIONS: string[] = [
   CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
   BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
   `,
+  // 2: keep the task's `skill` as requested (NULL = Auto) and store the resolved one separately; PR kind.
+  `
+  ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+  ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

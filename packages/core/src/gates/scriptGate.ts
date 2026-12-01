@@ -76,9 +76,12 @@ export function tailLines(text: string, n = OUTPUT_TAIL_LINES): string {
   return lines.slice(-n).join('\n');
 }
 
+const SCRIPT_EXT = /\.(?:[cm]?[jt]s|py|sh|bash|ps1|bat|cmd|rb|pl|php)$/i;
+
 /**
- * Hash of what a gate executes: the command string plus the content of every
- * command token that names an existing file inside `cwd` (e.g. `node scripts/check.mjs`).
+ * Hash of what a gate executes: the command string plus the content of every command
+ * token that names an existing script file inside `cwd` (e.g. `node scripts/check.mjs`).
+ * Data-file arguments are not hashed (only script extensions).
  */
 export function hashGateCommand(command: string, cwd: string): string {
   const h = createHash('sha256').update('cmd\0').update(command);
@@ -86,7 +89,7 @@ export function hashGateCommand(command: string, cwd: string): string {
   const seen = new Set<string>();
   for (const token of tokens) {
     const t = token.replace(/^["']|["']$/g, '');
-    if (!t || t.startsWith('-')) continue;
+    if (!t || t.startsWith('-') || !SCRIPT_EXT.test(t)) continue;
     const abs = resolve(cwd, t);
     const rel = relative(cwd, abs);
     if (!rel || rel.startsWith('..') || isAbsolute(rel) || seen.has(rel)) continue;

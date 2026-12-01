@@ -25,6 +25,11 @@ export interface Finding {
   message: string;
   /** Where the finding came from, e.g. a gate name or 'review'. Filled by the orchestrator. */
   source?: string;
+  /**
+   * Stuck detection (D-09) normally strips digits from the message. When true, digits are kept —
+   * used for findings synthesised from an unstructured gate summary such as "5 tests failed".
+   */
+  keepDigits?: boolean;
 }
 
 /** Parsed GPT review (SPEC §4 review JSON schema). */

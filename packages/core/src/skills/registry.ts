@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -6,11 +6,13 @@ import { z } from 'zod';
 import { aidevHome } from '../paths.js';
 import type { Skill, SkillRegistry } from './types.js';
 
+const nullToUndef = (v: unknown) => (v === null ? undefined : v);
+
 const SkillFileSchema = z.object({
   description: z.string().min(1),
   implementPrompt: z.string().min(1),
   reviewCriteria: z.string().min(1),
-  extraGates: z
+  extraGates: z.preprocess(nullToUndef, z
     .array(
       z.object({
         name: z.string().min(1),
@@ -19,9 +21,10 @@ const SkillFileSchema = z.object({
         retry_on_flaky: z.number().int().min(0).optional(),
       }),
     )
-    .default([]),
-  outputFormat: z.string().optional(),
+    .default([])),
+  outputFormat: z.preprocess(nullToUndef, z.string().optional()),
 });
+const KNOWN_KEYS = new Set(Object.keys(SkillFileSchema.shape));
 
 export interface SkillWarning {
   name: string;
@@ -43,17 +46,41 @@ export function builtinSkillsDir(): string {
   return join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills');
 }
 
-/** Copy built-in skills into `<dest>/<name>/` when that directory does not exist. Never overwrites. Returns the seeded names. */
+const MARKER = '.seeded.json';
+
+/**
+ * Seed built-in skills that are absent AND were never seeded before (tracked in `<dest>/.seeded.json`),
+ * so a built-in the user deleted stays deleted. Never overwrites. Returns the names seeded now;
+ * a missing source dir yields [].
+ */
 export async function seedBuiltinSkills(dest: string = skillsDir(), source: string = builtinSkillsDir()): Promise<string[]> {
-  await mkdir(dest, { recursive: true });
-  const seeded: string[] = [];
-  for (const entry of await readdir(source, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const target = join(dest, entry.name);
-    if (await exists(target)) continue;
-    await cp(join(source, entry.name), target, { recursive: true, errorOnExist: true, force: false });
-    seeded.push(entry.name);
+  let entries;
+  try {
+    entries = await readdir(source, { withFileTypes: true });
+  } catch {
+    return [];
   }
+  await mkdir(dest, { recursive: true });
+  const markerPath = join(dest, MARKER);
+  let previous: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(await readFile(markerPath, 'utf8'));
+    if (Array.isArray(parsed)) previous = parsed.filter((x): x is string => typeof x === 'string');
+  } catch {
+    /* no marker yet */
+  }
+  const seen = new Set(previous);
+  const seeded: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || seen.has(entry.name)) continue;
+    const target = join(dest, entry.name);
+    if (!(await exists(target))) {
+      await cp(join(source, entry.name), target, { recursive: true, errorOnExist: true, force: false });
+      seeded.push(entry.name);
+    }
+    seen.add(entry.name);
+  }
+  if (seen.size !== previous.length) await writeFile(markerPath, JSON.stringify([...seen].sort(), null, 2) + '\n');
   return seeded;
 }
 
@@ -66,15 +93,18 @@ export async function loadSkills(dir: string = skillsDir()): Promise<SkillLoadRe
   } catch {
     return result;
   }
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isDirectory()) continue;
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     try {
+      // stat (not dirent) so symlinked skill directories are followed.
+      if (!(await stat(join(dir, entry.name))).isDirectory()) continue;
       const raw = parse(await readFile(join(dir, entry.name, 'skill.yaml'), 'utf8'));
       const parsed = SkillFileSchema.safeParse(raw);
       if (!parsed.success) {
         result.warnings.push({ name: entry.name, message: parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ') });
         continue;
       }
+      const unknown = raw && typeof raw === 'object' ? Object.keys(raw).filter((k) => !KNOWN_KEYS.has(k)) : [];
+      if (unknown.length > 0) result.warnings.push({ name: entry.name, message: `unknown keys ignored: ${unknown.join(', ')}` });
       result.skills.push({ name: entry.name, ...parsed.data });
     } catch (err) {
       result.warnings.push({ name: entry.name, message: err instanceof Error ? err.message : String(err) });

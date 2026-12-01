@@ -2,6 +2,20 @@ import type { Finding } from '../types.js';
 import type { Skill } from '../skills/types.js';
 import { phaseMarker } from '../providers/phase.js';
 
+/** Default cap for a patch stored in audit events or embedded in prompts. */
+export const DEFAULT_MAX_PATCH_CHARS = 200_000;
+
+export function truncateText(text: string, max: number): { text: string; truncated: boolean } {
+  if (text.length <= max) return { text, truncated: false };
+  return { text: `${text.slice(0, max)}\n… [truncated ${text.length - max} characters]`, truncated: true };
+}
+
+/** A backtick fence longer than any backtick run inside `body`, so the body cannot close it. */
+export function fenceFor(body: string): string {
+  const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map((m) => m[0].length));
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
 export const REVIEW_JSON_SCHEMA =
   '{"verdict":"pass|fail","findings":[{"id":"F1","file":"","line":0,"severity":"critical|major|minor","message":""}]}';
 
@@ -56,7 +70,10 @@ export function reviewPrompt(input: { task: string; plan: string; iteration: num
     `## Task\n${input.task}`,
     `## Plan\n${input.plan}`,
     input.skill?.reviewCriteria ? `## Review criteria\n${input.skill.reviewCriteria}` : '',
-    `## Diff\n\`\`\`diff\n${input.diff}\n\`\`\``,
+    (() => {
+      const fence = fenceFor(input.diff);
+      return `## Diff\n${fence}diff\n${input.diff}\n${fence}`;
+    })(),
     `Reply with ONLY a JSON object matching this schema, no prose:\n${REVIEW_JSON_SCHEMA}`,
   ]
     .filter(Boolean)

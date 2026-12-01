@@ -1,7 +1,7 @@
 import type { Finding } from '../types.js';
 import type { Decider, FindingResolution, SkillChoice, SkillOption } from './types.js';
 
-const BUG_RE = /\b(bug|bugs|fix|fixes|fixed|error|errors|crash|crashes|exception|broken|regression|fail|fails|failing)\b/i;
+const BUG_RE = /\bfix\w*|\w*bug\w*|\bcrash\w*|\bregression\w*|\bbroken\b|\bexception\w*|\bfail\w*/i;
 
 /** Simple rules / safe defaults (SPEC §6, D-05). Never throws, never does I/O. */
 export class FallbackDecider implements Decider {

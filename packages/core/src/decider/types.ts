@@ -26,10 +26,15 @@ export interface FindingResolution {
 export interface Decider {
   readonly id: 'jev' | 'fallback' | 'fake';
   /** Choose a skill for a task in Auto mode. Only called with a non-empty option list. */
-  chooseSkill(input: { taskDescription: string; options: SkillOption[] }): Promise<SkillChoice>;
+  chooseSkill(input: { taskDescription: string; options: SkillOption[]; signal?: AbortSignal }): Promise<SkillChoice>;
   /**
    * Has this review finding been addressed by the current diff?
    * FallbackDecider answers `resolved: true` (D-05) so the flow proceeds to GPT review.
    */
-  isFindingResolved(input: { taskDescription: string; finding: Finding; diff: string }): Promise<FindingResolution>;
+  isFindingResolved(input: {
+    taskDescription: string;
+    finding: Finding;
+    diff: string;
+    signal?: AbortSignal;
+  }): Promise<FindingResolution>;
 }

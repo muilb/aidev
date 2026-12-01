@@ -230,6 +230,22 @@ Mỗi bước trong flow tham chiếu agent theo tên: `agents: [builder]`. Riê
 - **Gộp findings.** Finding giống nhau (cùng file, dòng gần nhau, nội dung chuẩn hóa trùng) chỉ tính một lần. `G3` đếm trên kết quả đã gộp. Mỗi finding ghi rõ reviewer nào phát hiện.
 - **Mỗi agent có session riêng.** Context không bị chia sẻ, nên reviewer không thấy suy nghĩ của agent viết code, chỉ thấy diff và output của gate.
 
+### Jev (Decider) trong thiết kế mới
+
+Hiện tại (SPEC §6, `decider/`), Jev trả lời 2 loại câu hỏi có kiểu: `chooseSkill` (chọn một phương án) và `isFindingResolved` (có/không). Ngưỡng là 0.8; dưới ngưỡng thì dùng `FallbackDecider`. Jev **không** phải lớp bảo mật.
+
+Jev là tầng thứ ba, đứng giữa orchestrator (code tất định) và coordinator (LLM đề xuất): **câu hỏi nhỏ, có kiểu, rẻ, nhanh**. Orchestrator và coordinator hỏi; Jev trả lời kèm độ tin cậy. Các câu hỏi đề xuất thêm:
+
+| Câu hỏi | Kiểu | Ai hỏi | Dưới 0.8 thì |
+|---|---|---|---|
+| Chọn skill / **flow** cho task | choice | orchestrator | dùng skill/flow mặc định |
+| Finding đã được diff xử lý chưa (trước khi review lại) | yes/no | orchestrator | coi như chưa xử lý, gửi review lại |
+| Hai finding từ hai reviewer có là **một** không (khi gộp) | yes/no | orchestrator | giữ cả hai |
+| Finding này thuộc **session nào** (để handoff) | choice | coordinator | hỏi bạn |
+
+- Mỗi câu trả lời được ghi audit (câu hỏi, phương án đã xáo trộn, câu trả lời, độ tin cậy, nguồn `jev` hoặc `fallback`).
+- UI *Live board*: khung **JEV · decider** đặt cạnh orchestrator (có mũi tên hỏi/đáp giữa hai khung). Khung có thanh độ tin cậy, vạch ngưỡng 0.8, số lần gọi và số lần rơi về fallback. Swimlane có hàng `jev`. Log ghi rõ khi nào độ tin cậy dưới ngưỡng và phải chuyển sang hỏi bạn.
+
 ### Bước Parallel / Join (nhiều agent cùng ghi code trong một task)
 
 ```yaml

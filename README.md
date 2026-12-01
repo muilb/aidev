@@ -6,7 +6,7 @@
 
 Mỗi người tự cài trên máy mình và dùng phiên đăng nhập (gói subscription) của chính mình. Không có server trung tâm; server của aidev chỉ lắng nghe trên `127.0.0.1`.
 
-> Tài liệu đặc tả: [docs/SPEC.md](docs/SPEC.md). Các quyết định bổ sung/diễn giải: [docs/DECISIONS.md](docs/DECISIONS.md) (được trích dẫn trong README này dưới dạng `D-nn`). Bằng chứng nghiệm thu: [docs/evidence/](docs/evidence/).
+> Tài liệu đặc tả: [docs/SPEC.md](docs/SPEC.md). Các quyết định bổ sung/diễn giải: [docs/DECISIONS.md](docs/DECISIONS.md) (được trích dẫn trong README này dưới dạng `D-nn`). Bằng chứng nghiệm thu (ảnh chụp, chỉ FakeProvider): [docs/evidence/](docs/evidence/).
 
 ## Mục lục
 
@@ -36,7 +36,7 @@ Mỗi người tự cài trên máy mình và dùng phiên đăng nhập (gói s
 3. **Claude** lập plan, rồi implement trong worktree.
 4. **Gate** (script do bạn viết + gate có sẵn) chạy sau mỗi lần implement. Gate fail thì findings được đưa lại cho Claude.
 5. **Codex (GPT)** review diff ở chế độ read-only và trả JSON gồm `verdict` và `findings`. Findings vượt ngưỡng thì quay lại Claude.
-6. Khi mọi gate và review đạt, aidev push branch `aidev/<taskId>` và tạo PR (bằng `gh` nếu có, không thì trả link compare).
+6. Khi mọi gate và review đạt, aidev push branch `aidev/<taskId>` và tạo PR bằng `gh` nếu có; không thì trả link compare (hoặc chỉ giữ branch local nếu repo không có remote). Task kết thúc ở state `PR_CREATED` trong cả ba trường hợp; UI phân biệt kết quả (mục 7).
 
 ### Kiến trúc
 
@@ -83,7 +83,7 @@ Bất kỳ state nào ─────> STOPPED (bấm Stop, hoặc Reject PR)
 
 | Thành phần | Yêu cầu |
 |---|---|
-| Node.js | `>=20` theo `engines` ở root. Thực tế cần **20.19+ hoặc 22.12+** (Vite 8 yêu cầu `^20.19.0 \|\| >=22.12.0`). `better-sqlite3` 12 chỉ hỗ trợ các bản 20.x, 22.x, 23.x trở lên (không hỗ trợ 21). Khuyến nghị Node 22 LTS; bản đã dùng để kiểm tra: 22.23.5 |
+| Node.js | `^20.19.0 \|\| >=22.12.0` (khai báo trong `engines` ở root; do Vite 8 yêu cầu). `better-sqlite3` 12 không hỗ trợ Node 21. Khuyến nghị Node 22 LTS; bản đã dùng để kiểm tra: 22.23.5 |
 | pnpm | 10.x (`packageManager` ghi `pnpm@10.28.0`). Cách dễ nhất: `corepack enable` rồi chạy `pnpm` trong repo |
 | git | Bắt buộc (worktree, commit, push) |
 | `gh` (GitHub CLI) | Tùy chọn. Có `gh` đã đăng nhập thì aidev tạo PR thật; không có thì trả link compare |
@@ -232,7 +232,7 @@ AIDEV_FAKE=fix-then-pass AIDEV_FAKE_DELAY_MS=500 pnpm dev
 
 **Thật:** gate (kể cả `gates.yaml` của repo bạn, `integrity`, G3, G4), git worktree, commit theo vòng, diff, SQLite, audit log, SSE, UI, luồng duyệt Plan/PR.
 
-**Giả / bị tắt:** Claude và Codex được thay bằng agent giả có kịch bản cố định (không gọi mạng, không tốn token; nội dung ghi vào repo luôn là `src/hello.txt`); Jev bị tắt (luôn dùng `FallbackDecider`); `gh` bị tắt; branch chỉ được push khi remote là đường dẫn local, còn remote mạng thì **không** push và PR trả về dạng `file://<repo>#aidev/<taskId>` (D-77).
+**Giả / bị tắt:** Claude và Codex được thay bằng agent giả có kịch bản cố định (không gọi mạng, không tốn token; nội dung ghi vào repo luôn là `src/hello.txt`); Jev bị tắt (luôn dùng `FallbackDecider`); `gh` bị tắt; branch chỉ được push khi remote là đường dẫn local, còn remote mạng thì **không** push và kết quả là "Branch ready" với giá trị `file://<repo>#aidev/<taskId>` (D-77).
 
 Lưu ý: gate của repo vẫn chạy thật. Nếu gate của bạn kiểm tra thứ mà agent giả không tạo ra, task sẽ fail đúng như thật.
 
@@ -256,7 +256,7 @@ pnpm smoke:real --yes --keep --timeout-min=15
 | `--keep` | Giữ lại thư mục tạm (repo + `AIDEV_HOME` tạm) sau khi chạy |
 | `--timeout-min=N` | Timeout mỗi lượt agent, 0 < N ≤ 120, mặc định 10 |
 
-Script: (1) in cảnh báo; (2) kiểm tra đăng nhập trước, chưa đăng nhập thì thoát với exit code 2 kèm hướng dẫn (không tốn token); (3) tạo repo tạm và chạy Orchestrator thật tối đa 2 vòng; (4) in từng event (`[state]`, `[claude]`, `[codex]`, `[gate]`, `[review]`, `[git]`, `[pr]`), trạng thái cuối và kết quả `Verify` của audit chain. Exit code 0 khi task đạt `PR_CREATED` (repo tạm không có remote nên PR là link `file://`, không push), khác 0 trong các trường hợp còn lại. Thư mục tạm tự xóa khi thành công, trừ khi có `--keep`. `Ctrl+C` dừng task.
+Script: (1) in cảnh báo; (2) kiểm tra đăng nhập trước, chưa đăng nhập thì thoát với exit code 2 kèm hướng dẫn (không tốn token); (3) tạo repo tạm và chạy Orchestrator thật tối đa 2 vòng; (4) in từng event (`[state]`, `[claude]`, `[codex]`, `[gate]`, `[review]`, `[git]`, `[pr]`), trạng thái cuối và kết quả `Verify` của audit chain. Exit code 0 khi task đạt `PR_CREATED` (repo tạm không có remote nên kết quả là "Branch ready" dạng `file://`, không push), khác 0 trong các trường hợp còn lại. Thư mục tạm tự xóa khi thành công, trừ khi có `--keep`. `Ctrl+C` dừng task.
 
 ---
 
@@ -278,8 +278,20 @@ Thanh điều hướng có 5 màn hình chính (cộng trang chi tiết task):
 2. **Projects** → nhập đường dẫn tuyệt đối của repo (ví dụ `/home/me/code/my-repo`) → thêm. Đường dẫn con của repo, đường dẫn tương đối, repo chưa có commit, hoặc repo đã đăng ký đều bị từ chối kèm lý do.
 3. **Settings** → kiểm tra Claude và Codex ở trạng thái `ok` (hoặc dùng fake mode).
 4. **New task** → chọn repo, mô tả việc cần làm bằng tiếng Anh hoặc ngôn ngữ repo của bạn, chọn skill hoặc để **Auto**, → **Create task**.
-5. Trang **Task Detail** mở ra với **Timeline** theo từng vòng: output stream của agent, kết quả từng gate (pass/fail kèm findings), review của Codex, diff. Trạng thái và số vòng (`n / max`) hiện ở đầu trang.
-6. Khi task đạt `PR_CREATED`, trang hiển thị link PR (hoặc link compare). Link chỉ bấm được khi bắt đầu bằng `http(s)`; dạng `origin#branch` hay `file://…` hiển thị dạng chữ (D-79). Branch `aidev/<taskId>` nằm trong repo của bạn; worktree nằm ở `~/.aidev/worktrees/<taskId>`.
+5. Trang **Task Detail** mở ra với **Timeline** theo từng vòng: output stream của agent, kết quả từng gate (pass/fail kèm findings), review của Codex, diff. Trạng thái và số vòng (`n / max`) hiện ở đầu trang. Nếu `.aidev/` có thay đổi chưa commit, banner cảnh báo hiện ở đây.
+
+   ![Timeline: vòng 2 sau khi review fail (fake mode)](docs/evidence/A5-review-fail-iteration2.png)
+6. Khi task đạt state `PR_CREATED`, UI ghi kết quả thực tế:
+
+   | UI hiện | Khi nào |
+   |---|---|
+   | **PR created** (kèm link) | `gh` tạo được PR thật, URL `http(s)` |
+   | **Branch pushed** (kèm link compare) | Đã push nhưng không có PR (không có `gh`, hoặc `gh` lỗi): link compare `https://<host>/<repo>/compare/aidev/<taskId>` |
+   | **Branch ready** | Không push: repo không có remote (kết quả dạng `file://<repo>#aidev/<taskId>`), remote không phân tích được (`<remote>#<branch>`), hoặc fake mode với remote mạng. Chỉ hiển thị dạng chữ, không có link bấm được |
+
+   Link chỉ bấm được khi bắt đầu bằng `http(s)` (D-79). Branch `aidev/<taskId>` nằm trong repo của bạn; worktree nằm ở `~/.aidev/worktrees/<taskId>`.
+
+   ![Task đạt PR_CREATED trong fake mode](docs/evidence/A7-pr-created.png)
 
 ### Duyệt (approvals)
 
@@ -300,13 +312,13 @@ Gate là các lệnh bạn khai báo trong **`.aidev/gates.yaml`** ở gốc rep
 
 ### Quy tắc quan trọng
 
-1. **`.aidev/` phải được commit.** Worktree được tạo từ commit `HEAD` của repo; file chưa commit (kể cả `.aidev/gates.yaml`) **không** có trong worktree. Nếu quên commit, aidev **không báo lỗi**: nó coi như repo không có `gates.yaml` và chỉ chạy `integrity`.
+1. **`.aidev/` phải được commit.** Worktree được tạo từ commit `HEAD` của repo; file chưa commit (kể cả `.aidev/gates.yaml`) **không** có trong worktree. Nếu quên commit, task vẫn chạy bằng bản đã commit (không có `gates.yaml` thì chỉ chạy `integrity`). Khi tạo task, nếu `.aidev/` có thay đổi chưa commit hoặc `gates.yaml` chưa nằm trong `HEAD`, API trả `warnings`, ghi audit event `task_warning` và Task Detail hiện banner màu hổ phách (D-82). Cảnh báo không chặn task.
 2. **Agent không được sửa `.aidev/**` và script của gate.** Guard G0 chặn mọi ghi vào `.aidev/**`; ngoài ra gate `integrity` so checksum của `.aidev/**` và hash của các file script mà lệnh gate tham chiếu với lúc bắt đầu task, đổi một byte là fail.
 3. **`gates.yaml` được đọc một lần lúc bắt đầu task.** Sửa file trong lúc task đang chạy không có tác dụng với task đó.
 4. Schema **strict**: key lạ hoặc sai kiểu làm task `FAILED` ngay khi khởi tạo (mục 12).
 5. Lệnh `run` chạy qua shell của hệ điều hành (`cmd.exe` trên Windows), với thư mục làm việc là **worktree**. Để chạy mọi nơi, hãy gọi script Node: `node scripts/check.mjs`.
-6. Worktree là checkout mới: **không có `node_modules`** hay thư mục build. aidev không tự cài dependency. Nếu gate cần (ví dụ `npm test`), hãy để lệnh gate tự cài (ví dụ `npm ci && npm test`) hoặc gọi một script của repo làm việc đó.
-7. Gate nhận **toàn bộ biến môi trường của tiến trình aidev** (kể cả API key nếu bạn đã export), cộng thêm các biến bên dưới. Đừng chạy gate không đáng tin.
+6. Worktree là checkout mới: **không có `node_modules`** hay thư mục build, và aidev không tự cài dependency (D-83). Lệnh gate phải tự cài nếu cần, ví dụ `npm ci && npm test`, hoặc gọi một script của repo làm việc đó.
+7. Gate **không** nhận các biến bí mật: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `TYPESAFE_API_KEY`, `TYPESAFE_API_URL`, `GH_TOKEN`, `GITHUB_TOKEN` (D-81; danh sách `SCRUBBED_ENV_VARS` trong `packages/core/src/gates/scriptGate.ts`). Các biến còn lại của tiến trình aidev vẫn được truyền. Nếu một gate cần token (ví dụ registry riêng), hãy cấp bằng cách khác (file cấu hình của công cụ đó nằm ngoài `.aidev`, hoặc biến có tên khác), và đừng chạy gate không đáng tin.
 
 ### Định dạng `.aidev/gates.yaml`
 
@@ -367,7 +379,7 @@ loop:
 
 - `severity`: `critical` | `major` | `minor`; thiếu hoặc sai thì coi là `major`. `file` thiếu = `""`, `line` thiếu = `0`.
 - Tối đa 200 finding; mỗi message tối đa 20 KB.
-- Nếu gate không pass mà stdout không phải JSON hợp lệ hoặc không có finding: **200 dòng cuối** của output (stdout rồi stderr) trở thành một finding `major`.
+- Nếu gate không pass mà stdout không phải JSON hợp lệ hoặc không có finding: **200 dòng cuối** của output (stdout rồi stderr, D-72) trở thành một finding `major`. Output được ghi ra file tạm nên script gọi `process.exit()` ngay sau khi in không bị mất output.
 - Gate fail mà không có finding có cấu trúc: `summary` được dùng làm finding để Claude biết cần sửa gì.
 
 **Biến môi trường cho gate:**
@@ -524,7 +536,7 @@ Jev (TypeSafe AI) là bộ ra quyết định phụ gọi qua HTTP. **Mặc đ�
 ## 11. Mô hình an toàn và giới hạn
 
 - **Worktree riêng cho mỗi task**, trên branch `aidev/<taskId>`, tại `~/.aidev/worktrees/<taskId>`. Repo gốc của bạn không bị sửa file; chỉ có thêm branch (và thông tin worktree trong `.git`). Commit theo từng vòng IMPLEMENTING, bỏ qua hook git (`--no-verify`) và tắt ký gpg; danh tính `aidev <aidev@localhost>` chỉ dùng khi repo chưa cấu hình (D-47).
-- **Chỉ push `aidev/<taskId>`**, ưu tiên remote `origin`; không bao giờ push `main`/`develop` (code từ chối và G0 chặn mọi dạng `git push` của agent). Không có remote thì không push, PR trả về dạng `file://<repo>#aidev/<taskId>`. Link compare không chứa thông tin đăng nhập (D-48).
+- **Chỉ push `aidev/<taskId>`**, ưu tiên remote `origin`; không bao giờ push `main`/`develop` (code từ chối và G0 chặn mọi dạng `git push` của agent). Không có remote thì không push và không có PR: kết quả là "Branch ready" dạng `file://<repo>#aidev/<taskId>`. Link compare không chứa thông tin đăng nhập (D-48).
 - **G0 (guard của Claude).** Hook `PreToolUse` fail-closed. Claude chạy không người trông (`permissionMode: dontAsk`), chỉ với các tool Read, Glob, Grep, Write, Edit, NotebookEdit, Bash, TodoWrite (+ PowerShell trên Windows); không có WebFetch, Agent hay MCP. G0 chặn: lệnh trong denylist (`rm -rf /`, `sudo`, `curl | sh`, `git push`, `git config` ghi, đổi branch của repo chính...), ghi ngoài worktree, sửa file được bảo vệ (`.aidev/**`, `.git/**`, `.env*`, cấu hình CI, `.claude/**`, `.mcp.json`...) và mọi truy cập vào dữ liệu của aidev (`~/.aidev`) ngoài worktree của task. Bạn có thể thêm regex vào denylist ở Settings (một regex mỗi dòng, không phân biệt hoa thường, áp dụng từ lượt agent kế tiếp). Các lần bị chặn được ghi vào audit (`tool_blocked`) (D-56, D-58, D-62 đến D-64, D-70).
 - **G0 là best-effort với Bash (D-19).** Chặn ghi ngoài worktree là chắc chắn với tool Write/Edit; với Bash/PowerShell chỉ là best-effort (phân tích lệnh + denylist + dò đường dẫn) và có thể bị lách bằng các cách ngoài dự kiến. Lớp bắt lại phía sau là `integrity` và checksum `.aidev/**`. Đừng coi G0 là sandbox: không chạy aidev trên repo hoặc máy có dữ liệu mà agent không được phép đụng tới.
 - **Codex review ở chế độ read-only** (`sandbox_mode` read-only, `approval_policy=never`, tắt mạng và web search), áp dụng cả khi resume (D-16, D-59, D-68).
@@ -547,7 +559,7 @@ Jev (TypeSafe AI) là bộ ra quyết định phụ gọi qua HTTP. **Mặc đ�
 | `repository has no commits yet` | Repo chưa có commit. Chạy `git add -A && git commit -m init` |
 | `this repository is already registered` (409) | Repo đã có trong Projects |
 | Task `FAILED` ngay lúc đầu, `internal_error`, detail bắt đầu `.aidev/gates.yaml: invalid config` hoặc `invalid YAML` | `gates.yaml` sai cú pháp/schema (schema strict: key lạ bị từ chối). Sửa theo dòng lỗi (ví dụ `at gates.quick[0].run`), **commit**, rồi tạo task mới |
-| Gate của bạn không chạy, chỉ thấy `integrity` | `.aidev/gates.yaml` chưa commit nên không có trong worktree (mục 8). Commit rồi tạo task mới |
+| Task Detail có banner cảnh báo về `.aidev/`, hoặc gate của bạn không chạy mà chỉ thấy `integrity` | `.aidev/` có thay đổi chưa commit (hoặc `gates.yaml` chưa commit) nên worktree không có bản đó (mục 8, D-82). Commit rồi tạo task mới |
 | Gate fail với `integrity`: "Protected .aidev/** files changed" | Agent (hoặc bạn, trong lúc task chạy trên worktree) đã đổi `.aidev/**` hoặc script của gate. Không sửa các file này trong lúc có task đang chạy |
 | Gate báo `command not found` / thiếu module trong worktree | Worktree không có `node_modules`. Cho lệnh gate tự cài dependency (mục 8) |
 | Task `FAILED`, `gate_env_error` | Gate trả exit code `2` hoặc không spawn được, sau 3 lần chạy (1 lần đầu + 2 lần lại). Kiểm tra lệnh `run`, môi trường, quyền chạy script |
@@ -604,7 +616,7 @@ Test tự động chỉ dùng `FakeProvider` hoặc mock SDK; không gọi dịc
 
 - [docs/SPEC.md](docs/SPEC.md): đặc tả và milestone M1 đến M7.
 - [docs/DECISIONS.md](docs/DECISIONS.md): mọi quyết định diễn giải, giảm/tăng so với spec (`D-01` đến `D-79`). Khi spec chưa rõ, chọn phương án đơn giản nhất rồi ghi vào đây.
-- [docs/evidence/](docs/evidence/): bằng chứng nghiệm thu (ảnh chụp từng bước chạy app thật với FakeProvider, D-14).
+- [docs/evidence/](docs/evidence/) ([README](docs/evidence/README.md)): bằng chứng nghiệm thu M5 (D-14), gồm ảnh chụp từng bước của app thật chạy với FakeProvider trên Linux. Chỉ dùng FakeProvider: không kiểm tra Claude/Codex thật, `gh`, Jev hay hook G0.
 
 ---
 

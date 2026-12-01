@@ -165,6 +165,28 @@ describe('CodexProvider', () => {
     expect(cx.ctor[1]).not.toHaveProperty('apiKey');
   });
 
+  it("read-only also as a config override (holds on resume) and a scrubbed env", async () => {
+    cx.script = async function* () {
+      yield { type: 'turn.completed', usage };
+    };
+    const env = {
+      PATH: '/usr/bin',
+      OPENAI_API_KEY: 'sk-test',
+      ANTHROPIC_API_KEY: 'a',
+      ANTHROPIC_AUTH_TOKEN: 'b',
+      CLAUDE_CODE_OAUTH_TOKEN: 'c',
+      TYPESAFE_API_KEY: 'd',
+      TYPESAFE_API_URL: 'e',
+      GH_TOKEN: 'f',
+      GITHUB_TOKEN: 'g',
+    };
+    await run({ provider: new CodexProvider({ env }), sessionId: 'th-1' });
+    const o = cx.ctor[0]!;
+    expect(o.config).toMatchObject({ sandbox_mode: 'read-only', approval_policy: 'never' });
+    expect(o.env).toEqual({ PATH: '/usr/bin', OPENAI_API_KEY: 'sk-test' });
+    expect(cx.threads[0]).toMatchObject({ mode: 'resume', options: { sandboxMode: 'read-only' } });
+  });
+
   it('maps turn.failed / error events / thrown errors, flagging quota and auth', async () => {
     cx.script = async function* () {
       yield { type: 'thread.started', thread_id: 'th-1' };

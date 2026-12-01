@@ -10,7 +10,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export type AuthState = 'ok' | 'missing' | 'unknown';
 
@@ -61,6 +60,19 @@ export async function getClaudeAuthStatus(deps: AuthCheckDeps = {}): Promise<Aut
   const configDir = env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
   if (exists(join(configDir, '.credentials.json'))) {
     return { provider: 'claude', status: 'ok', detail: 'Claude Code login found' };
+  }
+  // Credentials can also come from settings (apiKeyHelper, or a key/token in `env`): not checkable here.
+  for (const f of [join(configDir, 'settings.json'), join(configDir, 'settings.local.json')]) {
+    try {
+      if (!exists(f)) continue;
+      const st = JSON.parse(readFile(f)) as { apiKeyHelper?: unknown; env?: Record<string, unknown> };
+      const envKeys = Object.keys(st.env ?? {});
+      if (st.apiKeyHelper || envKeys.some((k) => /^(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY))$/.test(k))) {
+        return { provider: 'claude', status: 'unknown', detail: 'Claude Code settings provide credentials (apiKeyHelper or env); they cannot be checked here' };
+      }
+    } catch {
+      // unreadable / not JSON: ignore
+    }
   }
   let account = false;
   for (const f of [join(env.CLAUDE_CONFIG_DIR?.trim() || home, '.claude.json'), join(configDir, '.claude.json')]) {
@@ -123,16 +135,25 @@ export async function getAuthStatuses(deps: AuthCheckDeps = {}): Promise<{ claud
   return { claude, codex };
 }
 
-/** Path of the `codex` launcher installed with @openai/codex-sdk, if resolvable. */
+/**
+ * Path of the `codex` launcher installed with @openai/codex-sdk, if resolvable. Uses
+ * `require.resolve.paths` + createRequire (works on every Node 20; `import.meta.resolve` is
+ * only synchronous from 20.6, and the SDK's `exports` has no `require` condition).
+ */
 export function codexCliScript(): string | undefined {
   try {
-    const sdkEntry = fileURLToPath(import.meta.resolve('@openai/codex-sdk'));
-    const pkg = createRequire(sdkEntry).resolve('@openai/codex/package.json');
-    const script = join(dirname(pkg), 'bin', 'codex.js');
-    return existsSync(script) ? script : undefined;
+    const req = createRequire(import.meta.url);
+    for (const dir of req.resolve.paths('@openai/codex-sdk') ?? []) {
+      const sdkPkg = join(dir, '@openai', 'codex-sdk', 'package.json');
+      if (!existsSync(sdkPkg)) continue;
+      const pkg = createRequire(sdkPkg).resolve('@openai/codex/package.json');
+      const script = join(dirname(pkg), 'bin', 'codex.js');
+      if (existsSync(script)) return script;
+    }
   } catch {
-    return undefined;
+    // not installed
   }
+  return undefined;
 }
 
 /** `node <codex.js> login status` with a 10 s timeout. */

@@ -34,6 +34,15 @@ describe('Claude auth status', () => {
     expect((await getClaudeAuthStatus({ env: {}, homeDir: home, platform: 'linux', ...f })).status).toBe('unknown');
   });
 
+  it('credentials from settings (apiKeyHelper / env) are unknown, not missing', async () => {
+    const helper = files({ [join(home, '.claude', 'settings.json')]: JSON.stringify({ apiKeyHelper: '/bin/get-key' }) });
+    expect((await getClaudeAuthStatus({ env: {}, homeDir: home, platform: 'linux', ...helper })).status).toBe('unknown');
+    const envKey = files({ [join(home, '.claude', 'settings.json')]: JSON.stringify({ env: { ANTHROPIC_API_KEY: 'sk-x' } }) });
+    const s = await getClaudeAuthStatus({ env: {}, homeDir: home, platform: 'linux', ...envKey });
+    expect(s.status).toBe('unknown');
+    expect(JSON.stringify(s)).not.toContain('sk-x');
+  });
+
   it('cloud providers are unknown', async () => {
     expect((await getClaudeAuthStatus({ env: { CLAUDE_CODE_USE_BEDROCK: '1' }, homeDir: home, ...files({}) })).status).toBe('unknown');
   });

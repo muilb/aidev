@@ -11,6 +11,7 @@
  */
 import { isAbsolute, relative } from 'node:path';
 import { Codex, type CodexOptions, type ThreadEvent, type ThreadItem, type ThreadOptions } from '@openai/codex-sdk';
+import { scrubEnv } from './claude.js';
 import { errorText, formatAgentError } from './errors.js';
 import { parsePhaseMarker } from './phase.js';
 import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
@@ -43,6 +44,17 @@ export const REVIEW_OUTPUT_SCHEMA = {
   },
 } as const;
 
+/** Never passed to the Codex CLI (other vendors' keys; the app, not the agent, creates PRs). */
+export const CODEX_ENV_DROP: readonly string[] = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'TYPESAFE_API_KEY',
+  'TYPESAFE_API_URL',
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+];
+
 export interface CodexProviderOptions {
   model?: string;
   /** Default 'read-only' (D-16). */
@@ -50,11 +62,11 @@ export interface CodexProviderOptions {
   modelReasoningEffort?: ThreadOptions['modelReasoningEffort'];
   /** Use the structured-output schema for review-phase prompts. Default true. */
   useOutputSchema?: boolean;
-  /** Environment to read OPENAI_API_KEY from. Default process.env. */
+  /** Base environment for the Codex CLI (scrubbed, D-65) and where OPENAI_API_KEY is read. Default process.env. */
   env?: NodeJS.ProcessEnv;
   codexPathOverride?: string;
   /** Extra `Codex` constructor options (e.g. `config`). */
-  codexOptions?: Omit<CodexOptions, 'apiKey'>;
+  codexOptions?: Omit<CodexOptions, 'apiKey' | 'env'>;
 }
 
 function toRelative(cwd: string, p: string): string {
@@ -81,14 +93,23 @@ export class CodexProvider implements AgentProvider {
     };
   }
 
-  private client(): Codex {
+  /** The Codex constructor options (exposed for tests and diagnostics). */
+  clientOptions(): CodexOptions {
     const env = this.options.env ?? process.env;
     const apiKey = env.OPENAI_API_KEY?.trim();
-    return new Codex({
+    const sandbox = this.options.sandboxMode ?? 'read-only';
+    return {
       ...this.options.codexOptions,
+      // Belt and braces (D-68): the sandbox also as a config override, so it holds on `resume`.
+      config: { ...this.options.codexOptions?.config, sandbox_mode: sandbox, approval_policy: 'never' },
+      env: scrubEnv(env, CODEX_ENV_DROP),
       ...(this.options.codexPathOverride ? { codexPathOverride: this.options.codexPathOverride } : {}),
       ...(apiKey ? { apiKey } : {}),
-    });
+    };
+  }
+
+  private client(): Codex {
+    return new Codex(this.clientOptions());
   }
 
   async *run(input: AgentRunInput): AsyncIterable<AgentEvent> {

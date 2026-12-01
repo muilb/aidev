@@ -9,13 +9,17 @@
  *    refused when running as root).
  *  - G0 is a `PreToolUse` hook (fail closed: `onFailure: 'block'`).
  *  - Plan phase (D-26 marker): write tools are disallowed.
+ *  - MCP: `strictMcpConfig: true` with no servers, and G0 denies `mcp__*` tools.
+ *  - Settings: user + project (not `local`). They cannot widen the run: `tools` caps the
+ *    available tools, MCP config is ignored, G0 still runs (D-64).
  *  - Auth: whatever Claude Code itself uses — the existing login, or `ANTHROPIC_API_KEY` from the
- *    environment. The app never reads, stores or forwards tokens.
+ *    environment. The app never reads, stores or forwards tokens. Other vendors' secrets and
+ *    GitHub tokens are removed from the subprocess environment (D-65).
  */
 import { isAbsolute, relative } from 'node:path';
 import { query, type Options, type PermissionMode, type Query, type SDKMessage, type SettingSource } from '@anthropic-ai/claude-agent-sdk';
 import { errorText, formatAgentError, OutputTail, type AgentErrorKind } from './errors.js';
-import { blockedToolCallEvent, createG0Guard, fileWriteToolPath, g0HookMatchers, type G0Options } from './g0.js';
+import { blockedToolCallEvent, createG0Guard, fileWriteToolPath, g0HookMatchers, type G0BlockedCall, type G0Options } from './g0.js';
 import { parsePhaseMarker } from './phase.js';
 import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
 
@@ -46,7 +50,7 @@ export interface ClaudeProviderOptions {
   g0?: Omit<G0Options, 'worktree'>;
   /** Extra environment variables for the Claude Code process (merged over process.env). */
   env?: Record<string, string | undefined>;
-  /** Default: the SDK default (user + project + local settings, like the CLI). */
+  /** Default ['user', 'project'] (D-64). */
   settingSources?: SettingSource[];
   pathToClaudeCodeExecutable?: string;
   /** Escape hatch, applied last (cannot override cwd/resume/abortController/hooks). */
@@ -71,6 +75,27 @@ interface ContentBlockLike {
   is_error?: boolean;
 }
 
+/** Never passed to the Claude Code process (other vendors' keys; the app, not the agent, creates PRs). */
+export const CLAUDE_ENV_DROP: readonly string[] = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'TYPESAFE_API_KEY', 'TYPESAFE_API_URL', 'GH_TOKEN', 'GITHUB_TOKEN'];
+
+export function scrubEnv(env: NodeJS.ProcessEnv | Record<string, string | undefined>, drop: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  const deny = new Set(drop.map((k) => k.toUpperCase()));
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && !deny.has(k.toUpperCase())) out[k] = v;
+  return out;
+}
+
+interface RunState {
+  cwd: string;
+  /** tool_use_id → path of a Write/Edit-type call. */
+  writes: Map<string, string>;
+  /** tool_use_ids denied by G0 (never produce file_change). */
+  blocked: Set<string>;
+  /** assistant message id → its usage (streamed messages repeat the id). */
+  usage: Map<string, { input: number; output: number }>;
+  hint?: AgentErrorKind;
+}
+
 function blocksOf(content: unknown): ContentBlockLike[] {
   return Array.isArray(content) ? (content.filter((b) => typeof b === 'object' && b !== null) as ContentBlockLike[]) : [];
 }
@@ -87,7 +112,7 @@ export class ClaudeProvider implements AgentProvider {
   constructor(private readonly options: ClaudeProviderOptions = {}) {}
 
   /** The SDK options for one run (exposed for tests and diagnostics). */
-  buildOptions(input: AgentRunInput, ctl: { abortController: AbortController; onEvent: (e: AgentEvent) => void; stderr: (s: string) => void }): Options {
+  buildOptions(input: AgentRunInput, ctl: { abortController: AbortController; onBlocked: (b: G0BlockedCall) => void; stderr: (s: string) => void }): Options {
     const o = this.options;
     const tools = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
     const phase = parsePhaseMarker(input.prompt)?.phase;
@@ -101,16 +126,18 @@ export class ClaudeProvider implements AgentProvider {
       tools,
       allowedTools: tools,
       ...(phase === 'plan' ? { disallowedTools: [...CLAUDE_WRITE_TOOLS] } : {}),
+      mcpServers: {},
+      strictMcpConfig: true,
+      settingSources: o.settingSources ?? ['user', 'project'],
       hooks: {
         ...o.extraOptions?.hooks,
-        PreToolUse: [...g0HookMatchers(guard, (b) => ctl.onEvent(blockedToolCallEvent(b))), ...(o.extraOptions?.hooks?.PreToolUse ?? [])],
+        PreToolUse: [...g0HookMatchers(guard, ctl.onBlocked), ...(o.extraOptions?.hooks?.PreToolUse ?? [])],
       },
       stderr: ctl.stderr,
-      env: { ...process.env, ...o.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'aidev' },
+      env: { ...scrubEnv({ ...process.env, ...o.env }, CLAUDE_ENV_DROP), CLAUDE_AGENT_SDK_CLIENT_APP: 'aidev' },
       ...(input.sessionId ? { resume: input.sessionId } : {}),
       ...(o.model ? { model: o.model } : {}),
       ...(o.maxTurns ? { maxTurns: o.maxTurns } : {}),
-      ...(o.settingSources ? { settingSources: o.settingSources } : {}),
       ...(o.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: o.pathToClaudeCodeExecutable } : {}),
     };
   }
@@ -124,7 +151,11 @@ export class ClaudeProvider implements AgentProvider {
     const pending: AgentEvent[] = [];
     const stderr = new OutputTail();
     const abortController = new AbortController();
-    const options = this.buildOptions(input, { abortController, onEvent: (e) => pending.push(e), stderr: (s) => stderr.push(s) });
+    const st: RunState = { cwd: input.cwd, writes: new Map(), blocked: new Set(), usage: new Map() };
+    const onBlocked = (b: G0BlockedCall) => {
+      if (b.toolUseId) st.blocked.add(b.toolUseId);
+      pending.push(blockedToolCallEvent(b));
+    };
 
     let q: Query | undefined;
     const onAbort = () => {
@@ -138,16 +169,15 @@ export class ClaudeProvider implements AgentProvider {
     signal.addEventListener('abort', onAbort, { once: true });
 
     const withStderr = (msg: string) => (stderr.value ? `${msg}\n${stderr.value}` : msg);
-    const writes = new Map<string, string>(); // tool_use_id → path, for file_change on success
-    let hint: AgentErrorKind | undefined;
     let terminal: AgentEvent | undefined;
     let failure: string | undefined;
 
     try {
+      const options = this.buildOptions(input, { abortController, onBlocked, stderr: (s) => stderr.push(s) });
       q = query({ prompt: input.prompt, options });
       for await (const msg of q) {
         if (signal.aborted) break;
-        const out = this.mapMessage(msg as SDKMessage, input.cwd, writes, (h) => (hint = h));
+        const out = this.mapMessage(msg as SDKMessage, st);
         while (pending.length) yield pending.shift()!;
         for (const e of out) {
           if (e.type === 'done' || e.type === 'error') terminal = e;
@@ -172,31 +202,40 @@ export class ClaudeProvider implements AgentProvider {
       return;
     }
     if (failure !== undefined) {
-      yield { type: 'error', message: formatAgentError(failure, hint) };
+      yield { type: 'error', message: formatAgentError(failure, st.hint) };
       return;
     }
     if (!terminal) {
-      yield { type: 'error', message: formatAgentError(withStderr('claude: session ended without a result'), hint) };
+      yield { type: 'error', message: formatAgentError(withStderr('claude: session ended without a result'), st.hint) };
       return;
     }
     if (terminal.type === 'error') {
-      yield { type: 'error', message: formatAgentError(terminal.message, hint) };
+      yield { type: 'error', message: formatAgentError(terminal.message, st.hint) };
       return;
     }
     yield terminal;
   }
 
-  private mapMessage(msg: SDKMessage, cwd: string, writes: Map<string, string>, setHint: (h: AgentErrorKind) => void): AgentEvent[] {
+  private mapMessage(msg: SDKMessage, st: RunState): AgentEvent[] {
     const out: AgentEvent[] = [];
     switch (msg.type) {
       case 'assistant': {
-        if (msg.error && ASSISTANT_ERROR_HINT[msg.error]) setHint(ASSISTANT_ERROR_HINT[msg.error]!);
+        if (msg.error && ASSISTANT_ERROR_HINT[msg.error]) st.hint = ASSISTANT_ERROR_HINT[msg.error];
+        const m = msg.message as unknown as { id?: string; usage?: Record<string, unknown> } | undefined;
+        if (m?.usage) {
+          const n = (k: string) => (typeof m.usage![k] === 'number' ? (m.usage![k] as number) : 0);
+          // Streamed messages repeat the same id; keep one usage per message id (D-66).
+          st.usage.set(m.id ?? msg.uuid, {
+            input: n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens'),
+            output: n('output_tokens'),
+          });
+        }
         for (const b of blocksOf(msg.message?.content)) {
           if (b.type === 'text' && b.text?.trim()) out.push({ type: 'message', text: b.text });
           else if (b.type === 'tool_use' && b.name) {
             out.push({ type: 'tool_call', name: b.name, input: b.input ?? {} });
             const p = fileWriteToolPath(b.name, b.input);
-            if (p && b.id) writes.set(b.id, p);
+            if (p && b.id) st.writes.set(b.id, p);
           }
         }
         break;
@@ -204,21 +243,22 @@ export class ClaudeProvider implements AgentProvider {
       case 'user': {
         for (const b of blocksOf(msg.message?.content)) {
           if (b.type !== 'tool_result' || !b.tool_use_id) continue;
-          const p = writes.get(b.tool_use_id);
+          const p = st.writes.get(b.tool_use_id);
           if (p === undefined) continue;
-          writes.delete(b.tool_use_id);
-          if (!b.is_error) out.push({ type: 'file_change', path: toRelative(cwd, p) });
+          st.writes.delete(b.tool_use_id);
+          if (!b.is_error && !st.blocked.has(b.tool_use_id)) out.push({ type: 'file_change', path: toRelative(st.cwd, p.trim()) });
         }
         break;
       }
       case 'rate_limit_event':
-        if (msg.rate_limit_info?.status === 'rejected') setHint('quota');
+        if (msg.rate_limit_info?.status === 'rejected') st.hint = 'quota';
+        else if (st.hint === 'quota') st.hint = undefined;
         break;
       case 'auth_status':
-        if (msg.error) setHint('auth');
+        if (msg.error) st.hint = 'auth';
         break;
       case 'result': {
-        out.push({ type: 'usage', ...resultUsage(msg) });
+        out.push({ type: 'usage', ...runUsage(msg, st) });
         if (msg.subtype === 'success' && !msg.is_error) {
           out.push({ type: 'done', sessionId: msg.session_id, finalText: msg.result ?? '' });
         } else {
@@ -234,15 +274,18 @@ export class ClaudeProvider implements AgentProvider {
   }
 }
 
-/** Tokens of the whole query (modelUsage covers subagents and compaction too); cache tokens count as input. */
-function resultUsage(msg: Extract<SDKMessage, { type: 'result' }>): { inputTokens: number; outputTokens: number } {
-  const models = Object.values(msg.modelUsage ?? {});
-  if (models.length > 0) {
+/**
+ * Tokens of this run only. `modelUsage` / `total_cost_usd` are cumulative over a resumed session,
+ * so the per-message usage of this run's assistant messages is summed; without any, the result's
+ * `usage` (main loop of this query) is used. Cache tokens count as input.
+ */
+function runUsage(msg: Extract<SDKMessage, { type: 'result' }>, st: RunState): { inputTokens: number; outputTokens: number } {
+  if (st.usage.size > 0) {
     let inputTokens = 0;
     let outputTokens = 0;
-    for (const m of models) {
-      inputTokens += (m.inputTokens ?? 0) + (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0);
-      outputTokens += m.outputTokens ?? 0;
+    for (const u of st.usage.values()) {
+      inputTokens += u.input;
+      outputTokens += u.output;
     }
     return { inputTokens, outputTokens };
   }

@@ -5,7 +5,8 @@
 // It uses your own logins (Claude Code / Codex CLI) or ANTHROPIC_API_KEY / OPENAI_API_KEY,
 // spends a small amount of quota, and is never run by `pnpm test` / CI.
 //
-// Usage: pnpm build && pnpm smoke:real [--keep] [--skip-auth-check] [--timeout-min=N]
+// Usage: pnpm build && pnpm smoke:real --yes [--keep] [--timeout-min=N]
+//        (or AIDEV_SMOKE_CONFIRM=1 pnpm smoke:real)
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,12 +16,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
 const keep = args.has('--keep');
-const timeoutArg = process.argv.find((a) => a.startsWith('--timeout-min='));
-const timeoutMin = timeoutArg ? Number(timeoutArg.split('=')[1]) : 10;
-
 function fail(msg, code = 1) {
   console.error(`\nsmoke:real: ${msg}`);
   process.exit(code);
+}
+
+const known = /^(?:--yes|--keep|--timeout-min=.*)$/;
+const unknown = process.argv.slice(2).filter((a) => !known.test(a));
+if (unknown.length) fail(`unknown argument(s): ${unknown.join(' ')}\nUsage: pnpm smoke:real --yes [--keep] [--timeout-min=N]`);
+const timeoutArg = process.argv.find((a) => a.startsWith('--timeout-min='));
+const timeoutMin = timeoutArg ? Number(timeoutArg.slice('--timeout-min='.length)) : 10;
+if (!Number.isFinite(timeoutMin) || timeoutMin <= 0 || timeoutMin > 120) fail('--timeout-min must be a number of minutes between 0 and 120.');
+
+console.log(
+  [
+    '=====================================================================',
+    ' WARNING: smoke:real uses your REAL Claude and Codex accounts.',
+    ' It runs a small task with both agents and spends real quota / tokens',
+    ' (or API credit if ANTHROPIC_API_KEY / OPENAI_API_KEY are set).',
+    '=====================================================================',
+  ].join('\n'),
+);
+if (!args.has('--yes') && process.env.AIDEV_SMOKE_CONFIRM !== '1') {
+  fail('not confirmed. Re-run with --yes (or AIDEV_SMOKE_CONFIRM=1) to proceed.', 2);
 }
 
 const dist = join(root, 'packages', 'core', 'dist', 'index.js');
@@ -32,13 +50,13 @@ const auth = await core.getAuthStatuses();
 console.log('Auth status:');
 for (const s of [auth.claude, auth.codex]) console.log(`  ${s.provider.padEnd(6)} ${s.status.padEnd(7)} ${s.detail}`);
 const missing = [auth.claude, auth.codex].filter((s) => s.status === 'missing');
-if (missing.length && !args.has('--skip-auth-check')) {
+if (missing.length) {
   fail(
     [
       'not logged in:',
       ...missing.map((s) => `  - ${s.provider}: ${s.detail}`),
       'Log in with the vendor CLI (`claude` → /login, `codex login`) or set the API key in your environment,',
-      'then run `pnpm smoke:real` again. (Use --skip-auth-check to try anyway.)',
+      'then run `pnpm smoke:real --yes` again.',
     ].join('\n'),
     2,
   );

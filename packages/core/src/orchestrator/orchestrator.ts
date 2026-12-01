@@ -2,6 +2,7 @@ import type { AuditLog } from '../audit/auditLog.js';
 import type { NewTaskInput, ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, SkillChoice } from '../decider/types.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
+import { isBlockedToolCall } from '../providers/g0.js';
 import type { AgentPhase } from '../providers/phase.js';
 import type { AgentEvent, AgentProvider } from '../providers/types.js';
 import type { Skill, SkillRegistry } from '../skills/types.js';
@@ -657,6 +658,8 @@ export class Orchestrator {
         const event = r.value;
         if (signal.aborted) break;
         this.record({ type: 'agent_event', ...base, event }, actor);
+        // SPEC §9: blocked tool calls get their own filterable audit type (D-56, D-69).
+        if (isBlockedToolCall(event)) this.record({ type: 'tool_blocked', ...base, name: event.name, blocked: event.input }, actor);
         if (event.type === 'usage') {
           ctx.usage[role].inputTokens += event.inputTokens;
           ctx.usage[role].outputTokens += event.outputTokens;

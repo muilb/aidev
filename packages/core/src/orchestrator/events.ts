@@ -32,6 +32,8 @@ export type OrchestratorEventBody =
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
   | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string }
   | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
+  /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
+  | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
   | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[] }
   | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */

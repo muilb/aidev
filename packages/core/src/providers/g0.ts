@@ -494,7 +494,7 @@ export class G0Guard {
         isRootOrHome: (w) => {
           const e = this.expand(w);
           if (e === undefined) return false;
-          const t = e.replace(/[\\/]+\*?$/, '').replace(/\*$/, '');
+          const t = e.replace(/[\\/]+\*?$/, '');
           return t === '' || /^[a-z]:$/i.test(t) || this.norm(t) === this.norm(this.home.replace(/[\\/]+$/, ''));
         },
       };

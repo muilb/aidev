@@ -43,18 +43,23 @@ type Block =
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'thinking'; thinking: string; signature: string };
 
-export function assistant(sessionId: string, content: Block[], error?: SDKAssistantMessage['error']): SDKAssistantMessage {
+export function assistant(
+  sessionId: string,
+  content: Block[],
+  error?: SDKAssistantMessage['error'],
+  opts: { id?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number } } = {},
+): SDKAssistantMessage {
   return {
     type: 'assistant',
     message: {
-      id: `msg_${n}`,
+      id: opts.id ?? `msg_${n}`,
       type: 'message',
       role: 'assistant',
       model: 'claude-test',
       content,
       stop_reason: null,
       stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
+      usage: opts.usage ?? { input_tokens: 1, output_tokens: 1 },
     } as unknown as SDKAssistantMessage['message'],
     parent_tool_use_id: null,
     ...(error ? { error } : {}),

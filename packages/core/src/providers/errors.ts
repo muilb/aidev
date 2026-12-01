@@ -6,6 +6,7 @@
  *   - `quota: …`   rate limit / usage limit / billing exhausted
  *   - `auth: …`    not logged in / invalid credentials
  *   - anything else is passed through unchanged.
+ * Anything that looks like a secret is redacted from error messages (D-67).
  */
 
 export type AgentErrorKind = 'quota' | 'auth' | 'other';
@@ -13,10 +14,11 @@ export type AgentErrorKind = 'quota' | 'auth' | 'other';
 export const QUOTA_PREFIX = 'quota:';
 export const AUTH_PREFIX = 'auth:';
 
+// Status codes only count next to an HTTP-ish word, never as a bare number inside other text.
 const QUOTA_RE =
-  /\b(rate[ _-]?limit(ed)?|quota|usage limit|limit (reached|exceeded)|insufficient_quota|too many requests|credit balance|out of credits|billing|429)\b/i;
+  /\brate[ _-]?limit|\bquota\b|\busage limit|\bhit your (?:usage )?limit|\blimit (?:reached|exceeded)\b|\binsufficient_quota\b|\btoo many requests\b|\bcredit balance\b|\bout of credits\b|\bbilling[ _]error\b|\b(?:status|http|error|code)[ :=]{1,3}429\b|\b429 too many\b/i;
 const AUTH_RE =
-  /\b(not logged in|log ?in required|please (run )?(\/)?login|unauthori[sz]ed|authentication(_failed| failed| error)?|invalid api key|invalid x-api-key|401|oauth token|not authenticated)\b/i;
+  /\bnot logged in\b|\blog ?in required\b|\bplease (?:run )?\/?login\b|\bunauthori[sz]ed\b|\bauthentication(?:_failed| failed| error)\b|\binvalid (?:x-)?api[ -]?key\b|\b(?:status|http|error|code)[ :=]{1,3}401\b|\b401 unauthori[sz]ed\b|\bnot authenticated\b|\boauth token (?:has )?expired\b/i;
 
 /** Classify a free-text error message. An explicit `hint` wins over the text. */
 export function classifyAgentError(message: string, hint?: AgentErrorKind): AgentErrorKind {
@@ -26,9 +28,29 @@ export function classifyAgentError(message: string, hint?: AgentErrorKind): Agen
   return 'other';
 }
 
-/** Prefix `message` with `quota:` / `auth:` when it looks like one (idempotent). */
+const SECRET_PATTERNS: RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{12,}/g, // OpenAI / Anthropic style keys (sk-ant-…, sk-proj-…)
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, // JWT
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd)["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi,
+];
+
+/** Replace anything that looks like a key or token with `[REDACTED]`. */
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const re of SECRET_PATTERNS) {
+    out = out.replace(re, (m, p1: unknown) => (typeof p1 === 'string' && !/^(?:Bearer|Basic)$/i.test(p1) ? `${p1}[REDACTED]` : typeof p1 === 'string' ? `${p1} [REDACTED]` : '[REDACTED]'));
+  }
+  return out;
+}
+
+/** Redact, then prefix `quota:` / `auth:` when it looks like one (idempotent). */
 export function formatAgentError(message: string, hint?: AgentErrorKind): string {
-  const text = message.trim() || 'unknown agent error';
+  const text = redactSecrets(message.trim()) || 'unknown agent error';
   if (text.startsWith(QUOTA_PREFIX) || text.startsWith(AUTH_PREFIX)) return text;
   const kind = classifyAgentError(text, hint);
   if (kind === 'quota') return `${QUOTA_PREFIX} ${text}`;
@@ -44,7 +66,7 @@ export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Keep the last `max` characters of collected stderr, for error messages. */
+/** Keep the last `max` characters of collected stderr, for error messages (secrets redacted). */
 export class OutputTail {
   private text = '';
   constructor(private readonly max = 2000) {}
@@ -52,6 +74,6 @@ export class OutputTail {
     this.text = (this.text + chunk).slice(-this.max);
   }
   get value(): string {
-    return this.text.trim();
+    return redactSecrets(this.text.trim());
   }
 }

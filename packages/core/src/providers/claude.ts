@@ -8,7 +8,8 @@
  *    denied. `bypassPermissions` is not used (it also disables Claude Code's own checks and is
  *    refused when running as root).
  *  - G0 is a `PreToolUse` hook (fail closed: `onFailure: 'block'`).
- *  - Plan phase (D-26 marker): write tools are disallowed.
+ *  - Plan and review phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
+ *    Review prompts also ask for structured output with the SPEC §4 schema (`outputFormat`).
  *  - MCP: `strictMcpConfig: true` with no servers, and G0 denies `mcp__*` tools.
  *  - Settings: user + project (not `local`). They cannot widen the run: `tools` caps the
  *    available tools, MCP config is ignored, G0 still runs (D-64).
@@ -21,6 +22,7 @@ import { query, type Options, type PermissionMode, type Query, type SDKMessage, 
 import { errorText, formatAgentError, OutputTail, type AgentErrorKind } from './errors.js';
 import { blockedToolCallEvent, createG0Guard, fileWriteToolPath, g0HookMatchers, type G0BlockedCall, type G0Options } from './g0.js';
 import { parsePhaseMarker } from './phase.js';
+import { REVIEW_OUTPUT_SCHEMA } from './reviewSchema.js';
 import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
 
 /** Built-in tools the implementer may use without asking. */
@@ -56,6 +58,8 @@ export interface ClaudeProviderOptions {
   g0?: Omit<G0Options, 'worktree'>;
   /** Extra environment variables for the Claude Code process (merged over process.env). */
   env?: Record<string, string | undefined>;
+  /** Review-phase prompts request structured output with the SPEC §4 schema. Default true (D-95). */
+  useOutputSchema?: boolean;
   /** Default ['user', 'project'] (D-64). */
   settingSources?: SettingSource[];
   pathToClaudeCodeExecutable?: string;
@@ -122,7 +126,8 @@ export class ClaudeProvider implements AgentProvider {
     const o = this.options;
     const phase = parsePhaseMarker(input.prompt)?.phase;
     const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
-    const tools = phase === 'plan' ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : configured;
+    const readOnly = phase === 'plan' || phase === 'review';
+    const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : configured;
     const guard = createG0Guard({ ...o.g0, worktree: input.cwd });
     return {
       ...o.extraOptions,
@@ -132,7 +137,8 @@ export class ClaudeProvider implements AgentProvider {
       permissionPrompts: 'none',
       tools,
       allowedTools: tools,
-      ...(phase === 'plan' ? { disallowedTools: [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] } : {}),
+      ...(readOnly ? { disallowedTools: [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] } : {}),
+      ...(phase === 'review' && o.useOutputSchema !== false ? { outputFormat: { type: 'json_schema' as const, schema: REVIEW_OUTPUT_SCHEMA } } : {}),
       mcpServers: {},
       strictMcpConfig: true,
       settingSources: o.settingSources ?? ['user', 'project'],
@@ -267,7 +273,9 @@ export class ClaudeProvider implements AgentProvider {
       case 'result': {
         out.push({ type: 'usage', ...runUsage(msg, st) });
         if (msg.subtype === 'success' && !msg.is_error) {
-          out.push({ type: 'done', sessionId: msg.session_id, finalText: msg.result ?? '' });
+          // With `outputFormat`, the validated JSON arrives in `structured_output` (D-95).
+          const finalText = msg.structured_output !== undefined ? JSON.stringify(msg.structured_output) : (msg.result ?? '');
+          out.push({ type: 'done', sessionId: msg.session_id, finalText });
         } else {
           const detail = msg.subtype === 'success' ? msg.result : [msg.subtype, ...(msg.errors ?? [])].join(': ');
           out.push({ type: 'error', message: `claude: ${detail || msg.subtype}` });

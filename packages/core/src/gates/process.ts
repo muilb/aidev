@@ -111,6 +111,7 @@ export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
 
     const finish = (r: { exitCode: number | null; signal: NodeJS.Signals | null; spawnError?: string }) => {
       if (settled) return;
+      if (process.env.DBGP) console.log('FINISH', new Error().stack?.split('\n').slice(1,4).join('|'), JSON.stringify(r));
       settled = true;
       timers.forEach(clearTimeout);
       input.signal?.removeEventListener('abort', onAbort);

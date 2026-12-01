@@ -9,8 +9,19 @@ export {
   type GatesConfig,
 } from './config.js';
 export { ScriptGateRunner, ScriptGateSession, type ScriptGateRunnerOptions } from './runner.js';
-export { runScriptGate, parseGateStdout, hashGateCommand, toGateResult, OUTPUT_TAIL_LINES, type ScriptGateContext } from './scriptGate.js';
-export { runCommand, killProcessTree, type RunCommandInput, type RunCommandResult } from './process.js';
+export {
+  runScriptGate,
+  parseGateStdout,
+  hashGateCommand,
+  referencedScripts,
+  toGateResult,
+  capMessage,
+  OUTPUT_TAIL_LINES,
+  MAX_CONTRACT_FINDINGS,
+  MAX_FINDING_MESSAGE_CHARS,
+  type ScriptGateContext,
+} from './scriptGate.js';
+export { runCommand, killProcessTree, TailBuffer, type RunCommandInput, type RunCommandResult } from './process.js';
 export {
   INTEGRITY_GATE,
   captureIntegrityBaseline,
@@ -19,7 +30,12 @@ export {
   countSkipMarkers,
   isTestFile,
   isLintOrTestConfig,
+  isManifest,
+  manifestSections,
+  languageOf,
+  stripComments,
+  type TestLanguage,
   type IntegrityBaseline,
 } from './integrity.js';
 export { PLAN_GATE, VERDICT_GATE, DIFF_SIZE_GATE, planGate, verdictGate, diffSizeGate } from './builtin.js';
-export { snapshotWorktree, diffSnapshots, type Snapshot, type SnapshotDiff } from './snapshot.js';
+export { snapshotWorktree, snapshotDir, hashFile, MAX_HASHED_FILE_BYTES, diffSnapshots, type Snapshot, type SnapshotDiff } from './snapshot.js';

@@ -1,33 +1,62 @@
 /**
- * Content snapshots of a worktree (path → sha256), used for the integrity baseline and G_PLAN.
+ * Content snapshots of a worktree (path → hash), used for the integrity baseline and G_PLAN.
  * File listing uses `git ls-files` (tracked + untracked, honouring .gitignore) when the
  * directory is a git checkout, otherwise a plain walk that skips `.git` and `node_modules`.
+ * Submodules (gitlinks) are recorded by their checked-out commit.
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, readlink } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { lstat, readdir, readlink } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
-/** Relative POSIX-style path → sha256 of the content (symlinks: of the link target). */
+/** Relative POSIX-style path → content hash (or a size/mtime / symlink / gitlink marker). */
 export type Snapshot = Map<string, string>;
+
+/** Files larger than this are not content-hashed; size + mtime is recorded instead. */
+export const MAX_HASHED_FILE_BYTES = 32 * 1024 * 1024;
 
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
-function gitListFiles(cwd: string): Promise<string[] | undefined> {
+export interface SnapshotOptions {
+  signal?: AbortSignal;
+}
+
+function execGit(cwd: string, args: string[]): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-      { cwd, maxBuffer: 256 * 1024 * 1024, windowsHide: true },
-      (err, stdout) => {
-        if (err) return resolve(undefined);
-        resolve([...new Set(stdout.split('\0').filter(Boolean))]);
-      },
+    execFile('git', args, { cwd, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout) =>
+      resolve(err ? undefined : stdout),
     );
   });
 }
 
-async function walk(dir: string, root: string, out: string[]): Promise<void> {
+interface Listing {
+  files: string[];
+  /** path → index SHA of submodule entries (mode 160000). */
+  gitlinks: Map<string, string>;
+}
+
+async function gitList(cwd: string): Promise<Listing | undefined> {
+  const staged = await execGit(cwd, ['ls-files', '-z', '-s']);
+  if (staged === undefined) return undefined;
+  const untracked = (await execGit(cwd, ['ls-files', '-z', '--others', '--exclude-standard'])) ?? '';
+  const files = new Set<string>();
+  const gitlinks = new Map<string, string>();
+  for (const entry of staged.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, sha] = entry.slice(0, tab).split(' ');
+    const path = entry.slice(tab + 1);
+    if (mode === '160000' && sha) gitlinks.set(path, sha);
+    else files.add(path);
+  }
+  for (const p of untracked.split('\0')) if (p) files.add(p);
+  return { files: [...files], gitlinks };
+}
+
+async function walk(dir: string, root: string, out: string[], signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -37,7 +66,7 @@ async function walk(dir: string, root: string, out: string[]): Promise<void> {
   for (const entry of entries) {
     const abs = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) await walk(abs, root, out);
+      if (!SKIP_DIRS.has(entry.name)) await walk(abs, root, out, signal);
     } else if (entry.isFile() || entry.isSymbolicLink()) {
       out.push(relative(root, abs).split(sep).join('/'));
     }
@@ -45,32 +74,45 @@ async function walk(dir: string, root: string, out: string[]): Promise<void> {
 }
 
 /** All files under `dir` (no git, no ignore rules except `.git` / `node_modules`). */
-export async function walkFiles(dir: string): Promise<string[]> {
+export async function walkFiles(dir: string, options: SnapshotOptions = {}): Promise<string[]> {
   const out: string[] = [];
-  await walk(dir, dir, out);
+  await walk(dir, dir, out, options.signal);
   return out.sort();
 }
 
-export async function listWorktreeFiles(cwd: string): Promise<string[]> {
-  const files = (await gitListFiles(cwd)) ?? (await walkFiles(cwd));
-  return files.sort();
+export async function listWorktreeFiles(cwd: string, options: SnapshotOptions = {}): Promise<string[]> {
+  const listing = await gitList(cwd);
+  return (listing?.files ?? (await walkFiles(cwd, options))).sort();
 }
 
-export async function hashFile(abs: string): Promise<string | undefined> {
+function streamHash(abs: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const h = createHash('sha256');
+    createReadStream(abs)
+      .on('data', (chunk) => h.update(chunk))
+      .on('error', reject)
+      .on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+/** Hash of one file; undefined when it does not exist or is not a regular file / symlink. */
+export async function hashFile(abs: string, maxBytes = MAX_HASHED_FILE_BYTES): Promise<string | undefined> {
   try {
     const st = await lstat(abs);
-    if (st.isSymbolicLink()) return createHash('sha256').update('symlink\0').update(await readlink(abs)).digest('hex');
+    if (st.isSymbolicLink()) return `symlink:${await readlink(abs)}`;
     if (!st.isFile()) return undefined;
-    return createHash('sha256').update(await readFile(abs)).digest('hex');
+    if (st.size > maxBytes) return `size:${st.size}:mtime:${st.mtimeMs}`;
+    return await streamHash(abs);
   } catch {
     return undefined;
   }
 }
 
-async function hashAll(root: string, files: string[]): Promise<Snapshot> {
+async function hashAll(root: string, files: string[], signal?: AbortSignal): Promise<Snapshot> {
   const snap: Snapshot = new Map();
   const BATCH = 32;
   for (let i = 0; i < files.length; i += BATCH) {
+    signal?.throwIfAborted();
     const batch = files.slice(i, i + BATCH);
     const hashes = await Promise.all(batch.map((f) => hashFile(join(root, f))));
     batch.forEach((f, j) => {
@@ -81,15 +123,23 @@ async function hashAll(root: string, files: string[]): Promise<Snapshot> {
   return snap;
 }
 
-/** Snapshot of the worktree files (deleted tracked files are left out). */
-export async function snapshotWorktree(cwd: string): Promise<Snapshot> {
-  return hashAll(cwd, await listWorktreeFiles(cwd));
+/** Snapshot of the worktree files (deleted tracked files are left out). Throws if aborted. */
+export async function snapshotWorktree(cwd: string, options: SnapshotOptions = {}): Promise<Snapshot> {
+  const listing = await gitList(cwd);
+  options.signal?.throwIfAborted();
+  if (!listing) return hashAll(cwd, await walkFiles(cwd, options), options.signal);
+  const snap = await hashAll(cwd, listing.files.sort(), options.signal);
+  for (const [path, indexSha] of listing.gitlinks) {
+    const head = (await execGit(join(cwd, path), ['rev-parse', 'HEAD']))?.trim();
+    snap.set(path, `gitlink:${head || indexSha}`);
+  }
+  return snap;
 }
 
 /** Snapshot of every file under `<cwd>/<subdir>` (ignores .gitignore), keyed by path relative to cwd. */
-export async function snapshotDir(cwd: string, subdir: string): Promise<Snapshot> {
-  const files = (await walkFiles(join(cwd, subdir))).map((f) => `${subdir}/${f}`);
-  return hashAll(cwd, files);
+export async function snapshotDir(cwd: string, subdir: string, options: SnapshotOptions = {}): Promise<Snapshot> {
+  const files = (await walkFiles(join(cwd, subdir), options)).map((f) => `${subdir}/${f}`);
+  return hashAll(cwd, files, options.signal);
 }
 
 /** Single checksum over a snapshot (sorted `path\0hash` entries). */

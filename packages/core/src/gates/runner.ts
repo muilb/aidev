@@ -5,7 +5,7 @@
 import { DEFAULT_GATE_TIMEOUT_SEC, loadGatesConfig, type GatesConfig } from './config.js';
 import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
-import { runScriptGate } from './scriptGate.js';
+import { abortedResult, referencedScripts, runScriptGate } from './scriptGate.js';
 import { snapshotWorktree } from './snapshot.js';
 import type {
   GateDefinition,
@@ -28,17 +28,26 @@ export interface ScriptGateRunnerOptions {
 export class ScriptGateRunner implements GateRunner {
   constructor(private readonly options: ScriptGateRunnerOptions = {}) {}
 
-  /** Reads gates.yaml (throws GatesConfigError when invalid) and captures the baselines. */
+  /** Reads gates.yaml (throws GatesConfigError when invalid) and captures the baselines. Throws if aborted. */
   async init(input: GateInitInput): Promise<ScriptGateSession> {
+    input.signal?.throwIfAborted();
     const cwd = input.workspace.cwd;
     const config = await loadGatesConfig(cwd);
-    const baseline = await captureIntegrityBaseline(cwd);
+    const defs = [...config.quick, ...config.full, ...input.extraGates];
+    const protectedFiles = [...new Set(defs.flatMap((d) => referencedScripts(d.run, cwd)))].sort();
+    const baseline = await captureIntegrityBaseline(cwd, { protectedFiles, ...(input.signal ? { signal: input.signal } : {}) });
     return new ScriptGateSession(config, baseline, input.extraGates, this.options);
   }
 }
 
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 export class ScriptGateSession implements GateSession {
   readonly loop: GateLoopSettings;
+  /** Aborted by dispose(): kills running gate processes and prevents new ones. */
+  private readonly disposed = new AbortController();
 
   constructor(
     readonly config: GatesConfig,
@@ -50,27 +59,31 @@ export class ScriptGateSession implements GateSession {
   }
 
   async run(stage: GateStage, input: GateStageInput): Promise<GateResult[]> {
+    const signal = input.signal ? AbortSignal.any([input.signal, this.disposed.signal]) : this.disposed.signal;
     const cwd = input.workspace.cwd;
     const guard = async (gate: string, fn: () => Promise<GateResult> | GateResult): Promise<GateResult> => {
+      if (signal.aborted) return abortedResult(gate);
       try {
         return await fn();
       } catch (e) {
-        return { gate, status: 'env_error', summary: `gate crashed: ${e instanceof Error ? e.message : String(e)}`, findings: [] };
+        if (signal.aborted) return abortedResult(gate);
+        return { gate, status: 'env_error', summary: `gate crashed: ${errorMessage(e)}`, findings: [] };
       }
+    };
+    const scripts = async (defs: GateDefinition[], results: GateResult[]) => {
+      for (const def of defs) results.push(signal.aborted ? abortedResult(def.name) : await this.script(def, stage, input, signal));
+      return results;
     };
     switch (stage) {
       case 'plan':
-        return [await guard('plan', async () => planGate(input.plan, this.baseline.files, await snapshotWorktree(cwd)))];
-      case 'g1': {
-        const results = [await guard(INTEGRITY_GATE, () => runIntegrityGate(cwd, this.baseline))];
-        for (const def of [...this.config.quick, ...this.extraGates]) results.push(await this.script(def, stage, input));
-        return results;
-      }
-      case 'g2': {
-        const results: GateResult[] = [];
-        for (const def of this.config.full) results.push(await this.script(def, stage, input));
-        return results;
-      }
+        return [await guard('plan', async () => planGate(input.plan, this.baseline.files, await snapshotWorktree(cwd, { signal })))];
+      case 'g1':
+        return scripts(
+          [...this.config.quick, ...this.extraGates],
+          [await guard(INTEGRITY_GATE, () => runIntegrityGate(cwd, this.baseline, { signal }))],
+        );
+      case 'g2':
+        return scripts(this.config.full, []);
       case 'g3':
         return [await guard('verdict', () => verdictGate(input.review, this.config.verdict))];
       case 'g4':
@@ -78,7 +91,12 @@ export class ScriptGateSession implements GateSession {
     }
   }
 
-  private script(def: GateDefinition, stage: GateStage, input: GateStageInput): Promise<GateResult> {
+  /** Kill any running gate processes; later runs report `aborted`. */
+  dispose(): void {
+    this.disposed.abort();
+  }
+
+  private script(def: GateDefinition, stage: GateStage, input: GateStageInput, signal: AbortSignal): Promise<GateResult> {
     const env = {
       ...(this.options.env ?? process.env),
       AIDEV_TASK_ID: input.taskId,
@@ -89,11 +107,7 @@ export class ScriptGateSession implements GateSession {
       cwd: input.workspace.cwd,
       env,
       defaultTimeoutSec: this.options.defaultTimeoutSec ?? DEFAULT_GATE_TIMEOUT_SEC,
-    }).catch((e: unknown) => ({
-      gate: def.name,
-      status: 'env_error' as const,
-      summary: `gate crashed: ${e instanceof Error ? e.message : String(e)}`,
-      findings: [],
-    }));
+      signal,
+    }).catch((e: unknown) => ({ gate: def.name, status: 'env_error' as const, summary: `gate crashed: ${errorMessage(e)}`, findings: [] }));
   }
 }

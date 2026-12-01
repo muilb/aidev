@@ -294,10 +294,13 @@ describe('integrity gate', () => {
 
   it('heuristics', () => {
     expect(countTests(SAMPLE_TEST)).toBe(3);
-    expect(countTests('@Test\nvoid a() {}\n@Test void b() {}')).toBe(2);
-    expect(countTests('def test_a():\n  pass\nasync def test_b():\n  pass\n')).toBe(2);
-    expect(countTests('func TestA(t *testing.T) {}')).toBe(1);
-    expect(countSkipMarkers("xit('a')\ndescribe.only('b')\n@Disabled\n@pytest.mark.skip\nt.Skip(\"x\")")).toBe(5);
+    expect(countTests('@Test\nvoid a() {}\n@Test void b() {}', 'jvm')).toBe(2);
+    expect(countTests('def test_a():\n  pass\nasync def test_b():\n  pass\n', 'py')).toBe(2);
+    expect(countTests('func TestA(t *testing.T) {}', 'go')).toBe(1);
+    expect(countSkipMarkers("xit('a')\ndescribe.only('b')")).toBe(2);
+    expect(countSkipMarkers('@Disabled\nvoid a() {}', 'jvm')).toBe(1);
+    expect(countSkipMarkers('@pytest.mark.skip\ndef test_a(): pass', 'py')).toBe(1);
+    expect(countSkipMarkers('t.Skip("x")', 'go')).toBe(1);
     expect(countSkipMarkers("it('a', () => { skip(); })")).toBe(0);
     expect(isTestFile('src/a.test.ts')).toBe(true);
     expect(isTestFile('tests/test_a.py')).toBe(true);

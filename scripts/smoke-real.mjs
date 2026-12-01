@@ -46,10 +46,15 @@ if (!existsSync(dist)) fail('packages/core is not built. Run `pnpm build` first.
 const core = await import(pathToFileURL(dist).href);
 
 // ---------------------------------------------------------------- auth preflight (no tokens spent)
+// AIDEV_REVIEWER=claude: Claude also reviews (D-95); Codex is then not needed.
+const reviewerKind = (process.env.AIDEV_REVIEWER ?? '').trim().toLowerCase() || 'codex';
+if (reviewerKind !== 'codex' && reviewerKind !== 'claude') fail(`AIDEV_REVIEWER must be one of: codex, claude (got "${process.env.AIDEV_REVIEWER}")`);
+console.log(`Reviewer: ${reviewerKind}`);
 const auth = await core.getAuthStatuses();
 console.log('Auth status:');
-for (const s of [auth.claude, auth.codex]) console.log(`  ${s.provider.padEnd(6)} ${s.status.padEnd(7)} ${s.detail}`);
-const missing = [auth.claude, auth.codex].filter((s) => s.status === 'missing');
+const needed = reviewerKind === 'claude' ? [auth.claude] : [auth.claude, auth.codex];
+for (const s of needed) console.log(`  ${s.provider.padEnd(6)} ${s.status.padEnd(7)} ${s.detail}`);
+const missing = needed.filter((s) => s.status === 'missing');
 if (missing.length) {
   fail(
     [
@@ -116,7 +121,7 @@ const orchestrator = new core.Orchestrator(
     projects,
     audit,
     implementer: new core.ClaudeProvider({ maxTurns: 30 }),
-    reviewer: new core.CodexProvider(),
+    reviewer: reviewerKind === 'claude' ? new core.ClaudeProvider({ maxTurns: 30 }) : new core.CodexProvider(),
     gates: new core.ScriptGateRunner(),
     workspace: new core.GitWorkspace({ home }),
     decider: new core.FallbackDecider(),

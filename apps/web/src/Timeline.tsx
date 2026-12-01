@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
-import { errorHint, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { agentName, errorHint, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
 const GATE_NAMES: Record<string, string> = {
@@ -13,7 +13,6 @@ const GATE_NAMES: Record<string, string> = {
   g4: 'G4 · diff size',
 };
 
-const ROLE_NAMES: Record<string, string> = { implementer: 'Claude', reviewer: 'Codex' };
 const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing' };
 
 const statusIcon = (s: string) => (s === 'pass' ? '✅' : s === 'fail' ? '❌' : '⚠️');
@@ -162,7 +161,7 @@ function Card({ kind, tone, title, meta, ts, children }: { kind: string; tone?: 
   );
 }
 
-function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: number }) {
+function ItemView({ item, latestDiffId, reviewer }: { item: TimelineItem; latestDiffId?: number; reviewer?: string }) {
   switch (item.kind) {
     case 'info':
       return (
@@ -180,7 +179,7 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
         </div>
       );
     case 'agent': {
-      const who = ROLE_NAMES[item.role] ?? item.role;
+      const who = agentName(item.role, item.providerId, reviewer);
       return (
         <Card
           kind="agent"
@@ -264,7 +263,7 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
           tone={item.parseError ? 'bad' : item.verdict === 'pass' ? 'ok' : 'bad'}
           title={
             <>
-              Review{' '}
+              <span data-testid="review-by">Review by {agentName('reviewer', item.providerId, reviewer)}</span>{' '}
               {item.parseError ? (
                 <span data-testid="review-verdict" data-verdict="error">
                   ❌ could not be parsed
@@ -335,7 +334,7 @@ function ItemView({ item, latestDiffId }: { item: TimelineItem; latestDiffId?: n
   }
 }
 
-export function Timeline({ model }: { model: TimelineModel }) {
+export function Timeline({ model, reviewer }: { model: TimelineModel; reviewer?: string }) {
   let latestDiffId: number | undefined;
   for (const s of model.sections) for (const i of s.items) if (i.kind === 'diff') latestDiffId = i.id;
   if (model.sections.length === 0) return <div className="empty">Waiting for events…</div>;
@@ -345,7 +344,7 @@ export function Timeline({ model }: { model: TimelineModel }) {
         <section key={s.iteration} className="tl-section" data-testid="iteration-section" data-iteration={s.iteration}>
           <h3>{iterationTitle(s.iteration)}</h3>
           {s.items.map((item) => (
-            <ItemView key={`${item.kind}-${item.id}`} item={item} latestDiffId={latestDiffId} />
+            <ItemView key={`${item.kind}-${item.id}`} item={item} latestDiffId={latestDiffId} reviewer={reviewer} />
           ))}
         </section>
       ))}

@@ -85,6 +85,8 @@ export type VerifyResult =
 export interface Meta {
   fake: boolean;
   fakeMode: string | null;
+  /** Active reviewer: 'codex' (default), 'claude' (AIDEV_REVIEWER=claude) or 'fake'. */
+  reviewer?: 'codex' | 'claude' | 'fake';
 }
 
 export function isTerminal(state: string): boolean {

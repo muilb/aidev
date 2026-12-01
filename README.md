@@ -164,6 +164,7 @@ Server phục vụ luôn giao diện đã build (`apps/web/dist`): mở **http:/
 | `AIDEV_HOME` | server | `~/.aidev` | Thư mục dữ liệu (DB, worktree, skill) |
 | `AIDEV_FAKE` | server | tắt | `pass` hoặc `fix-then-pass`: bật fake mode (mục 6). Giá trị khác làm server không khởi động |
 | `AIDEV_FAKE_DELAY_MS` | server | `300` | Độ trễ giữa các event của agent giả (ms) |
+| `AIDEV_REVIEWER` | server, smoke:real | `codex` | `codex` hoặc `claude`: ai review. `claude` = chỉ cần Claude Code (mục 5, D-95). Giá trị khác làm server không khởi động; bị bỏ qua ở fake mode |
 | `ANTHROPIC_API_KEY` | Claude | – | Dùng API key thay vì đăng nhập (mục 5) |
 | `OPENAI_API_KEY` | Codex | – | Như trên cho Codex; truyền vào option `apiKey` của Codex SDK |
 | `TYPESAFE_API_KEY`, `TYPESAFE_API_URL` | Jev | – | Jev chỉ bật khi có **cả hai** (mục 11) |
@@ -212,6 +213,14 @@ Phiên đăng nhập nằm ở `~/.claude/.credentials.json` (Linux/Windows; ho�
 3. Kiểm tra: `codex login status`.
 
 Phiên đăng nhập nằm ở `~/.codex/auth.json` (hoặc `$CODEX_HOME`), hoặc trong keyring của hệ điều hành.
+
+### Chỉ có Claude Code (không có Codex)
+
+Đặt `AIDEV_REVIEWER=claude` trước khi khởi động (`AIDEV_REVIEWER=claude pnpm dev`; PowerShell: `$env:AIDEV_REVIEWER="claude"; pnpm dev`). Khi đó Claude vừa implement vừa review, không cần đăng nhập Codex:
+
+- Reviewer là một phiên Claude **riêng** (không resume phiên của implementer), chỉ có tool đọc (`Read`, `Glob`, `Grep`, `TodoWrite`; không ghi file, không shell), G0 vẫn bật, và trả JSON review theo schema SPEC §4 qua structured output (`outputFormat`).
+- Settings hiện "Reviewer: Claude", ô Codex ghi "Not needed"; timeline và audit ghi đúng là Claude (actor `claude`, `role: reviewer` trong payload).
+- **Hạn chế:** cùng một model tự review việc của mình là kiểm tra yếu hơn review bởi vendor khác (dễ bỏ sót cùng loại lỗi). Đây là lựa chọn opt-in, lệch khỏi "GPT review" của spec; mặc định vẫn là Codex.
 
 ### Thay thế bằng API key
 
@@ -612,6 +621,7 @@ Trang task hiện lý do kết thúc bằng chữ; mã lý do (cột đầu) n�
 **Giới hạn theo thiết kế:**
 
 - `integrity` và G0 là heuristic (mục 9, 12); G0 không phải sandbox.
+- `AIDEV_REVIEWER=claude`: Claude tự review việc của chính Claude — kiểm tra yếu hơn một vendor khác (D-95).
 - Dependency của repo đích không được cài tự động trong worktree (mục 9).
 - Một task tại một thời điểm; API không có xác thực (chỉ localhost).
 - Worktree và branch không tự dọn. Xóa thủ công khi không cần: `git worktree remove ~/.aidev/worktrees/<taskId>` rồi `git branch -D aidev/<taskId>` (chạy trong repo của bạn).

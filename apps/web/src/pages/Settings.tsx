@@ -1,13 +1,28 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
-import { useLoad } from '../hooks';
+import { useLoad, useMeta } from '../hooks';
 import { api } from '../lib/api';
 import type { AuthStatus } from '../lib/types';
 
 const AUTH_LABEL: Record<AuthStatus['status'], string> = { ok: 'Logged in', missing: 'Not logged in', unknown: 'Cannot verify' };
 
-function AuthCard({ title, status, loading, login }: { title: string; status?: AuthStatus; loading: boolean; login: string }) {
+function AuthCard({ title, status, loading, login, notNeeded }: { title: string; status?: AuthStatus; loading: boolean; login: string; notNeeded?: string }) {
   const s = status?.status;
+  if (notNeeded) {
+    return (
+      <div className="card auth-card" data-testid={`auth-${title.toLowerCase()}`} data-status="not-needed">
+        <div className="row">
+          <h3 className="grow">{title}</h3>
+          <span className="badge tone-idle" data-testid={`auth-${title.toLowerCase()}-status`}>
+            Not needed
+          </span>
+        </div>
+        <p className="muted small" data-testid={`auth-${title.toLowerCase()}-detail`}>
+          {notNeeded}
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="card auth-card" data-testid={`auth-${title.toLowerCase()}`} data-status={s ?? 'loading'}>
       <div className="row">
@@ -27,6 +42,9 @@ function AuthCard({ title, status, loading, login }: { title: string; status?: A
 export function SettingsPage() {
   const settings = useLoad(() => api.settings());
   const auth = useLoad(() => api.authStatus());
+  const meta = useMeta();
+  const reviewer = meta.data?.reviewer;
+  const REVIEWER_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude', fake: 'Fake (scripted)' };
   const [maxIter, setMaxIter] = useState('5');
   const [deny, setDeny] = useState('');
   const [error, setError] = useState<string>();
@@ -65,8 +83,19 @@ export function SettingsPage() {
       <p className="hint">aidev uses the sign-in of the Claude Code and Codex command-line tools. It never stores or forwards tokens.</p>
       <div className="grid-2">
         <AuthCard title="Claude" status={auth.data?.claude} loading={auth.loading} login="claude" />
-        <AuthCard title="Codex" status={auth.data?.codex} loading={auth.loading} login="codex login" />
+        <AuthCard
+          title="Codex"
+          status={auth.data?.codex}
+          loading={auth.loading}
+          login="codex login"
+          notNeeded={reviewer === 'claude' ? 'Not needed: Claude is the reviewer (AIDEV_REVIEWER=claude).' : undefined}
+        />
       </div>
+      <p className="small" data-testid="active-reviewer">
+        Reviewer: <strong>{reviewer ? REVIEWER_LABEL[reviewer] ?? reviewer : '…'}</strong>
+        {reviewer === 'claude' && <span className="muted"> — the same vendor reviews its own work, a weaker check than a different one. Set AIDEV_REVIEWER=codex to use Codex.</span>}
+        {reviewer === 'codex' && <span className="muted"> — set AIDEV_REVIEWER=claude to review with Claude instead (only Claude Code needed).</span>}
+      </p>
       <ErrorNote error={auth.error} />
 
       <h2 className="section-title">API keys</h2>

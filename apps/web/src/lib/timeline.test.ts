@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
-import { errorHint, KNOWN_REASONS, formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
+import { agentName, errorHint, KNOWN_REASONS, formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
 import { applyEvent, applyEvents, emptyTimeline, latestDiff } from './timeline';
 import type { WireEvent } from './types';
 
@@ -131,5 +131,26 @@ describe('formatters', () => {
     n = 0;
     const m = applyEvents(emptyTimeline, [ev('workspace_restored', { iteration: 1, stage: 'g1', discarded: ['?? a.tmp'] })]);
     expect(m.sections[0]!.items[0]).toMatchObject({ kind: 'restored', discarded: ['?? a.tmp'] });
+  });
+});
+
+describe('reviewer labelling (AIDEV_REVIEWER)', () => {
+  it('names the vendor that ran, not a hard-coded GPT/Codex', () => {
+    expect(agentName('reviewer', 'claude')).toBe('Claude');
+    expect(agentName('reviewer', 'codex')).toBe('Codex');
+    expect(agentName('reviewer', 'fake', 'claude')).toBe('Claude');
+    expect(agentName('reviewer', undefined, 'claude')).toBe('Claude');
+    expect(agentName('reviewer', 'fake')).toBe('Codex');
+    expect(agentName('implementer', 'fake')).toBe('Claude');
+  });
+
+  it('review items carry the provider id', () => {
+    const m = applyEvents(emptyTimeline, [
+      ev('task_state', { from: 'G2', to: 'REVIEWING', iteration: 1 }),
+      ev('review', { iteration: 1, attempt: 1, role: 'reviewer', providerId: 'claude', review: { verdict: 'pass', findings: [] } }),
+    ]);
+    const items = m.sections.flatMap((s) => s.items).filter((i) => i.kind === 'review');
+    expect(items).toHaveLength(1);
+    expect((items[0] as { providerId?: string }).providerId).toBe('claude');
   });
 });

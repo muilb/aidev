@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HookCallback, HookJSONOutput, Options, PreToolUseHookInput, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeProvider, isBlockedToolCall, phaseMarker, type AgentEvent } from '../../src/index.js';
+import { ClaudeProvider, isBlockedToolCall, phaseMarker, REVIEW_OUTPUT_SCHEMA, type AgentEvent } from '../../src/index.js';
 import * as fx from './claudeFixtures.js';
 
 type Script = (options: Options) => AsyncGenerator<SDKMessage, void>;
@@ -220,6 +220,42 @@ describe('ClaudeProvider options', () => {
     await run({ prompt: `${phaseMarker('implement', 1)}\nDo it` });
     expect(sdk.calls[1]!.options.tools).toContain('Bash');
     expect(sdk.calls[1]!.options.disallowedTools).toBeUndefined();
+  });
+
+  it('review phase: read-only tools, structured output, fresh session, G0 attached', async () => {
+    sdk.script = async function* () {
+      yield fx.success('rev-1', 'ignored');
+    };
+    await run({ prompt: `${phaseMarker('review', 1)}\nReview the diff` });
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.allowedTools).toEqual(o.tools);
+    expect(o.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'NotebookEdit', 'Bash', 'PowerShell']));
+    expect(o.outputFormat).toEqual({ type: 'json_schema', schema: REVIEW_OUTPUT_SCHEMA });
+    expect(o.resume).toBeUndefined();
+    expect(o.hooks?.PreToolUse?.[0]?.onFailure).toBe('block');
+    expect(o.permissionMode).toBe('dontAsk');
+  });
+
+  it('review phase: structured_output becomes finalText; the parse retry resumes the reviewer session', async () => {
+    const review = { verdict: 'fail', findings: [{ id: 'F1', file: 'a.ts', line: 2, severity: 'major', message: 'bug' }] };
+    sdk.script = async function* () {
+      yield { ...fx.success('rev-1', 'Here is my review.'), structured_output: review };
+    };
+    const events = await run({ prompt: `${phaseMarker('review', 1)}\nx`, sessionId: 'rev-1' });
+    expect(sdk.calls[0]!.options.resume).toBe('rev-1');
+    expect(events.at(-1)).toEqual({ type: 'done', sessionId: 'rev-1', finalText: JSON.stringify(review) });
+  });
+
+  it('no structured output outside review prompts or when disabled', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', 'ok');
+    };
+    await run();
+    await run({ prompt: `${phaseMarker('review', 1)}\nx`, provider: new ClaudeProvider({ useOutputSchema: false }) });
+    expect(sdk.calls[0]!.options.outputFormat).toBeUndefined();
+    expect(sdk.calls[1]!.options.outputFormat).toBeUndefined();
+    expect(sdk.calls[1]!.options.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
   });
 
   it('passes model / maxTurns / extra G0 rules through', async () => {

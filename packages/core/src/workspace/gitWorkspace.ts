@@ -142,6 +142,14 @@ export class GitWorkspace implements Workspace {
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
 
+    // D-93: only use the base branch if it exists on the remote; otherwise let gh / the compare link default.
+    let base = handle.baseBranch;
+    if (base) {
+      const r = await exec('git', ['ls-remote', '--heads', remote, `refs/heads/${base}`], handle.cwd, { signal, timeoutMs: NETWORK_TIMEOUT_MS });
+      signal?.throwIfAborted();
+      if (r.code !== 0 || r.stdout.trim() === '') base = undefined;
+    }
+
     let note: string | undefined;
     if (await this.gh.available(handle.cwd, signal)) {
       try {
@@ -150,7 +158,7 @@ export class GitWorkspace implements Workspace {
           branch: handle.branch,
           title: input.title,
           body: input.body,
-          ...(handle.baseBranch ? { base: handle.baseBranch } : {}),
+          ...(base ? { base } : {}),
           signal,
         });
         return { kind: 'pr', url };
@@ -160,7 +168,7 @@ export class GitWorkspace implements Workspace {
       }
     }
     const remoteUrl = (await git(handle.cwd, ['config', '--get', `remote.${remote}.url`], { signal })).trim();
-    const url = compareUrlFromRemote(remoteUrl, handle.branch, handle.baseBranch) ?? `${remote}#${handle.branch}`;
+    const url = compareUrlFromRemote(remoteUrl, handle.branch, base) ?? `${remote}#${handle.branch}`;
     return note ? { kind: 'compare', url, note } : { kind: 'compare', url };
   }
 

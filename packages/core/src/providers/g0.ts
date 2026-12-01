@@ -177,6 +177,8 @@ function gitDeny(args: string[], ctx: RuleContext): string | undefined {
       return undefined;
     case 'push':
       return 'git push is done by the app, not the agent';
+    case 'pull':
+      return 'git pull is not allowed (it merges/rebases remote history; use git fetch to inspect)';
     case 'update-ref':
     case 'symbolic-ref':
     case 'worktree':

@@ -67,6 +67,16 @@ console.log(JSON.stringify({ gate: 'check', status: 'fail', summary: 'value wron
 process.exit(1);
 `,
   'gates/extra.mjs': `process.exit(0);\n`,
+  // A quick "build" whose (unignored) output a full "test" needs.
+  'gates/build.mjs': `import { mkdirSync, writeFileSync } from 'node:fs';
+mkdirSync('build', { recursive: true });
+writeFileSync('build/out.js', 'built\\n');
+`,
+  'gates/needs-build.mjs': `import { existsSync } from 'node:fs';
+if (existsSync('build/out.js')) process.exit(0);
+console.log(JSON.stringify({ gate: 'test', status: 'fail', summary: 'build/out.js missing', findings: [{ file: 'build/out.js', line: 0, severity: 'major', message: 'build output missing' }] }));
+process.exit(1);
+`,
   'gates/exit.mjs': `process.exit(Number(process.argv[2]));\n`,
   'gates/sleep.mjs': `import { writeFileSync } from 'node:fs';
 writeFileSync(process.env.PID_FILE, String(process.pid));
@@ -92,6 +102,7 @@ function setup(gatesYaml: string, provider: FakeProviderOptions, skills: Skill[]
   sh(bare, 'init', '-q', '--bare');
   sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
   sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
+  sh(repo, 'push', '-q', 'origin', 'main');
 
   const pidFile = join(home, 'gate.pid');
   const db = openDatabase({ path: join(home, 'aidev.db') });
@@ -189,6 +200,21 @@ loop: { max_iterations: 3 }
     expect(existsSync(join(task.worktreePath!, 'coverage'))).toBe(false);
     expect(readFileSync(join(task.worktreePath!, 'README.md'), 'utf8')).toBe('original readme\n');
     expect(env.audit.verify().ok).toBe(true);
+  });
+
+  it('full gates can use what quick gates built; build output still never reaches the branch (D-91)', async () => {
+    const yaml = `gates:
+  quick: [{ name: build, run: "node gates/build.mjs", timeout: 30 }]
+  full: [{ name: test, run: "node gates/needs-build.mjs", timeout: 30 }]
+`;
+    const env = setup(yaml, { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    const task = env.tasks.get(t.id)!;
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+    expect(ofType(env.events, 'workspace_restored').map((e) => [e.stage, e.discarded])).toEqual([['g2', ['build/out.js']]]);
+    expect(sh(env.bare, 'ls-tree', '-r', '--name-only', `refs/heads/aidev/${t.id}`).split('\n')).not.toContain('build/out.js');
+    expect(existsSync(join(task.worktreePath!, 'build'))).toBe(false);
   });
 
   it('uses loop.max_iterations from gates.yaml', async () => {

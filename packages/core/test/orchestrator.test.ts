@@ -544,11 +544,54 @@ describe('Orchestrator — integration review fixes', () => {
     expect(task.state).toBe('PR_CREATED');
     const restored = ofType(h.events, 'workspace_restored');
     expect(restored).toHaveLength(1);
-    expect(restored[0]).toMatchObject({ stage: 'g1', iteration: 1 });
+    // G1 passed, so the restore happens once after G2 (D-91).
+    expect(restored[0]).toMatchObject({ stage: 'g2', iteration: 1 });
     expect(restored[0]!.discarded.sort()).toEqual(['lcov.info', 'src/a.ts']);
     expect(existsSync(join(task.worktreePath!, 'lcov.info'))).toBe(false);
     expect(readFileSync(join(task.worktreePath!, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
     expect(h.gates.calls.find((c) => c.stage === 'g4')!.input.diff!.files).toEqual(['src/a.ts']);
+  });
+
+  it('restores right after G1 when G1 fails (G2 does not run) (D-91)', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      gates: {
+        stages: {
+          g1: (input, n) => {
+            writeFileSync(join(input.workspace.cwd, 'out.txt'), 'x');
+            return n === 0 ? [gateFail('lint', 'bad')] : [gatePass('lint')];
+          },
+        },
+      },
+    });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(ofType(h.events, 'workspace_restored').map((e) => [e.iteration, e.stage])).toEqual([
+      [1, 'g1'],
+      [2, 'g2'],
+    ]);
+  });
+
+  it('shutdown() during the PR step waits for it and the task ends PR_CREATED (D-92)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, workspace: { prDelayMs: 100 } });
+    const original = h.workspace.createPullRequest.bind(h.workspace);
+    let shutdown: Promise<void> | undefined;
+    h.workspace.createPullRequest = (handle, input, opts) => {
+      shutdown = h.orchestrator.shutdown();
+      return original(handle, input, opts);
+    };
+    const t = h.orchestrator.createTask({ projectId: h.project.id, description: 'x' });
+    await new Promise<void>((r) => {
+      const off = h.orchestrator.subscribe((e) => {
+        if (e.type === 'task_finished') {
+          off();
+          r();
+        }
+      });
+    });
+    await shutdown;
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED' });
+    expect(h.workspace.signals.find((s) => s.method === 'createPullRequest')!.signal!.aborted).toBe(false);
   });
 
   it('collaborator failures get specific end reasons (D-87)', async () => {

@@ -150,6 +150,9 @@ describe('G0 deny rules on lexed commands', () => {
       'git rebase -i HEAD~3',
       'git cherry-pick abc123',
       'git merge main',
+      'git pull',
+      'git pull --rebase origin main',
+      'git -C . pull --ff-only',
     ];
     for (const c of deny) expect(verdict(bash(c)), c).toBe('denylist');
     const allow = [
@@ -173,6 +176,8 @@ describe('G0 deny rules on lexed commands', () => {
       'git reset -- src/a.ts',
       'git reset HEAD src/a.ts',
       'git reset src/a.ts',
+      'git fetch',
+      'git fetch origin main',
     ];
     for (const c of allow) expect(bash(c), c).toEqual({ allowed: true });
   });

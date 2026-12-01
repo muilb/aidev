@@ -39,6 +39,8 @@ export interface OrchestratorConfig {
   gateEnvRetries?: number;
   /** Cap for a patch stored in audit events or embedded in prompts / Decider calls. Default 200 000 chars. */
   maxPatchChars?: number;
+  /** shutdown(): how long to wait for a PR step that has already started (D-92). Default 30 000 ms. */
+  shutdownPrWaitMs?: number;
 }
 
 export type ApprovalKind = 'plan' | 'pr';
@@ -128,6 +130,7 @@ export class Orchestrator {
       agentTimeoutMs: config.agentTimeoutMs ?? 30 * 60 * 1000,
       gateEnvRetries: config.gateEnvRetries ?? 2,
       maxPatchChars: config.maxPatchChars ?? DEFAULT_MAX_PATCH_CHARS,
+      shutdownPrWaitMs: config.shutdownPrWaitMs ?? 30_000,
     };
   }
 
@@ -248,6 +251,17 @@ export class Orchestrator {
     this.shuttingDown = true;
     const cur = this.current;
     if (cur) {
+      // D-92: a PR step that has started is not aborted; wait (bounded) for it to finish normally.
+      if (cur.ctx?.prStarted && this.running) {
+        const running = this.running;
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([running, new Promise<void>((r) => (timer = setTimeout(r, this.config.shutdownPrWaitMs)))]);
+        clearTimeout(timer);
+        if (this.current !== cur) {
+          this.kick();
+          return;
+        }
+      }
       cur.stop.abort(new Error('orchestrator shutdown'));
       if (cur.ctx) await this.disposeGates(cur.ctx);
       await this.running;
@@ -495,10 +509,14 @@ export class Orchestrator {
       return fail([{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }]);
     }
 
+    // D-91: quick gates may build artifacts that full gates need, so restore once after the round's
+    // gate sequence (after G1 if it failed, else after G2) — before any agent turn, review or PR.
     for (const stage of ['g1', 'g2'] as const) {
       this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
       const results = await this.runGateStage(ctx, gates, stage, {});
-      if (results.some((r) => r.status === 'fail')) return fail(this.gateFindings(results));
+      const failed = results.some((r) => r.status === 'fail');
+      if (failed || stage === 'g2') await this.restoreWorktree(ctx, stage);
+      if (failed) return fail(this.gateFindings(results));
     }
 
     // SPEC §6.2: before calling GPT again, check that previous review findings were addressed.
@@ -643,8 +661,6 @@ export class Orchestrator {
       });
       this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results }, 'gate');
       this.checkStopped(ctx);
-      // D-85: discard whatever the gates wrote (coverage, formatter --write …) before anything else runs.
-      if (stage === 'g1' || stage === 'g2') await this.restoreWorktree(ctx, stage);
       const envErrors = results.filter((r) => r.status === 'env_error');
       if (envErrors.length === 0) return results;
       if (attempt > this.config.gateEnvRetries) {

@@ -118,13 +118,16 @@ describe('GitWorkspace', () => {
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
     const h = await ws.create({ taskId: 't4', repoPath: repo });
+    sh(repo, 'push', '-q', 'origin', 'main');
     writeFileSync(join(h.cwd, 'f.txt'), 'f\n');
     await ws.commit(h, 'f');
     expect(h.baseBranch).toBe('main');
     const pr = await ws.createPullRequest(h, { title: 'T', body: 'B' });
     expect(pr).toEqual({ kind: 'compare', url: 'https://github.com/acme/demo/compare/main...aidev/t4?expand=1' });
     expect(sh(bare, 'rev-parse', 'refs/heads/aidev/t4')).toBe(sh(h.cwd, 'rev-parse', 'HEAD'));
-    expect(sh(bare, 'branch', '--list', 'main')).toBe('');
+    // Only the task branch was pushed by the app (main was pushed by the test itself, unchanged).
+    expect(sh(bare, 'for-each-ref', '--format=%(refname)').split('\n').sort()).toEqual(['refs/heads/aidev/t4', 'refs/heads/main']);
+    expect(sh(bare, 'rev-parse', 'refs/heads/main')).toBe(sh(repo, 'rev-parse', 'main'));
   });
 
   it('uses gh when available and a remote exists; falls back if gh fails', async () => {
@@ -133,6 +136,7 @@ describe('GitWorkspace', () => {
     dirs.push(bare);
     sh(bare, 'init', '-q', '--bare');
     sh(repo, 'remote', 'add', 'origin', bare);
+    sh(repo, 'push', '-q', 'origin', 'main');
     const gh = new FakeGh();
     const ws = new GitWorkspace({ home, gh });
     const h = await ws.create({ taskId: 't5', repoPath: repo });
@@ -216,6 +220,25 @@ describe('GitWorkspace restore / baseBranch / ancestry (D-85, D-88, D-90)', () =
     sh(h.cwd, 'reset', '-q', '--hard', 'HEAD~1');
     writeFileSync(join(h.cwd, 'c.txt'), 'c\n');
     await expect(ws.commit(h, 'm')).rejects.toThrow(/no longer an ancestor/);
+  });
+
+  it('omits the base when it does not exist on the remote (D-93)', async () => {
+    const { home, repo } = setup();
+    const bare = tempDir('aidev-ws-bare-');
+    dirs.push(bare);
+    sh(bare, 'init', '-q', '--bare');
+    sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
+    sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
+    const gh = new FakeGh();
+    const h = await new GitWorkspace({ home, gh }).create({ taskId: 'mb1', repoPath: repo });
+    expect(h.baseBranch).toBe('main');
+    writeFileSync(join(h.cwd, 'f.txt'), 'f\n');
+    const ws = new GitWorkspace({ home, gh });
+    await ws.commit(h, 'f');
+    await ws.createPullRequest(h, { title: 'T', body: 'B' });
+    expect(gh.calls[0]!.base).toBeUndefined();
+    const noGhWs = new GitWorkspace({ home, gh: new FakeGh(false) });
+    expect((await noGhWs.createPullRequest(h, { title: 'T', body: 'B' })).url).toBe('https://github.com/acme/demo/compare/aidev/mb1?expand=1');
   });
 
   it('compare link uses base...branch when the base is known', () => {
@@ -401,6 +424,7 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
       },
       { agentTimeoutMs: 10_000 },
     );
+    sh(repo, 'push', '-q', 'origin', 'main');
     const project = projects.create({ name: 'demo', path: repo });
     const t = orchestrator.createTask({ projectId: project.id, description: 'Add hello' });
     await orchestrator.whenIdle();

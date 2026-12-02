@@ -235,10 +235,10 @@ describe('loadFlows', () => {
   });
   const flowYaml = (name: string, description: string) => stringify({ ...base(), name, description });
 
-  it('built-in only: standard', async () => {
+  it('built-in only: docs, quick, standard (B-052)', async () => {
     const r = await loadFlows({ env: { AIDEV_HOME: join(home, 'missing') } });
     expect(r.errors).toEqual([]);
-    expect(r.flows.map((f) => [f.name, f.source])).toEqual([['standard', 'builtin']]);
+    expect(r.flows.map((f) => [f.name, f.source])).toEqual([['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
   });
 
   it('merges built-in, global and project; project wins by name', async () => {
@@ -249,22 +249,22 @@ describe('loadFlows', () => {
     await writeFile(join(projectFlowsDir(repo), 'standard.yaml'), flowYaml('standard', 'project standard'));
     const r = await loadFlows({ env: env(), repoPath: repo });
     expect(r.errors).toEqual([]);
-    expect(r.flows.map((f) => [f.name, f.source, f.description])).toEqual([
+    expect(r.flows.filter((f) => f.source !== 'builtin').map((f) => [f.name, f.source, f.description])).toEqual([
       ['mini', 'project', 'project mini'],
       ['other', 'global', 'global other'],
       ['standard', 'project', 'project standard'],
     ]);
-    expect(r.flows[0]!.file).toBe(join(projectFlowsDir(repo), 'mini.yaml'));
+    expect(r.flows.find((f) => f.name === 'mini')!.file).toBe(join(projectFlowsDir(repo), 'mini.yaml'));
     // without a repo, the global copy wins
     const g = await loadFlows({ env: env() });
-    expect(g.flows.map((f) => [f.name, f.source])).toEqual([['mini', 'global'], ['other', 'global'], ['standard', 'builtin']]);
+    expect(g.flows.filter((f) => !['docs', 'quick'].includes(f.name)).map((f) => [f.name, f.source])).toEqual([['mini', 'global'], ['other', 'global'], ['standard', 'builtin']]);
   });
 
   it('an invalid winning file is an error and the name is not served', async () => {
     await writeFile(join(projectFlowsDir(repo), 'standard.yaml'), 'name: standard\ndescription: x\nsteps: [{ id: a, kind: pr }]\n');
     await writeFile(join(projectFlowsDir(repo), 'renamed.yaml'), flowYaml('mini', 'name mismatch'));
     const r = await loadFlows({ env: env(), repoPath: repo });
-    expect(r.flows.map((f) => f.name)).toEqual([]);
+    expect(r.flows.map((f) => f.name)).toEqual(['docs', 'quick']); // the other built-ins (B-052)
     expect(r.errors.map((e) => [e.name, e.source, e.issues.map((i) => i.path)])).toEqual([
       ['renamed', 'project', ['name']],
       ['standard', 'project', ['steps.0.kind']],

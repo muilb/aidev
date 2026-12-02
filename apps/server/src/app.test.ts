@@ -157,10 +157,10 @@ describe('server (fake mode)', () => {
       writeFlow('mine', `name: mine\ndescription: project flow\nsteps:\n${OVERRIDE.steps.map((x) => `  - ${JSON.stringify(x)}`).join('\n')}\n`);
       writeFlow('broken', BROKEN);
       const plain = await getJson('/api/flows');
-      expect(plain.flows.map((f: any) => [f.name, f.source])).toEqual([['standard', 'builtin']]);
+      expect(plain.flows.map((f: any) => [f.name, f.source])).toEqual([['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
       expect(plain.errors).toEqual([]);
       const r = await getJson(`/api/flows?projectId=${projectId}`);
-      expect(r.flows.map((f: any) => [f.name, f.source])).toEqual([['mine', 'project'], ['standard', 'builtin']]);
+      expect(r.flows.map((f: any) => [f.name, f.source])).toEqual([['docs', 'builtin'], ['mine', 'project'], ['quick', 'builtin'], ['standard', 'builtin']]);
       const std = r.flows.find((f: any) => f.name === 'standard');
       expect(std.description).toMatch(/SPEC/);
       expect(std.steps[0]).toEqual({ id: 'plan', kind: 'plan' });

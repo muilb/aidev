@@ -13,16 +13,18 @@
 #   Everything `standard.yaml` lists as step-kind behaviour (D-84, D-21, D-91, D-25, D-36) applies here too.
 #
 # {{changed_tests}} in this flow = the test files the `repro` step wrote (the files of its round's diff, accumulated over
-# repro rounds; context field `repro_files`, B-053), not every changed test of the task. After a resume it is empty
-# and the expect gates fall back to the test files of the whole diff. {{changed_files}} is the whole task diff.
+# repro rounds; context field `repro_files`, B-053), not every changed test of the task. {{changed_files}} is the whole task diff.
+#
+# Agents (B-066): `repro` runs as `@tester`, `fix` as `@builder`. Both exist in every roster (built-in: Claude, write access,
+# the default implementer's model); define them in `agents.yaml` to give them a model, a prompt or an `allow_write`.
+# Repro lock: after each passing `repro` step the repro files are hashed (audit `repro_files_locked`, read back on resume);
+# a `fix` turn that changes one of them fails (`step_guard_failed`, its changes discarded) and goes back to `fix`.
 #
 # LIMITS — edit before relying on it in a project:
 # - The test command is a guess: `node --test {{changed_tests}}` (Node's built-in runner, no dependencies). Other stacks
 #   need their own runner, e.g. `pnpm vitest run {{changed_tests}}`, `pytest {{changed_tests}}`, `go test ./...`. Put the
 #   adapted copy in `<repo>/.aidev/flows/bugfix.yaml` (wins over this file) or `~/.aidev/flows/`; change `run` in BOTH
 #   gates (must-fail and repro-passes) and the `allow_write` globs if the project keeps tests elsewhere.
-# - The `fix` step is only told not to touch the reproducing tests (and integrity catches removed/skipped tests);
-#   it is not blocked from editing them. B-066 adds the hard guard (hash of the repro files, agent write scopes).
 # - `repro-scope` (and `allow_write`) only allow common test locations: test/, tests/, __tests__/, spec/, *.test.*,
 #   *.spec.*, test_*.py, *_test.py|go|rb, *Test(s).java|kt|cs. A reproduction that needs a helper elsewhere fails
 #   the scope gate; widen the list in a project copy.
@@ -31,6 +33,7 @@ description: Reproduce the bug with a failing test, fix it, check, model review,
 steps:
   - id: repro
     kind: repro
+    agent: tester
     allow_write: &test_globs
       - '**/test/**'
       - '**/tests/**'
@@ -62,6 +65,7 @@ steps:
     on_fail: repro
   - id: fix
     kind: fix
+    agent: builder
   - id: checks
     kind: gate
     stage: g1

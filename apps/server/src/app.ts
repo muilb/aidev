@@ -28,6 +28,7 @@ import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './orig
 import { ModelChecker } from './modelCheck.js';
 import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
+import { defaultAgents } from './agents.js';
 import { SettingsStore, type AgentProviderId } from './settings.js';
 import type { SseConnection } from './sse.js';
 import { FakeModeWorkspace } from './workspace.js';
@@ -119,6 +120,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
       allowFlowsWithoutReview: () => settings.get().allowFlowsWithoutReview,
+      // B-066: roster defaults for flow steps that name an agent (same as GET /api/agents).
+      agentDefaults: () => defaultAgents(settings),
       // B-057: overlap detection between sessions of one project.
       crossEvents: new CrossEventStore(db),
       // B-058: task dependencies (after/stack).

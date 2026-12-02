@@ -80,6 +80,11 @@ export interface FlowHost {
   ): Promise<StepResult>;
   review(step: ReviewStep, input: { plan: string; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>>;
   pr(step: PrStep, input: { plan: string }): Promise<StepResult>;
+  /**
+   * B-066: called after each passing `repro` step with every repro file so far; the host hashes them so a later `fix` step
+   * cannot change them, and records the lock so a resume gets it back. Optional (no lock).
+   */
+  lockReproFiles?(files: string[]): Promise<void>;
 }
 
 /** Where a resumed run starts (D-114, D-116). */
@@ -100,6 +105,8 @@ export interface FlowRunInput {
   /** The stored plan of a resumed run; a fresh run gets it from its plan step ('' when the flow has none). */
   plan?: string;
   resume?: FlowResume;
+  /** B-066: the repro files of an earlier run (from the audit), so a resumed `fix` and the expect gates still get them. */
+  reproFiles?: string[];
 }
 
 /** Default gate set of a stage, as the GateRunner runs it without a list (g1 also runs the skill's extraGates). */
@@ -170,9 +177,9 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
   // back to `implement`, which is the former "two failed rounds in a row" rule.
   let lastFail: { target: string; key: string } | undefined;
   // B-053: the files the `repro` steps wrote (their round's diff minus what the diff already had before the turn), kept for
-  // `{{changed_tests}}` of the expect gates and the `fix` prompt. A resume starts without it (the gates then fall back to
-  // the test files of the whole diff).
-  let reproFiles: string[] = [];
+  // `{{changed_tests}}` of the expect gates and the `fix` prompt. A resume gets them back from the host (B-066; the host reads
+  // its `repro_files_locked` audit event); without them the gates fall back to the test files of the whole diff.
+  let reproFiles: string[] = [...(input.reproFiles ?? [])];
   let note = resume?.note; // first writing step after a resume only (D-116)
   let alreadyEntered = false;
   let pc = 0;
@@ -224,7 +231,10 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
         review = undefined;
         if (r.ok) {
           round = r;
-          if (step.kind === 'repro') reproFiles = [...new Set([...reproFiles, ...turnFiles(before, r.diff)])].sort();
+          if (step.kind === 'repro') {
+            reproFiles = [...new Set([...reproFiles, ...turnFiles(before, r.diff)])].sort();
+            await host.lockReproFiles?.(reproFiles);
+          }
         }
         result = r;
         break;

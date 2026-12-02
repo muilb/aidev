@@ -17,6 +17,8 @@ ${extra}steps:
   - { id: implement, kind: implement }
   - { id: checks, kind: gate, gates: [quick], on_fail: implement }
   - { id: review, kind: review, on_fail: implement }
+  - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
+  - { id: approve-pr, kind: approval, point: pr }
   - { id: pr, kind: pr }
 `;
 

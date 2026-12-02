@@ -717,7 +717,7 @@ export class Orchestrator {
       .map((e) => (e.payload as { from: TaskState }).from)
       .at(-1);
     // B-052: a flow other than `standard` is judged by its own gate steps.
-    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to, taskResumeFlowShape(this.deps, task));
+    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to, () => taskResumeFlowShape(this.deps, task));
     if (blocker) return blocker;
     return existsSync(task.worktreePath!) ? null : 'no_worktree';
   }

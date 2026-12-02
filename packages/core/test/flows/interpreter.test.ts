@@ -116,6 +116,7 @@ const TWO_WRITERS = () =>
       { id: 'check-b', kind: 'gate', stage: 'g2', gates: ['full'], on_fail: 'b' },
       { id: 'review', kind: 'review', on_fail: 'b' },
       { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'a' },
+      { id: 'approve-pr', kind: 'approval', point: 'pr' },
       { id: 'pr', kind: 'pr' },
     ],
   });
@@ -216,11 +217,13 @@ describe('runFlow — custom flows', () => {
         { id: 'implement', kind: 'implement' },
         { id: 'checks', kind: 'gate', gates: ['lint', { name: 'scope', use: 'builtin/scope', with: { allow_write: ['docs/**'] } }], on_fail: 'implement' },
         { id: 'review', kind: 'review', on_fail: 'implement' },
+        { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+        { id: 'approve-pr', kind: 'approval', point: 'pr' },
         { id: 'pr', kind: 'pr' },
       ],
     });
     const r = await run(flow);
-    expect(r.calls).toEqual(['implement#1', 'checks', 'review', 'pr']);
+    expect(r.calls).toEqual(['implement#1', 'checks', 'review', 'verdict', 'approve-pr', 'pr']);
     expect(r.inputOf('implement')).toMatchObject({ plan: '' });
     // Not the stage's default set → the step's own list goes to the GateRunner.
     expect(r.inputOf('checks')).toMatchObject({ stage: 'g1', gates: flow.steps[1]!.kind === 'gate' ? (flow.steps[1] as GateStep).gates : [] });
@@ -229,14 +232,14 @@ describe('runFlow — custom flows', () => {
 
   it('on_fail to a step in the middle: only the steps from there on run again', async () => {
     const r = await run(TWO_WRITERS(), { 'check-b': [fail('red')] });
-    expect(r.calls).toEqual(['a#1', 'check-a', 'b#2', 'check-b', 'b#3', 'check-b', 'review', 'verdict', 'pr']);
+    expect(r.calls).toEqual(['a#1', 'check-a', 'b#2', 'check-b', 'b#3', 'check-b', 'review', 'verdict', 'approve-pr', 'pr']);
     expect(r.inputOf('b', 0)).toMatchObject({ findings: [] });
     expect(r.inputOf('b', 1)).toMatchObject({ findings: [{ message: 'red' }] });
   });
 
   it('findings go to the next writing step entered and are not handed on to a later one', async () => {
     const r = await run(TWO_WRITERS(), { 'check-a': [fail('lint')], verdict: [fail('bug')] });
-    expect(r.calls).toEqual(['a#1', 'check-a', 'a#2', 'check-a', 'b#3', 'check-b', 'review', 'verdict', 'a#4', 'check-a', 'b#5', 'check-b', 'review', 'verdict', 'pr']);
+    expect(r.calls).toEqual(['a#1', 'check-a', 'a#2', 'check-a', 'b#3', 'check-b', 'review', 'verdict', 'a#4', 'check-a', 'b#5', 'check-b', 'review', 'verdict', 'approve-pr', 'pr']);
     expect(r.inputOf('a', 1)).toMatchObject({ findings: [{ message: 'lint' }] });
     expect(r.inputOf('b', 0)).toMatchObject({ findings: [] }); // `a` consumed them
     expect(r.inputOf('a', 2)).toMatchObject({ findings: [{ message: 'bug' }] });
@@ -272,6 +275,8 @@ describe('runFlow — custom flows', () => {
         { id: 'implement', kind: 'implement' },
         { id: 'checks', kind: 'gate', gates: ['quick'] },
         { id: 'review', kind: 'review', on_fail: 'implement' },
+        { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+        { id: 'approve-pr', kind: 'approval', point: 'pr' },
         { id: 'pr', kind: 'pr' },
       ],
     });
@@ -283,9 +288,9 @@ describe('runFlow — custom flows', () => {
   it('resume: IMPLEMENTING enters the last writing step (or the one named); REVIEWING the first review after it', async () => {
     const two = TWO_WRITERS();
     const impl: FlowResume = { at: 'IMPLEMENTING', findings: [], openReviewFindings: [] };
-    expect((await run(two, {}, { resume: impl })).calls).toEqual(['b#1', 'check-b', 'review', 'verdict', 'pr']);
+    expect((await run(two, {}, { resume: impl })).calls).toEqual(['b#1', 'check-b', 'review', 'verdict', 'approve-pr', 'pr']);
     expect((await run(two, {}, { resume: { ...impl, stepId: 'a' } })).calls.slice(0, 3)).toEqual(['a#1', 'check-a', 'b#2']);
-    expect((await run(two, {}, { resume: { at: 'REVIEWING' } })).calls).toEqual(['roundDiff', 'review', 'verdict', 'pr']);
+    expect((await run(two, {}, { resume: { at: 'REVIEWING' } })).calls).toEqual(['roundDiff', 'review', 'verdict', 'approve-pr', 'pr']);
     expect((await run(two, {}, { resume: { ...impl, stepId: 'review' } })).end).toMatchObject({ reason: 'internal_error' });
   });
 });

@@ -87,6 +87,41 @@ describe('state machine', () => {
     }
   });
 
+  it('canTransition table (B-052): terminal states are final, nothing returns to CREATED, CREATED only enters a first step', () => {
+    const terminal = ['FAILED', 'STOPPED', 'PR_CREATED'];
+    const active = TASK_STATES.filter((s) => s !== 'CREATED' && !terminal.includes(s));
+    for (const from of terminal) for (const to of TASK_STATES) expect(canTransition(from as never, to), `${from} → ${to}`).toBe(false);
+    for (const from of TASK_STATES) expect(canTransition(from, 'CREATED'), `${from} → CREATED`).toBe(false);
+    for (const to of TASK_STATES) {
+      expect(canTransition('CREATED', to), `CREATED → ${to}`).toBe(['PLANNING', 'IMPLEMENTING', 'STOPPED', 'FAILED'].includes(to));
+    }
+    for (const from of active) {
+      for (const to of TASK_STATES) {
+        expect(canTransition(from, to), `${from} → ${to}`).toBe(to !== 'CREATED');
+      }
+    }
+  });
+
+  it('resumeBlocker: a flow given as a function is asked only when it decides (REVIEWING, or a failed integrity run)', () => {
+    const task = { state: 'FAILED' as const, worktreePath: '/w', gateBaseline: '{}' };
+    let calls = 0;
+    const flow = () => {
+      calls++;
+      return undefined;
+    };
+    const passed = [{ stage: 'g1' as const, results: [{ gate: 'integrity', status: 'pass' as const }] }];
+    const failedRun = [{ stage: 'g1' as const, results: [{ gate: 'integrity', status: 'fail' as const }] }];
+    expect(resumeBlocker({ ...task, state: 'CREATED' as never }, [], 'REVIEWING', flow)).toBe('not_resumable_state');
+    expect(resumeBlocker({ ...task, worktreePath: null }, [], 'REVIEWING', flow)).toBe('no_worktree');
+    expect(resumeBlocker({ ...task, gateBaseline: null }, [], 'REVIEWING', flow)).toBe('no_baseline');
+    expect(resumeBlocker(task, passed, 'IMPLEMENTING', flow)).toBeNull();
+    expect(calls).toBe(0);
+    expect(resumeBlocker(task, failedRun, 'IMPLEMENTING', flow)).toBe('integrity_failed');
+    expect(calls).toBe(1);
+    resumeBlocker(task, passed, 'REVIEWING', flow);
+    expect(calls).toBe(2);
+  });
+
   it('canResume: FAILED|STOPPED → IMPLEMENTING|REVIEWING only', () => {
     const allowed = new Set(['FAILED>IMPLEMENTING', 'FAILED>REVIEWING', 'STOPPED>IMPLEMENTING', 'STOPPED>REVIEWING']);
     for (const from of TASK_STATES) {

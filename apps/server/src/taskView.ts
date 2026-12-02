@@ -120,6 +120,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
       // no readable gates.yaml: the default applies
     }
   }
+  const stepKeys = await taskStepKeys(task, project, agentCtx.env, agentCtx.settings.get().allowFlowsWithoutReview);
   return {
     ...task,
     projectName: project?.name ?? null,
@@ -131,7 +132,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
-    steps: stepsFor(task.state, guessLastActive(task), task.approvePlan, task.iteration, await taskStepKeys(task, project, agentCtx.env, agentCtx.settings.get().allowFlowsWithoutReview)),
+    steps: stepsFor(task.state, guessLastActive(task, stepKeys), task.approvePlan, task.iteration, stepKeys),
     dependsOn: orch.dependencies(task.id),
     waitingOn: orch.waitingOn(task.id),
     paused: orch.pausedTaskIds().includes(task.id),

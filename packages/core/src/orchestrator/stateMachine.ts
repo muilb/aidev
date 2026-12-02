@@ -149,17 +149,21 @@ export type ResumeBlocker =
  *  - verifying_findings: the task ended in VERIFYING_FINDINGS (`lastActiveState`); resuming at the
  *    reviewer would skip checking the open review findings, so only IMPLEMENTING may follow.
  * The rules above assume `standard` (G1 with integrity, then G2). With `flow` (B-052: any other flow, see
- * `resumeFlowShape`) the gate rules follow the flow's gate steps instead — see `flowResumeBlocker`.
+ * `resumeFlowShape`) the gate rules follow the flow's gate steps instead — see `flowResumeBlocker`. `flow` may be a
+ * function: it is called only after the cheap checks above, and only when the flow decides the answer (into
+ * REVIEWING, or when a recorded run has a failed `integrity` result); it returns undefined for `standard`.
  */
 export function resumeBlocker(
   task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number; lastActiveState?: TaskState },
   gateStages: readonly RecordedGateStage[],
   to?: ResumeState,
-  flow?: ResumeFlowShape,
+  flowArg?: ResumeFlowShape | (() => ResumeFlowShape | undefined),
 ): ResumeBlocker | null {
   if (task.state !== 'FAILED' && task.state !== 'STOPPED') return 'not_resumable_state';
   if (!task.worktreePath) return 'no_worktree';
   if (task.gateBaseline === null) return 'no_baseline';
+  const needsFlow = to === 'REVIEWING' || gateStages.some((s) => s.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail'));
+  const flow = typeof flowArg === 'function' ? (needsFlow ? flowArg() : undefined) : flowArg;
   if (flow) return flowResumeBlocker(task, gateStages, to, flow);
   const g1Index = gateStages.findLastIndex((s) => s.stage === 'g1');
   const lastG1 = g1Index >= 0 ? gateStages[g1Index] : undefined;

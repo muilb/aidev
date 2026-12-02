@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import { buildSummary, type SummaryEvent } from './summary.js';
+
+const created = (approvePlan = false): SummaryEvent => ({ type: 'task_created', payload: { approvePlan, approvePR: false } });
+const state = (to: string, iteration = 0, from = 'CREATED'): SummaryEvent => ({ type: 'task_state', payload: { from, to, iteration } });
+const usage = (role: string, phase: string, iteration: number, i: number, o: number): SummaryEvent => ({
+  type: 'agent_event',
+  payload: { role, phase, iteration, event: { type: 'usage', inputTokens: i, outputTokens: o } },
+});
+const statuses = (events: SummaryEvent[]) => buildSummary(events).steps.map((s) => s.status);
+
+describe('buildSummary', () => {
+  it('empty task: everything pending, approval skipped when not requested', () => {
+    expect(statuses([created()])).toEqual(['pending', 'skipped', 'pending', 'pending', 'pending', 'pending']);
+    expect(statuses([created(true)])).toEqual(['pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
+  });
+
+  it('waiting for plan approval', () => {
+    expect(statuses([created(true), state('PLANNING'), state('G_PLAN'), state('AWAITING_PLAN_APPROVAL')])).toEqual([
+      'done', 'waiting', 'pending', 'pending', 'pending', 'pending',
+    ]);
+  });
+
+  it('plan rejected goes back to planning', () => {
+    expect(statuses([created(true), state('AWAITING_PLAN_APPROVAL'), state('PLANNING')])).toEqual([
+      'running', 'pending', 'pending', 'pending', 'pending', 'pending',
+    ]);
+  });
+
+  it('fail at review: review failed, earlier steps done, iteration carried', () => {
+    const s = buildSummary([created(), state('IMPLEMENTING', 1), state('G1', 1), state('G2', 1), state('REVIEWING', 1), state('G3', 1), state('FAILED', 1)]);
+    expect(s.steps.map((x) => x.status)).toEqual(['done', 'skipped', 'done', 'done', 'failed', 'pending']);
+    expect(s.steps[4]!.iteration).toBe(1);
+    expect(s.iterations).toBe(1);
+  });
+
+  it('second round: implement running again, review pending, gates keep iteration', () => {
+    const s = buildSummary([created(), state('IMPLEMENTING', 1), state('REVIEWING', 1), state('IMPLEMENTING', 2)]);
+    expect(s.steps.map((x) => x.status)).toEqual(['done', 'skipped', 'running', 'pending', 'pending', 'pending']);
+    expect(s.steps[2]!.iteration).toBe(2);
+    expect(s.steps[3]!.iteration).toBeNull();
+  });
+
+  it('awaiting PR approval waits on the PR step; PR_CREATED is all done', () => {
+    expect(statuses([created(), state('G4', 1), state('AWAITING_PR_APPROVAL', 1)])[5]).toBe('waiting');
+    expect(statuses([created(), state('AWAITING_PR_APPROVAL', 1), state('PR_CREATED', 1)])).toEqual(['done', 'skipped', 'done', 'done', 'done', 'done']);
+  });
+
+  it('stopped while waiting for the PR approval marks the PR step failed', () => {
+    expect(statuses([created(), state('AWAITING_PR_APPROVAL', 1), state('STOPPED', 1)])[5]).toBe('failed');
+  });
+
+  it('tokens: per turn (retries merge), per role, task_finished wins', () => {
+    const evs = [created(), usage('implementer', 'plan', 0, 10, 5), usage('reviewer', 'review', 1, 7, 3), usage('reviewer', 'review', 1, 1, 1)];
+    const s = buildSummary(evs);
+    expect(s.tokens.byTurn).toHaveLength(2);
+    expect(s.tokens.byRole.reviewer).toEqual({ inputTokens: 8, outputTokens: 4 });
+    expect(s.tokens.total).toEqual({ inputTokens: 18, outputTokens: 9 });
+    const fin = buildSummary([
+      ...evs,
+      { type: 'task_finished', payload: { iterations: 1, usage: { implementer: { inputTokens: 10, outputTokens: 5 }, reviewer: { inputTokens: 8, outputTokens: 4 } } } },
+    ]);
+    expect(fin.tokens.total).toEqual(s.tokens.total);
+  });
+
+  it('diff: latest event, +/- counted from the patch, null when truncated', () => {
+    const patch = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-old\n+new\n+more\n';
+    const d = (iteration: number, truncated: boolean): SummaryEvent => ({
+      type: 'diff',
+      payload: { iteration, truncated, diff: { patch, files: ['a'], linesChanged: 3 } },
+    });
+    expect(buildSummary([d(1, false), d(2, false)]).diff).toEqual({ iteration: 2, files: 1, linesChanged: 3, additions: 2, deletions: 1, truncated: false });
+    expect(buildSummary([d(1, true)]).diff).toMatchObject({ additions: null, deletions: null, truncated: true });
+    expect(buildSummary([]).diff).toBeNull();
+  });
+});

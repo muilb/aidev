@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
-import { agentName, errorHint, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { relativePath, summarizeTurn } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
 const GATE_NAMES: Record<string, string> = {
@@ -47,34 +48,50 @@ function Findings({ findings }: { findings: FindingView[] }) {
   );
 }
 
-function GateRow({ r }: { r: GateResultView }) {
-  const has = r.findings.length > 0;
-  const head = (
-    <>
-      <span className="gate-icon" aria-label={r.status}>
-        {statusIcon(r.status)}
-      </span>
-      <strong>{r.gate}</strong>
-      <span className="muted">{r.summary}</span>
-      {r.durationMs !== undefined && <span className="muted small">{formatDuration(r.durationMs)}</span>}
-      {has && <span className="muted small">{plural(r.findings.length, 'finding')}</span>}
-    </>
-  );
+function GateChips({ results }: { results: GateResultView[] }) {
+  const firstBad = results.findIndex((r) => r.status !== 'pass' && r.findings.length > 0);
+  const [selected, setSelected] = useState<number | null>(firstBad >= 0 ? firstBad : null);
+  const sel = selected !== null ? results[selected] : undefined;
   return (
-    <div className="gate-row" data-testid="gate-result" data-gate={r.gate} data-status={r.status}>
-      {has ? (
-        <details open={r.status === 'fail'}>
-          <summary>{head}</summary>
-          <Findings findings={r.findings} />
-        </details>
-      ) : (
-        <div className="gate-head">{head}</div>
+    <>
+      <div className="gate-chips">
+        {results.map((r, i) => (
+          <button
+            key={i}
+            type="button"
+            className={`gate-chip gate-chip-${r.status}${selected === i ? ' is-selected' : ''}`}
+            data-testid="gate-result"
+            data-gate={r.gate}
+            data-status={r.status}
+            aria-expanded={selected === i}
+            title={r.summary}
+            onClick={() => setSelected(selected === i ? null : i)}
+          >
+            <span aria-label={r.status}>{statusIcon(r.status)}</span> {r.gate}
+            {r.findings.length > 0 && <span className="gate-chip-count">{r.findings.length}</span>}
+          </button>
+        ))}
+      </div>
+      {sel && (
+        <div className="gate-detail">
+          <div className="gate-head">
+            <strong>{sel.gate}</strong>
+            <span className="muted">{sel.summary}</span>
+            {sel.durationMs !== undefined && <span className="muted small">{formatDuration(sel.durationMs)}</span>}
+          </div>
+          {sel.findings.length > 0 && <Findings findings={sel.findings} />}
+        </div>
       )}
-    </div>
+    </>
   );
 }
 
-function AgentEntryView({ e }: { e: AgentEntry }) {
+function relToolInput(input: unknown, worktree?: string): string {
+  const text = summarizeToolInput(input);
+  return worktree ? text.split(worktree + '/').join('') : text;
+}
+
+function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
   switch (e.kind) {
     case 'message':
       return (
@@ -90,13 +107,13 @@ function AgentEntryView({ e }: { e: AgentEntry }) {
         </div>
       ) : (
         <div className="entry entry-tool" data-testid="tool-call">
-          <span className="chip">tool</span> <strong>{e.name}</strong> <span className="mono muted">{summarizeToolInput(e.input)}</span>
+          <span className="chip">tool</span> <strong>{e.name}</strong> <span className="mono muted">{relToolInput(e.input, worktree)}</span>
         </div>
       );
     case 'file_change':
       return (
         <div className="entry entry-file" data-testid="file-change">
-          <span className="chip chip-ok">file</span> <span className="mono">{e.path}</span>
+          <span className="chip chip-ok">file</span> <span className="mono">{relativePath(e.path, worktree)}</span>
         </div>
       );
     case 'usage':
@@ -161,7 +178,7 @@ function Card({ kind, tone, title, meta, ts, children }: { kind: string; tone?: 
   );
 }
 
-function ItemView({ item, latestDiffId, reviewer }: { item: TimelineItem; latestDiffId?: number; reviewer?: string }) {
+function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineItem; latestDiffId?: number; reviewer?: string; worktree?: string }) {
   switch (item.kind) {
     case 'info':
       return (
@@ -180,9 +197,14 @@ function ItemView({ item, latestDiffId, reviewer }: { item: TimelineItem; latest
       );
     case 'agent': {
       const who = agentName(item.role, item.providerId, reviewer);
+      const sum = summarizeTurn(item, worktree);
+      const tools = Object.entries(sum.toolCounts);
+      const lastMessage = [...item.entries].reverse().find((e) => e.kind === 'message');
+      const summaryText = sum.finalText || (lastMessage && lastMessage.kind === 'message' ? lastMessage.text : '');
       return (
         <Card
           kind="agent"
+          tone={sum.error ? 'bad' : undefined}
           ts={item.ts}
           title={
             <>
@@ -190,14 +212,56 @@ function ItemView({ item, latestDiffId, reviewer }: { item: TimelineItem; latest
               {!item.finished && <span className="pulse" aria-label="running" />}
             </>
           }
-          meta={<span className="chip">{item.providerId}</span>}
+          meta={
+            <>
+              <span className="chip">{item.providerId}</span>
+              {item.model && <span className="chip" data-testid="agent-model">{item.model}</span>}
+            </>
+          }
         >
-          <div className="agent-output" data-testid="agent-output" data-role={item.role} data-phase={item.phase}>
-            {item.entries.map((e, i) => (
-              <AgentEntryView key={i} e={e} />
-            ))}
-            {item.entries.length === 0 && <div className="muted small">Waiting for output…</div>}
+          <div className="turn-summary" data-testid="turn-summary">
+            {(tools.length > 0 || sum.blockedCount > 0) && (
+              <div className="turn-chips">
+                {tools.map(([name, count]) => (
+                  <span key={name} className="chip" data-testid="turn-tool-chip" data-tool={name}>
+                    {name} ×{count}
+                  </span>
+                ))}
+                {sum.blockedCount > 0 && (
+                  <span className="chip chip-bad" data-testid="turn-blocked-chip">
+                    blocked ×{sum.blockedCount}
+                  </span>
+                )}
+                {(sum.usage.inputTokens > 0 || sum.usage.outputTokens > 0) && (
+                  <span className="muted small">
+                    {formatTokens(sum.usage.inputTokens)} in · {formatTokens(sum.usage.outputTokens)} out
+                  </span>
+                )}
+              </div>
+            )}
+            {summaryText && <p className="turn-text small">{truncate(summaryText.replace(/\s+/g, ' ').trim(), 280)}</p>}
+            {sum.error && (
+              <p className="small turn-error">
+                <span className="chip chip-bad">error</span> {truncate(sum.error, 280)}
+              </p>
+            )}
+            {sum.filesChanged.length > 0 && (
+              <ul className="turn-files plain mono small" data-testid="turn-files">
+                {sum.filesChanged.map((f) => (
+                  <li key={f}>{f}</li>
+                ))}
+              </ul>
+            )}
           </div>
+          <details className="turn-steps" open={!item.finished}>
+            <summary className="small muted">Show steps ({item.entries.length})</summary>
+            <div className="agent-output" data-testid="agent-output" data-role={item.role} data-phase={item.phase}>
+              {item.entries.map((e, i) => (
+                <AgentEntryView key={i} e={e} worktree={worktree} />
+              ))}
+              {item.entries.length === 0 && <div className="muted small">Waiting for output…</div>}
+            </div>
+          </details>
           {item.prompt && (
             <details className="prompt">
               <summary className="small muted">Prompt</summary>
@@ -221,9 +285,7 @@ function ItemView({ item, latestDiffId, reviewer }: { item: TimelineItem; latest
           meta={item.attempt > 1 ? `attempt ${item.attempt} · ` : undefined}
         >
           <div data-testid="gate-stage" data-stage={item.stage} data-status={item.status}>
-            {item.results.map((r, i) => (
-              <GateRow key={i} r={r} />
-            ))}
+            <GateChips results={item.results} />
             {item.results.length === 0 && <div className="muted small">No gates configured for this stage.</div>}
           </div>
         </Card>
@@ -344,7 +406,7 @@ export function Timeline({ model, reviewer }: { model: TimelineModel; reviewer?:
         <section key={s.iteration} className="tl-section" data-testid="iteration-section" data-iteration={s.iteration}>
           <h3>{iterationTitle(s.iteration)}</h3>
           {s.items.map((item) => (
-            <ItemView key={`${item.kind}-${item.id}`} item={item} latestDiffId={latestDiffId} reviewer={reviewer} />
+            <ItemView key={`${item.kind}-${item.id}`} item={item} latestDiffId={latestDiffId} reviewer={reviewer} worktree={model.worktree} />
           ))}
         </section>
       ))}

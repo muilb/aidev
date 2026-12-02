@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
 import { agentName, errorHint, KNOWN_REASONS, formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
-import { applyEvent, applyEvents, emptyTimeline, latestDiff } from './timeline';
+import { applyEvent, applyEvents, emptyTimeline, latestDiff, relativePath, summarizeTurn } from './timeline';
 import type { WireEvent } from './types';
 
 let n = 0;
@@ -152,5 +152,43 @@ describe('reviewer labelling (AIDEV_REVIEWER)', () => {
     const items = m.sections.flatMap((s) => s.items).filter((i) => i.kind === 'review');
     expect(items).toHaveLength(1);
     expect((items[0] as { providerId?: string }).providerId).toBe('claude');
+  });
+});
+
+describe('turn summary', () => {
+  it('counts tool calls by name, blocked separately, and shortens paths', () => {
+    n = 0;
+    const wt = '/w/tree';
+    const agentEv = (event: Record<string, unknown>) => ev('agent_event', { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, event });
+    const events: WireEvent[] = [
+      ev('workspace_created', { branch: 'b', cwd: wt, iteration: 1 }),
+      ev('agent_prompt', { role: 'implementer', providerId: 'claude', model: 'opus', phase: 'implement', iteration: 1, prompt: 'p' }),
+    ];
+    for (let i = 0; i < 14; i++) events.push(agentEv({ type: 'tool_call', name: 'Read', input: {} }));
+    for (let i = 0; i < 6; i++) events.push(agentEv({ type: 'tool_call', name: 'Edit', input: {} }));
+    events.push(agentEv({ type: 'tool_call', name: 'Bash', input: { blocked: true, reason: 'x', input: {} } }));
+    events.push(agentEv({ type: 'file_change', path: `${wt}/src/a.ts` }), agentEv({ type: 'file_change', path: `${wt}/src/a.ts` }), agentEv({ type: 'file_change', path: '/etc/x' }));
+    events.push(agentEv({ type: 'usage', inputTokens: 10, outputTokens: 2 }), agentEv({ type: 'usage', inputTokens: 5, outputTokens: 1 }));
+    events.push(agentEv({ type: 'done', sessionId: 's', finalText: 'ok' }));
+    const m = applyEvents(emptyTimeline, events);
+    const agent = m.sections[0]!.items.find((i) => i.kind === 'agent')!;
+    if (agent.kind !== 'agent') throw new Error('no agent');
+    expect(agent.model).toBe('opus');
+    expect(m.worktree).toBe(wt);
+    const s = summarizeTurn(agent, m.worktree);
+    expect(s.toolCounts).toEqual({ Read: 14, Edit: 6 });
+    expect(s.blockedCount).toBe(1);
+    expect(s.filesChanged).toEqual(['src/a.ts', '/etc/x']);
+    expect(s.usage).toEqual({ inputTokens: 15, outputTokens: 3 });
+    expect(s.finalText).toBe('ok');
+    expect(s.error).toBeUndefined();
+  });
+
+  it('relativePath only shortens paths inside the worktree', () => {
+    expect(relativePath('/w/tree/a/b.ts', '/w/tree')).toBe('a/b.ts');
+    expect(relativePath('/w/tree/a', '/w/tree/')).toBe('a');
+    expect(relativePath('/w/treex/a', '/w/tree')).toBe('/w/treex/a');
+    expect(relativePath('/other/a', '/w/tree')).toBe('/other/a');
+    expect(relativePath('/w/tree/a')).toBe('/w/tree/a');
   });
 });

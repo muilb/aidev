@@ -1,5 +1,6 @@
 import type { AgentChoicePayload } from './models';
 import type { ResumeBody } from './resume';
+import type { Slots } from './sessions';
 import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
@@ -45,6 +46,7 @@ export function auditQueryString(f: Record<string, string | number | undefined>)
 }
 
 export const api = {
+  slots: () => request<Slots>('/api/slots'),
   meta: () => request<Meta>('/api/meta'),
   projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),
   addProject: (path: string, name?: string) => post<{ project: Project }>('/api/projects', { path, ...(name ? { name } : {}) }).then((r) => r.project),

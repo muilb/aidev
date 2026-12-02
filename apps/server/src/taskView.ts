@@ -1,6 +1,7 @@
 import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Task } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
+import { guessLastActive, stepsFor, type SummaryStep } from './summary.js';
 import type { SettingsStore } from './settings.js';
 
 export type AgentSource = 'task' | 'settings' | 'env' | 'default';
@@ -63,6 +64,8 @@ export interface TaskView extends Task {
   /** B-023: `#seq` of the task this one was forked from (`forkedFrom` is its id, `forkPoint` the commit sha); null = not a fork. */
   forkedFromSeq: number | null;
   resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
+  /** B-030: the stepper of the summary (same shape, `stepsFor`), computed from state/plan/iteration only (no audit read). For FAILED/STOPPED the failed step is a guess (`guessLastActive`). */
+  steps: SummaryStep[];
 }
 
 export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined }): Promise<TaskView> {
@@ -91,5 +94,6 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
+    steps: stepsFor(task.state, guessLastActive(task), task.approvePlan, task.iteration),
   };
 }

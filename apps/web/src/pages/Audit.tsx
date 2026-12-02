@@ -81,9 +81,9 @@ export function AuditPage() {
 
       <div className="card form-row" data-testid="audit-filters">
         <label>
-          <span>Task</span>
+          <span>Session</span>
           <select data-testid="audit-task-filter" value={taskId} onChange={(e) => reset(setTaskId)(e.target.value)}>
-            <option value="">All tasks</option>
+            <option value="">All sessions</option>
             {tasks.data?.map((t) => (
               <option key={t.id} value={t.id}>
                 #{t.seq} {truncate(t.description.split('\n')[0] ?? '', 40)}
@@ -121,7 +121,7 @@ export function AuditPage() {
               <tr>
                 <th>#</th>
                 <th>Time</th>
-                <th>Task</th>
+                <th>Session</th>
                 <th>Actor</th>
                 <th>Type</th>
                 <th>Payload</th>

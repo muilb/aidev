@@ -114,7 +114,7 @@ export function HarnessPage() {
       <ErrorNote error={stats.error} />
       <ErrorNote error={defs.error} />
       {stats.loading && !stats.data && <p className="muted">Loading...</p>}
-      {loaded && rows.length === 0 && <Empty>No gate is configured or has run yet. Add gates to .aidev/gates.yaml and run a task.</Empty>}
+      {loaded && rows.length === 0 && <Empty>No gate is configured or has run yet. Add gates to .aidev/gates.yaml and run a session.</Empty>}
       {projectIds.map((pid) => {
         const list = byProject.get(pid) ?? [];
         const defError = defErrors.get(pid);

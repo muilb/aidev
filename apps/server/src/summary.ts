@@ -64,6 +64,44 @@ function countPatch(patch: string): { additions: number; deletions: number } {
   return { additions, deletions };
 }
 
+/**
+ * Stepper from the state alone: everything before the current position is done, everything after is pending.
+ * `lastActive` is the last non-terminal state (only used when `state` is terminal: it is the step that failed).
+ */
+export function stepsFor(state: string, lastActive: string, approvePlan: boolean, iteration: number): SummaryStep[] {
+  const terminal = TERMINAL.has(state);
+  let pos: number;
+  if (state === 'PR_CREATED') pos = STEP_KEYS.length;
+  else {
+    const key = STATE_STEP[terminal ? lastActive : state];
+    pos = key ? STEP_KEYS.indexOf(key) : -1;
+  }
+  return STEP_KEYS.map((key, i) => {
+    let status: StepStatus;
+    if (i < pos) status = 'done';
+    else if (i > pos) status = 'pending';
+    else if (terminal) status = 'failed'; // the step the task ended in (FAILED or STOPPED)
+    else status = key === 'approval' || state === 'AWAITING_PR_APPROVAL' ? 'waiting' : 'running';
+    if (key === 'approval' && !approvePlan) status = 'skipped';
+    const hasIter = key === 'implement' || key === 'gates' || key === 'review';
+    return { key, status, iteration: hasIter && status !== 'pending' && iteration > 0 ? iteration : null };
+  });
+}
+
+/**
+ * B-030: best guess of `lastActive` for a FAILED/STOPPED task without reading its audit log (the list must stay cheap).
+ * Exact for every non-terminal state; for terminal ones it is inferred from the plan, the round counter and `endReason`.
+ */
+export function guessLastActive(t: { state: string; plan: string | null; iteration: number; endReason: string | null }): string {
+  if (!TERMINAL.has(t.state)) return t.state;
+  if (t.endReason === 'pr_error' || t.endReason === 'pr_rejected') return 'AWAITING_PR_APPROVAL';
+  if (t.plan === null) return 'PLANNING';
+  if (t.iteration === 0) return 'IMPLEMENTING';
+  if (t.endReason === 'gate_env_error') return 'G1';
+  if (t.endReason === 'max_iterations' || t.endReason === 'stuck' || t.endReason === 'review_parse_error' || t.endReason === 'model_unavailable') return 'REVIEWING';
+  return 'IMPLEMENTING';
+}
+
 export function buildSummary(events: SummaryEvent[]): TaskSummary {
   let approvePlan = true;
   let state = 'CREATED';
@@ -132,24 +170,7 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
     }
   }
 
-  // ---- steps: everything before the current position is done, everything after is pending.
-  const terminal = TERMINAL.has(state);
-  let pos: number;
-  if (state === 'PR_CREATED') pos = STEP_KEYS.length;
-  else {
-    const key = STATE_STEP[terminal ? lastActive : state];
-    pos = key ? STEP_KEYS.indexOf(key) : -1;
-  }
-  const steps: SummaryStep[] = STEP_KEYS.map((key, i) => {
-    let status: StepStatus;
-    if (i < pos) status = 'done';
-    else if (i > pos) status = 'pending';
-    else if (terminal) status = 'failed'; // the step the task ended in (FAILED or STOPPED)
-    else status = key === 'approval' || state === 'AWAITING_PR_APPROVAL' ? 'waiting' : 'running';
-    if (key === 'approval' && !approvePlan) status = 'skipped';
-    const hasIter = key === 'implement' || key === 'gates' || key === 'review';
-    return { key, status, iteration: hasIter && status !== 'pending' && iteration > 0 ? iteration : null };
-  });
+  const steps = stepsFor(state, lastActive, approvePlan, iteration);
 
   // ---- tokens
   const sum = (role: Role): Tokens =>

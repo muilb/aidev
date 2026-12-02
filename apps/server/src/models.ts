@@ -1,7 +1,7 @@
 import type { AgentProviderId, AppSettings } from './settings.js';
 import { AGENT_PROVIDERS } from './settings.js';
 
-/** Suggested models only (B-008, D-102): users can add any model id; nothing here is validated against a provider. */
+/** Suggested models only (B-008, D-104): users can add any model id; nothing here is validated against a provider. */
 export interface ModelRef {
   provider: AgentProviderId;
   model: string;
@@ -9,7 +9,7 @@ export interface ModelRef {
 
 /**
  * Starting catalog. Every id has a source inside this repo or the installed SDK type definitions
- * (neither installed SDK exposes a static list; see D-102). Add or remove entries freely.
+ * (neither installed SDK exposes a static list; see D-104). Add or remove entries freely.
  */
 export const MODEL_CATALOG: readonly ModelRef[] = [
   // claude-agent-sdk sdk.d.ts, `Options.model` doc: "Examples: 'claude-sonnet-5', 'claude-opus-4-8', 'claude-fable-5'"

@@ -8,7 +8,8 @@ export {
   parseGatesConfig,
   type GatesConfig,
 } from './config.js';
-export { ScriptGateRunner, ScriptGateSession, type ScriptGateRunnerOptions } from './runner.js';
+export { ScriptGateRunner, ScriptGateSession, defaultMaxParallel, gateBatches, type ScriptGateRunnerOptions } from './runner.js';
+export { GateResultCache, DEFAULT_GATE_CACHE_ENTRIES, gateCache, gateCacheKey, type GateCacheContext } from './cache.js';
 export {
   runScriptGate,
   parseGateStdout,
@@ -72,6 +73,6 @@ export {
   type FixtureKind,
 } from './selfTest.js';
 export { globMatch, matchesAny } from './glob.js';
-export { KeyedMutex, LockAbortedError, PROJECT_LOCK, gateLockKey, gateLocks, withLock, type LockRelease, type LockedResult } from './locks.js';
+export { KeyedMutex, LockAbortedError, PROJECT_LOCK, acquireGateLocks, gateLockKey, gateLocks, withLock, type HeldGateLock, type LockRelease, type LockedResult } from './locks.js';
 export { BUILTIN_PREFIX, builtinGateNames, findBuiltinGate, hashBuiltinGate, runBuiltinGate, validateBuiltinUse } from './builtinGates.js';
 export type { BuiltinGate, BuiltinOutcome, BuiltinRunContext } from './builtinCore.js';

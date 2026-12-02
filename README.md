@@ -384,6 +384,8 @@ loop:
 | `gates.pre_pr.max_diff_lines` | nguyên ≥ 0 | Không có key = không giới hạn |
 | `loop.max_iterations` | nguyên > 0 | Giá trị của task ghi đè (D-23) |
 
+Mỗi gate còn nhận (B-044): `lock: <tên>` (khóa theo project giữa các session; gate `full` mặc định `project`, gate `quick` không khóa), `parallel: true` (các gate `parallel` liền nhau chạy đồng thời, kết quả giữ thứ tự khai báo) và `cache_inputs: [glob]`. Khóa cache = nội dung các file khớp glob + định nghĩa gate + `scriptHash` + `base_ref` và `changed_files` của ngữ cảnh; chỉ kết quả `pass` được cache (kết quả lấy lại có `cached: true`). `plan` và `review` **không** nằm trong khóa: gate đọc hai trường này từ `AIDEV_CONTEXT` không được khai `cache_inputs`.
+
 ### Hợp đồng của gate
 
 **Exit code** quyết định kết quả (trường `status` trong JSON bị bỏ qua, D-50):

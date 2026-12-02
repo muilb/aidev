@@ -1,9 +1,11 @@
 import type { Finding } from '../types.js';
-import type { Decider, FindingResolution, SkillChoice, SkillOption } from '../decider/types.js';
+import type { Decider, FindingResolution, FlowChoice, FlowOption, SkillChoice, SkillOption } from '../decider/types.js';
 
 export interface FakeDeciderOptions {
   /** Skill to choose; default: the first option (FallbackDecider-like). May throw to simulate a Decider failure. */
   chooseSkill?: (options: SkillOption[], taskDescription: string) => string;
+  /** Flow to choose; default: `defaultFlow` or `standard` (FallbackDecider-like). May throw to simulate a Decider failure. */
+  chooseFlow?: (options: FlowOption[], taskDescription: string, defaultFlow?: string) => string;
   /** Default: every finding resolved — the FallbackDecider rule (D-05). May throw to simulate a Decider failure. */
   isResolved?: (finding: Finding) => boolean;
 }
@@ -12,6 +14,7 @@ export interface FakeDeciderOptions {
 export class FakeDecider implements Decider {
   readonly id = 'fake' as const;
   readonly resolutionCalls: Finding[] = [];
+  readonly flowCalls: { options: FlowOption[]; defaultFlow?: string; signal?: AbortSignal }[] = [];
   readonly signals: (AbortSignal | undefined)[] = [];
 
   constructor(private readonly options: FakeDeciderOptions = {}) {}
@@ -20,6 +23,13 @@ export class FakeDecider implements Decider {
     this.signals.push(input.signal);
     const skill = this.options.chooseSkill?.(input.options, input.taskDescription) ?? input.options[0]?.name ?? '';
     return { skill, source: 'fallback' };
+  }
+
+  async chooseFlow(input: { taskDescription: string; options: FlowOption[]; defaultFlow?: string; signal?: AbortSignal }): Promise<FlowChoice> {
+    // Not in `signals`: that list counts chooseSkill/isFindingResolved calls (D-40 test).
+    this.flowCalls.push({ options: input.options, signal: input.signal, ...(input.defaultFlow ? { defaultFlow: input.defaultFlow } : {}) });
+    const flow = this.options.chooseFlow?.(input.options, input.taskDescription, input.defaultFlow) ?? input.defaultFlow ?? 'standard';
+    return { flow, source: 'fallback' };
   }
 
   async isFindingResolved(input: {

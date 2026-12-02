@@ -115,6 +115,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       workspace: providers.fakeMode ? new FakeModeWorkspace({ home: aidevHome(env) }) : new GitWorkspace({ home: aidevHome(env) }),
       decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
+      allowFlowsWithoutReview: () => settings.get().allowFlowsWithoutReview,
   };
   const saved = settings.get();
   const orchestrator = new Orchestrator(deps, {

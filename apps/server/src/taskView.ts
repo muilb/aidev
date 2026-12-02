@@ -62,6 +62,8 @@ export interface TaskView extends Task {
   effectiveMaxIterations: number;
   /** B-007: provider/model/effort each role runs with, with the source of every field. */
   effectiveAgents: EffectiveAgents;
+  /** B-054: the flow the task runs: `override` (`flowDef` holds it), else the stored name, else `standard`. A queued task left to the Decider shows `standard` until it starts. */
+  flow: string;
   /**
    * B-021: why the task cannot be resumed into each state (a ResumeBlocker code), null = allowed.
    * From Orchestrator.resumeCheck: synchronous, so it does not check `head_changed`/`empty_diff`
@@ -100,6 +102,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env, skill),
+    flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
     steps: stepsFor(task.state, guessLastActive(task), task.approvePlan, task.iteration),

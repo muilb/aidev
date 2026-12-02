@@ -246,6 +246,7 @@ export class Orchestrator {
       forkedFrom: src.id,
       forkPoint: sha,
       flow: src.flow,
+      flowDef: src.flowDef,
     });
   }
 

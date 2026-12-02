@@ -50,6 +50,8 @@ export interface Task {
   forkPoint: string | null;
   /** Name of the flow the task runs (B-051, D-123); null = `standard`. */
   flow: string | null;
+  /** JSON of a flow definition given at creation (B-054); wins over `flow` when set. */
+  flowDef: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -71,6 +73,8 @@ export interface NewTaskInput {
   forkPoint?: string | null;
   /** Flow name (B-051); omitted / null = `standard`. Resolved when the run starts, not checked here. */
   flow?: string | null;
+  /** JSON of a full flow definition (B-054), already validated by the caller. */
+  flowDef?: string | null;
 }
 
 export type TaskPatch = Partial<
@@ -81,6 +85,8 @@ export type TaskPatch = Partial<
     | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'
     // Raised cap given with a resume (B-020).
     | 'maxIterations'
+    // Flow the Decider chose at run start (B-054).
+    | 'flow'
   >
 >;
 
@@ -119,6 +125,7 @@ interface TaskRow {
   forked_from: string | null;
   fork_point: string | null;
   flow: string | null;
+  flow_def: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -154,6 +161,7 @@ function toTask(r: TaskRow): Task {
     forkedFrom: r.forked_from,
     forkPoint: r.fork_point,
     flow: r.flow,
+    flowDef: r.flow_def,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -166,7 +174,7 @@ function toTask(r: TaskRow): Task {
 const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
   state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
   implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-  implementer_session_id, base_ref, forked_from, fork_point, flow, created_at, updated_at`;
+  implementer_session_id, base_ref, forked_from, fork_point, flow, flow_def, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -185,6 +193,7 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   reviewerProvider: 'reviewer_provider',
   reviewerModel: 'reviewer_model',
   reviewerEffort: 'reviewer_effort',
+  flow: 'flow',
 };
 
 export class ProjectStore {
@@ -235,8 +244,8 @@ export class TaskStore {
       .prepare(
         `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
            implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-           forked_from, fork_point, flow, state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+           forked_from, fork_point, flow, flow_def, state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -256,6 +265,7 @@ export class TaskStore {
         input.forkedFrom ?? null,
         input.forkPoint ?? null,
         input.flow ?? null,
+        input.flowDef ?? null,
         now,
         now,
       );

@@ -1,8 +1,9 @@
-import { AgentsConfigError, loadAgents, type Project, type Skill, type Task, GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, FlowsConfigError, loadAgents, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { flowErrors, flowSummary, unknownFlowGates } from './flows.js';
 import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { defaultAgents } from './agents.js';
@@ -40,6 +41,9 @@ const CreateTaskBody = z.object({
   // B-007: per-task agents; validated by parseAgentDefault (same rules as Settings, D-101).
   implementer: z.record(z.string(), z.unknown()).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
+  // B-054: a flow by name, or a whole definition for this task; not both.
+  flow: z.string().trim().min(1).nullish(),
+  flowOverride: z.record(z.string(), z.unknown()).nullish(),
 });
 const ResumeBody = z.object({
   from: z.enum(['REVIEWING', 'IMPLEMENTING']),
@@ -195,6 +199,44 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return null;
   };
 
+  /**
+   * B-054: the flow a new task asked for. `flow` (a name) is loaded from the repo's working directory (D-102: built-in, global,
+   * project), `flowOverride` is validated with parseFlow; both are then checked for gate names gates.yaml does not know.
+   * Neither: nothing stored, the Decider chooses when the task runs. Problems are a 400 body `{error, issues?}`.
+   */
+  const resolveFlowChoice = async (
+    body: { flow?: string | null; flowOverride?: Record<string, unknown> | null },
+    repoPath: string,
+    chosenSkill: Skill | undefined,
+  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] } }> => {
+    const none = { flow: null, flowDef: null };
+    if (body.flow && body.flowOverride) return { ...none, reply: { error: 'send either flow or flowOverride, not both' } };
+    if (!body.flow && !body.flowOverride) return none;
+    const allowFlowsWithoutReview = settings.get().allowFlowsWithoutReview;
+    let def: FlowDefinition;
+    if (body.flow) {
+      try {
+        def = await loadFlow(body.flow, { env: ctx.env, repoPath, allowFlowsWithoutReview });
+      } catch (e) {
+        if (e instanceof FlowsConfigError) return { ...none, reply: { error: `flow "${body.flow}" is unknown or invalid`, issues: e.issues } };
+        throw e;
+      }
+    } else {
+      const r = parseFlow(body.flowOverride, 'flowOverride', { allowFlowsWithoutReview });
+      if (!r.flow) return { ...none, reply: { error: 'invalid flowOverride', issues: r.issues } };
+      def = r.flow;
+    }
+    let unknown: FlowIssue[];
+    try {
+      unknown = await unknownFlowGates(def, repoPath, chosenSkill ? [chosenSkill] : await skills.list(repoPath));
+    } catch (e) {
+      if (e instanceof GatesConfigError) return { ...none, reply: { error: e.message } };
+      throw e;
+    }
+    if (unknown.length > 0) return { ...none, reply: { error: 'the flow uses gates that are not defined', issues: unknown } };
+    return body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) };
+  };
+
   app.post('/api/tasks', async (req, reply) => {
     const body = parseBody(CreateTaskBody, req.body);
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
@@ -202,6 +244,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
     const chosenSkill = skill ? await skills.get(skill, projects.get(body.projectId)!.path) : undefined;
     if (skill && !chosenSkill) throw new HttpError(400, `unknown skill: ${skill}`);
+    const flowChoice = await resolveFlowChoice(body, projects.get(body.projectId)!.path, chosenSkill);
+    if (flowChoice.reply) return reply.code(400).send(flowChoice.reply);
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
     // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
@@ -223,6 +267,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       reviewerProvider: rev.provider,
       reviewerModel: rev.model,
       reviewerEffort: rev.effort,
+      flow: flowChoice.flow,
+      flowDef: flowChoice.flowDef,
     });
     // Recorded right after creation (still synchronous, so before the task's first event).
     if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
@@ -359,6 +405,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { projectId } = req.query;
     if (projectId && !projects.get(projectId)) throw new HttpError(404, 'project not found');
     return queryGateStats(db, { projectId: projectId || undefined, minRuns: intParam(req.query.minRuns, DEFAULT_NEVER_FAILED_MIN_RUNS, 1, 100000) });
+  });
+
+  /**
+   * B-054: flows = built-in ∪ ~/.aidev/flows ∪ <repo>/.aidev/flows (working directory, D-102/D-128; the task itself reads the committed
+   * copy). `errors` lists the invalid files; such a name is absent from `flows` (never silently replaced).
+   */
+  app.get<{ Querystring: { projectId?: string } }>('/api/flows', async (req) => {
+    const { projectId } = req.query;
+    const project = projectId ? projects.get(projectId) : undefined;
+    if (projectId && !project) throw new HttpError(404, 'project not found');
+    const r = await loadFlows({ env: ctx.env, repoPath: project?.path, allowFlowsWithoutReview: settings.get().allowFlowsWithoutReview });
+    return { flows: r.flows.map(flowSummary), errors: flowErrors(r.errors) };
   });
 
   /** B-065 (Q9b, read-only): roster = Settings defaults ∪ ~/.aidev/agents.yaml ∪ <repo>/.aidev/agents.yaml, the latter read from the working directory (D-102). Invalid file → 422 with per-field issues. */

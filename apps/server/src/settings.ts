@@ -36,6 +36,8 @@ export interface AppSettings {
   maxPerProject: number;
   /** Agent turns at the same time per provider id, e.g. `{claude: 1}`; a provider without an entry is unlimited (B-026). */
   providerConcurrency: Record<string, number>;
+  /** Accept flows with `review: none` (B-054, D-121c); default off. */
+  allowFlowsWithoutReview: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -47,6 +49,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxParallel: 2,
   maxPerProject: 1,
   providerConcurrency: {},
+  allowFlowsWithoutReview: false,
 };
 
 /** Upper bound of maxParallel, maxPerProject and each providerConcurrency entry. */
@@ -152,6 +155,10 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     if (r.error) return { error: r.error };
     out.providerConcurrency = r.value!;
   }
+  if (p.allowFlowsWithoutReview !== undefined) {
+    if (typeof p.allowFlowsWithoutReview !== 'boolean') return { error: 'allowFlowsWithoutReview must be a boolean' };
+    out.allowFlowsWithoutReview = p.allowFlowsWithoutReview;
+  }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
     const list = [...new Set((p.denylist as string[]).map((x) => x.trim()).filter((x) => x !== ''))];
@@ -223,6 +230,7 @@ export class SettingsStore {
           const parsed = parseProviderConcurrency(v);
           if (parsed.value) s.providerConcurrency = parsed.value;
         }
+        if (r.key === 'allowFlowsWithoutReview' && typeof v === 'boolean') s.allowFlowsWithoutReview = v;
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {
         // ignore a corrupt row; the default applies

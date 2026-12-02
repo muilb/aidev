@@ -482,3 +482,18 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .flow-chip-detail { color: var(--muted); font-size: 0.75rem; }
 .flow-chip-back { color: var(--muted); font-size: 0.75rem; }
 .flow-chip-issue { color: var(--bad); font-size: 0.75rem; max-width: 22ch; }
+.board-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .board-grid { grid-template-columns: 1fr; } }
+.board-rows, .board-events, .board-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.board-row, .board-event { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.board-row-head, .board-event-head, .board-event-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.board-row-title { color: var(--text); text-decoration: none; margin-right: auto; }
+.board-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.board-step { padding: 3px 10px; border-radius: 6px; font-size: 0.8rem; background: var(--surface-2); color: var(--muted); border: 1px solid transparent; }
+.board-step.step-done { color: var(--ok); background: var(--ok-bg); }
+.board-step.step-failed { color: var(--bad); background: var(--bad-bg); }
+.board-step.step-waiting { color: var(--wait); background: var(--wait-bg); }
+.board-step.step-running { color: var(--run); background: var(--run-bg); }
+.board-step.current { font-weight: 700; border-color: currentColor; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px currentColor; }
+.board-event-files { list-style: none; margin: 0; padding: 0; }
+.board-log li { font-size: 0.85rem; }

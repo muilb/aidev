@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { depLabel } from '../lib/board';
 import { Empty, ErrorNote, Page, StateBadge } from '../components';
 import { useLoad, useTaskListEvents } from '../hooks';
 import { NeedsYouItem } from '../NeedsYou';
@@ -112,6 +113,11 @@ export function TasksPage() {
                         </td>
                         <td>
                           <StateBadge state={t.state} label={outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })} testId="task-row-state" />
+                          {depLabel(t) && (
+                            <div className="muted small" data-testid="task-row-dep">
+                              {depLabel(t)}
+                            </div>
+                          )}
                         </td>
                         <td className="muted small">{formatDateTime(t.createdAt)}</td>
                       </tr>

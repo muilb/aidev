@@ -9,6 +9,7 @@ import { applySlotsEvent, needsYou, recentSessions, sessionDotTone, sessionTitle
 /** `nav-new-task` is the "New session" button (B-029: route and testids kept). */
 const NAV = [
   { to: '/', label: 'Sessions', id: 'nav-tasks', end: true },
+  { to: '/board', label: 'Live board', id: 'nav-board', end: false },
   { to: '/projects', label: 'Projects', id: 'nav-projects', end: false },
   { to: '/audit', label: 'Audit', id: 'nav-audit', end: false },
   { to: '/skills', label: 'Skills', id: 'nav-skills', end: false },

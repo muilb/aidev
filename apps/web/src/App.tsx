@@ -1,4 +1,5 @@
 import { Route, Routes } from 'react-router-dom';
+import { BoardPage } from './pages/Board';
 import { AuditPage } from './pages/Audit';
 import { HarnessPage } from './pages/Harness';
 import { NewTaskPage } from './pages/NewTask';
@@ -19,6 +20,7 @@ export function App() {
           <Route path="/new" element={<NewTaskPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/tasks/:id" element={<TaskDetailPage />} />
+          <Route path="/board" element={<BoardPage />} />
           <Route path="/audit" element={<AuditPage />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/harness" element={<HarnessPage />} />

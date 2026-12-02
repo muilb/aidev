@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { depLabel } from '../lib/board';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
 import { Inspector } from '../Inspector';
@@ -252,6 +253,12 @@ export function TaskDetailPage() {
           {model.warnings.map((w, i) => (
             <div key={i}>⚠️ {inlineCode(w)}</div>
           ))}
+        </div>
+      )}
+      {depLabel(t) && (
+        <div className="alert alert-wait" data-testid="task-dep-note">
+          {depLabel(t)}
+          {t.paused ? ': this session is paused at a step boundary and continues when they reach a PR.' : '.'}
         </div>
       )}
       {t.queued && <div className="alert alert-wait">Queued: all parallel slots are busy. This session starts when one frees up.</div>}

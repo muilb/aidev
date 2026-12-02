@@ -1,6 +1,7 @@
 import type { AgentChoicePayload } from './models';
 import type { FlowDetailWire, FlowDraft, FlowsResult } from './flow';
 import type { ResumeBody } from './resume';
+import type { BoardData, DecideAction } from './board';
 import type { Slots } from './sessions';
 import type { AuditRow, DryRunResult, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
@@ -47,6 +48,10 @@ export function auditQueryString(f: Record<string, string | number | undefined>)
 }
 
 export const api = {
+  /** B-062 / D-138 */
+  board: (projectId?: string) => request<BoardData>(`/api/board${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  /** B-058 / D-137: 409 `stack_started` carries `hint: 'fork'`. */
+  decideCrossEvent: (id: number, body: { action: DecideAction; first?: string }) => post(`/api/cross-events/${id}/decide`, body),
   slots: () => request<Slots>('/api/slots'),
   meta: () => request<Meta>('/api/meta'),
   projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),

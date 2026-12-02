@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { api } from './lib/api';
+import { isBoardEvent } from './lib/board';
 import { shouldReconnectStream } from './lib/streamReconnect';
 import { applyEvents, emptyTimeline, type TimelineModel } from './lib/timeline';
 import type { WireEvent } from './lib/types';
@@ -69,6 +70,32 @@ export function useTaskListEvents(onChange: () => void, onSlots?: (ev: unknown) 
         slotsCb.current(ev);
         return;
       }
+      clearTimeout(timer);
+      timer = setTimeout(() => cb.current(), 150);
+    };
+    return () => {
+      clearTimeout(timer);
+      es.close();
+    };
+  }, []);
+}
+
+/** Calls `onChange` (debounced) when the global stream reports something the Live board shows (B-062). */
+export function useBoardEvents(onChange: () => void): void {
+  const cb = useRef(onChange);
+  cb.current = onChange;
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/events');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    es.onmessage = (m) => {
+      let ev: { type?: string };
+      try {
+        ev = JSON.parse(m.data) as { type?: string };
+      } catch {
+        return;
+      }
+      if (!isBoardEvent(ev)) return;
       clearTimeout(timer);
       timer = setTimeout(() => cb.current(), 150);
     };

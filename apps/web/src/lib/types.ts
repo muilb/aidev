@@ -57,8 +57,21 @@ export interface Task {
   forkedFromSeq: number | null;
   forkPoint: string | null;
   baseRef: string | null;
+  /** B-058: tasks this one depends on (`after` = start after their PR; `stack` = based on their commits). */
+  dependsOn?: { dependsOn: string; kind: 'after' | 'stack' }[];
+  /** B-058: dependencies that have not reached PR_CREATED yet: why a queued task has not started or a running one is paused. */
+  waitingOn?: WaitingOnRef[];
+  /** B-058: running but held at a step boundary until `waitingOn` is empty. */
+  paused?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WaitingOnRef {
+  taskId: string;
+  seq: number;
+  state: string;
+  kind: 'after' | 'stack';
 }
 
 export type AgentSource = 'task' | 'skill' | 'settings' | 'env' | 'default';

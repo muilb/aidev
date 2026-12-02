@@ -73,6 +73,22 @@ describe('flow schema and roster (B-066)', () => {
     expect(flowAgentIssues(await quickWith(undefined, 'rogue'), roster, 'q')).toEqual([]); // reviewing is read-only anyway
   });
 
+  it('flowAgentIssues: a non-Claude writing agent on a plan step, and a provider that refuses the step phase (copilot on a writing step)', async () => {
+    const roster: ResolvedAgent[] = [
+      { name: 'rogue', provider: 'codex', access: 'write', source: 'global' },
+      { name: 'pilot', provider: 'copilot', access: 'read', source: 'global' },
+      { name: 'auditor', provider: 'codex', access: 'read', source: 'global' },
+    ];
+    const std = await loadFlow('standard');
+    const withPlan = (agent: string) => ({ ...std, steps: std.steps.map((s) => (s.kind === 'plan' ? { ...s, agent } : s)) }) as FlowDefinition;
+    expect(flowAgentIssues(withPlan('rogue'), roster, 's')).toEqual([{ file: 's', path: 'steps.0.agent', message: expect.stringContaining('only claude') }]);
+    expect(flowAgentIssues(withPlan('auditor'), roster, 's')).toEqual([]); // a read agent plans read-only
+    expect(flowAgentIssues(withPlan('pilot'), roster, 's')).toEqual([]); // copilot runs the plan phase
+    const onImplement = flowAgentIssues(await quickWith('pilot'), roster, 'q');
+    expect(onImplement).toEqual([{ file: 'q', path: 'steps.0.agent', message: expect.stringContaining('does not support the implement phase') }]);
+    expect(flowAgentIssues(await quickWith(undefined, 'pilot'), roster, 'q')).toEqual([]); // copilot reviews
+  });
+
   it('loadRoster: built-in flow agents < Settings defaults < global file < project file (working dir or base text)', async () => {
     const home = tempDir();
     const repo = tempDir();
@@ -196,6 +212,29 @@ describe('flow steps with agents through the orchestrator (B-066)', () => {
     expect(asked).toContain('reviewer:codex');
     expect(t2).toMatchObject({ state: 'FAILED', endReason: 'max_iterations' });
     expect(events(x, t2.id, 'step_guard_failed')).toHaveLength(0);
+  });
+});
+
+describe('roster agent providers are resolved per role (B-066 review)', () => {
+  it('the same agent on an implement and a review step is resolved once as implementer and once as reviewer', async () => {
+    const asked: string[] = [];
+    const reviewerProvider = new FakeProvider({ phases: { review: PASS } });
+    const x = harness(
+      {
+        provider: { phases: { implement: WRITE, review: PASS } },
+        resolveProvider: (role, id) => {
+          asked.push(`${role}:${id ?? '-'}`);
+          return role === 'reviewer' ? reviewerProvider : x.implementer;
+        },
+      },
+      'agents:\n  dual: { provider: claude, access: write }\n',
+    );
+    const task = await x.run({ flowDef: JSON.stringify(await quickWith('dual', 'dual')) });
+    expect(task.state).toBe('PR_CREATED');
+    expect(asked).toContain('implementer:claude');
+    expect(asked).toContain('reviewer:claude');
+    expect(reviewerProvider.calls.map((c) => c.phase)).toEqual(['review']);
+    expect(x.implementer.calls.map((c) => c.phase)).toEqual(['implement']);
   });
 });
 

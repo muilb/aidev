@@ -185,7 +185,7 @@ interface RunContext {
   rebasedRound?: RoundDiff;
   /** B-066: the roster, loaded only when the flow names an agent (by name). */
   roster?: Map<string, ResolvedAgent>;
-  /** B-066: provider and (writing/plan steps) session of each roster agent used in this run. */
+  /** B-066: provider of each roster agent used in this run, keyed `${role}:${name}` (the same agent may plan and review); session (writing/plan steps) by name. */
   agentProviders?: Record<string, AgentProvider>;
   agentSessions?: Record<string, string>;
   /** B-066: hashes of the repro files (null = absent); a `fix` step must leave them as they are. */
@@ -1361,12 +1361,14 @@ export class TaskRunner {
   }
 
   /**
-   * B-066: the provider of a roster agent (cached by name for the run). Resolved by the agent's own provider id: in the step's role,
+   * B-066: the provider of a roster agent (cached by role and name for the run: an agent used on a plan/writing step and on a review
+   * step is resolved once per role). Resolved by the agent's own provider id: in the step's role,
    * except that a read-only non-Claude agent on a plan/writing step is looked up among the reviewers (the read-only providers; only
    * Claude implements, Q15). Without a resolver (tests, fake mode) the step role's provider runs it.
    */
   private agentProvider(ctx: RunContext, role: AgentRole, agent: ResolvedAgent): AgentProvider {
-    const cached = ctx.agentProviders?.[agent.name];
+    const key = `${role}:${agent.name}`;
+    const cached = ctx.agentProviders?.[key];
     if (cached) return cached;
     let provider: AgentProvider;
     if (this.deps.resolveProvider) {
@@ -1379,7 +1381,7 @@ export class TaskRunner {
     } else {
       provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
     }
-    ctx.agentProviders = { ...ctx.agentProviders, [agent.name]: provider };
+    ctx.agentProviders = { ...ctx.agentProviders, [key]: provider };
     return provider;
   }
 

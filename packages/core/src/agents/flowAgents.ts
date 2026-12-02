@@ -1,10 +1,21 @@
 /**
  * Agents of flow steps (B-066): the roster a task runs with and the check that every `agent` a flow names exists in it.
  */
-import type { FlowDefinition, FlowIssue } from '../flows/schema.js';
+import type { FlowDefinition, FlowIssue, StepKind } from '../flows/schema.js';
 import { WRITE_STEP_KINDS } from '../flows/schema.js';
 import { AgentsConfigError, loadAgents, parseAgentsYaml } from './loader.js';
-import type { AgentConfig, ResolvedAgent } from './types.js';
+import type { AgentConfig, AgentProviderName, ResolvedAgent } from './types.js';
+
+/** The agent phase a step runs (D-26 marker): plan, implement (every writing step) or review. */
+type StepPhase = 'plan' | 'implement' | 'review';
+function stepPhase(kind: StepKind): StepPhase | undefined {
+  if (kind === 'plan') return 'plan';
+  if (kind === 'review') return 'review';
+  return WRITE_STEP_KINDS.includes(kind) ? 'implement' : undefined;
+}
+
+/** Phases a provider refuses outright (B-069: copilot is read-only and refuses the implement phase before spawning). */
+const UNSUPPORTED_PHASES: Partial<Record<AgentProviderName, readonly StepPhase[]>> = { copilot: ['implement'] };
 
 /**
  * Agents the built-in flows name (`bugfix`: `@tester` writes the reproduction, `@builder` the fix), present in every roster
@@ -46,8 +57,10 @@ export function flowUsesAgents(flow: FlowDefinition): boolean {
 }
 
 /**
- * Problems of the agents `flow` names against `roster`: an unknown name, or a writing step whose agent may write but is not
- * Claude (Q15: only Claude implements; a read agent on a writing step runs read-only and must change nothing).
+ * Problems of the agents `flow` names against `roster`, caught when the task is created (400) and before the first agent turn
+ * (`config_error`) instead of failing mid-run: an unknown name; an agent with `access: write` that is not Claude on a step the
+ * implementer runs (plan or writing step; Q15: only Claude implements — a read agent there runs read-only and must change
+ * nothing); a provider that refuses the step's phase (copilot cannot run a writing step).
  */
 export function flowAgentIssues(flow: FlowDefinition, roster: readonly ResolvedAgent[], file: string): FlowIssue[] {
   const byName = new Map(roster.map((a) => [a.name, a]));
@@ -57,8 +70,14 @@ export function flowAgentIssues(flow: FlowDefinition, roster: readonly ResolvedA
     if (name === undefined) return;
     const agent = byName.get(name);
     const path = `steps.${i}.agent`;
-    if (!agent) issues.push({ file, path, message: `unknown agent "${name}" (known: ${[...byName.keys()].sort().join(', ')})` });
-    else if (WRITE_STEP_KINDS.includes(s.kind) && agent.access === 'write' && agent.provider !== 'claude') {
+    if (!agent) {
+      issues.push({ file, path, message: `unknown agent "${name}" (known: ${[...byName.keys()].sort().join(', ')})` });
+      return;
+    }
+    const phase = stepPhase(s.kind);
+    if (phase && UNSUPPORTED_PHASES[agent.provider]?.includes(phase)) {
+      issues.push({ file, path, message: `agent "${name}" (${agent.provider}) cannot run a ${s.kind} step: ${agent.provider} does not support the ${phase} phase (read-only provider)` });
+    } else if ((phase === 'plan' || phase === 'implement') && agent.access === 'write' && agent.provider !== 'claude') {
       issues.push({ file, path, message: `agent "${name}" (${agent.provider}) cannot write: only claude can have access "write" (Q15)` });
     }
   });

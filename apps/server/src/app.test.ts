@@ -247,7 +247,7 @@ describe('server (fake mode)', () => {
       expect(ok.json()).toMatchObject({ source: 'global', flow: { name: 'custom' } });
       expect(readdirSync(dir)).toEqual(['custom.yaml']); // no tmp file left behind
       expect((await post('/api/flows', { flow: custom })).statusCode).toBe(409);
-      expect((await getJson('/api/flows')).flows.map((f: any) => [f.name, f.source])).toEqual([['custom', 'global'], ['standard', 'builtin']]);
+      expect((await getJson('/api/flows')).flows.map((f: any) => [f.name, f.source])).toEqual([['custom', 'global'], ['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
       // YAML text is kept verbatim (comments survive).
       const text = '# mine\n' + readFileSync(join(dir, 'custom.yaml'), 'utf8').replace('name: "custom"', 'name: "custom2"').replace('"name": "custom"', '"name": "custom2"');
       const y = await post('/api/flows', { yaml: text });

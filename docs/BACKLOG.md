@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-135**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-136**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -91,7 +91,7 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-052 | Flow `quick` và `docs` | M6 | M | B-051, B-041, B-043 | todo |
 | B-053 | Flow `bugfix` | M6 | M | B-052, B-042 | todo |
 | B-054 | API flow + chọn flow khi tạo task + Decider `chooseFlow` | M6 | M | B-051 | done |
-| B-055 | Web: chọn flow và xem các bước ở New session | M6 | M | B-054 | todo |
+| B-055 | Web: chọn flow và xem các bước ở New session | M6 | M | B-054 | done |
 | B-056 | Web: sửa flow (thêm, xóa, đổi thứ tự, `on_fail`) | M6 | M | B-055 | todo |
 | B-057 | Phát hiện hai session cùng sửa một file | M7 | M | B-028 | done |
 | B-058 | `task_deps` (after/stack) + scheduler tôn trọng phụ thuộc + API quyết định | M7 | M | B-057, B-023 | todo |
@@ -559,6 +559,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** `apps/web/src/pages/NewTask.tsx` (tách `FlowEditor.tsx`), `apps/web/src/lib/flow.ts`, `apps/server/src/routes.ts`.
 - **Nghiệm thu:** xóa bước review khỏi `standard` rồi tạo session → session không có REVIEWING; flow sai không gửi được và hiện lỗi cạnh bước.
 - **Test:** `web/lib/flow.test.ts` (thao tác sửa + validate), `server/app.test.ts`.
+
+- **Ghi chú thêm (từ B-055, cho B-056):** `lib/flow.ts` đã có `FlowWire`, `flowChips`, `mapIssues`, `flowPayload`; `api.createTask` chưa gửi `flowOverride`; `/api/flows` chỉ trả bước rút gọn — trình sửa cần định nghĩa đầy đủ (mở rộng `summarizeSteps` hoặc thêm endpoint trả flow gốc).
 
 ---
 

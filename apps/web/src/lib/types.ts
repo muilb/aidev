@@ -35,8 +35,22 @@ export interface Task {
   queued: boolean;
   /** task override > gates.yaml > app default */
   effectiveMaxIterations: number;
+  /** B-007 */
+  effectiveAgents: EffectiveAgents;
   createdAt: string;
   updatedAt: string;
+}
+
+export type AgentSource = 'task' | 'settings' | 'env' | 'default';
+export interface EffectiveAgent {
+  provider: string;
+  model: string | null;
+  effort: string | null;
+  source: { provider: AgentSource; model: AgentSource; effort: AgentSource };
+}
+export interface EffectiveAgents {
+  implementer: EffectiveAgent;
+  reviewer: EffectiveAgent;
 }
 
 export interface SkillInfo {

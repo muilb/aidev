@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-142**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-143**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -109,7 +109,7 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-070 | Web: danh sách agent ở New session + provider Copilot ở Settings | M8 | M | B-067, B-069, B-055 | todo |
 | B-071 | Web: component swimlane (Live board + tab Flow) | M8 | M | B-062, B-055 | todo |
 | B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | todo |
-| B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | todo |
+| B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | done |
 
 ## 4. Chi tiết từng item
 

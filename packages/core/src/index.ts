@@ -10,6 +10,7 @@ export * from './workspace/index.js';
 export * from './decider/index.js';
 export * from './skills/index.js';
 export * from './agents/index.js';
+export * from './flows/index.js';
 
 // Providers (fake, Claude, Codex, G0, auth status)
 export * from './providers/index.js';

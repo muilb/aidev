@@ -1,0 +1,100 @@
+/**
+ * Flow loading (B-049): built-in flows shipped in the package, then `<aidev home>/flows/*.yaml`,
+ * then `<repo>/.aidev/flows/*.yaml`; a later source wins by name.
+ */
+import { readFile, readdir } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { aidevHome } from '../paths.js';
+import type { FlowDefinition, FlowIssue } from './schema.js';
+import { parseFlowYaml, type ValidateFlowOptions } from './validate.js';
+
+export type FlowSource = 'builtin' | 'global' | 'project';
+
+export interface LoadedFlow extends FlowDefinition {
+  source: FlowSource;
+  file: string;
+}
+
+/** A flow name whose winning file is invalid. The name is then absent from `flows` (no silent fallback). */
+export interface FlowLoadError {
+  name: string;
+  source: FlowSource;
+  file: string;
+  issues: FlowIssue[];
+}
+
+export interface FlowLoadResult {
+  /** Valid flows, sorted by name. */
+  flows: LoadedFlow[];
+  errors: FlowLoadError[];
+}
+
+export const DEFAULT_FLOW = 'standard';
+
+/** Flows shipped in the package. `src/flows` and `dist/flows` are both two levels below the package root. */
+export function builtinFlowsDir(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'flows');
+}
+
+/** `<aidev home>/flows`. */
+export function globalFlowsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(aidevHome(env), 'flows');
+}
+
+/** `<repo>/.aidev/flows`. */
+export function projectFlowsDir(repoPath: string): string {
+  return join(repoPath, '.aidev', 'flows');
+}
+
+async function listYaml(dir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isFile() && ['.yaml', '.yml'].includes(extname(e.name)))
+      .map((e) => join(dir, e.name))
+      .sort();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    throw e;
+  }
+}
+
+export interface LoadFlowsOptions extends ValidateFlowOptions {
+  env?: NodeJS.ProcessEnv;
+  /** Repo whose `.aidev/flows` is read. Omit for built-in + global only. */
+  repoPath?: string;
+  /** Override the built-in directory (tests). */
+  builtinDir?: string;
+}
+
+/**
+ * Load every flow. A file's flow name is its file stem and must equal its `name` field. When the
+ * winning (highest-priority) file of a name is invalid, the name is reported in `errors` and left
+ * out of `flows`, so a broken project override never silently runs the built-in flow.
+ */
+export async function loadFlows(opts: LoadFlowsOptions = {}): Promise<FlowLoadResult> {
+  const dirs: { dir: string; source: FlowSource }[] = [
+    { dir: opts.builtinDir ?? builtinFlowsDir(), source: 'builtin' },
+    { dir: globalFlowsDir(opts.env), source: 'global' },
+  ];
+  if (opts.repoPath) dirs.push({ dir: projectFlowsDir(opts.repoPath), source: 'project' });
+  const winners = new Map<string, LoadedFlow | FlowLoadError>();
+  for (const { dir, source } of dirs) {
+    for (const file of await listYaml(dir)) {
+      const name = basename(file, extname(file));
+      const r = parseFlowYaml(await readFile(file, 'utf8'), file, opts);
+      const issues = [...r.issues];
+      if (r.flow && r.flow.name !== name) issues.push({ file, path: 'name', message: `name "${r.flow.name}" must match the file name "${name}"` });
+      winners.set(name, r.flow && issues.length === 0 ? { ...r.flow, source, file } : { name, source, file, issues });
+    }
+  }
+  const flows: LoadedFlow[] = [];
+  const errors: FlowLoadError[] = [];
+  for (const [, v] of [...winners].sort(([a], [b]) => a.localeCompare(b))) {
+    if ('issues' in v) errors.push(v);
+    else flows.push(v);
+  }
+  return { flows, errors };
+}

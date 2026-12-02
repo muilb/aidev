@@ -94,7 +94,7 @@ export const END_REASONS = [
 export type EndReason = (typeof END_REASONS)[number];
 
 /** Audit actors (SPEC §9). */
-export type Actor = 'claude' | 'codex' | 'jev' | 'gate' | 'user' | 'system';
+export type Actor = 'claude' | 'codex' | 'copilot' | 'jev' | 'gate' | 'user' | 'system';
 
 /** Injectable clock so tests are deterministic. */
 export interface Clock {

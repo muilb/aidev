@@ -28,7 +28,7 @@ import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './orig
 import { ModelChecker } from './modelCheck.js';
 import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
-import { SettingsStore } from './settings.js';
+import { SettingsStore, type AgentProviderId } from './settings.js';
 import type { SseConnection } from './sse.js';
 import { FakeModeWorkspace } from './workspace.js';
 
@@ -65,8 +65,8 @@ export interface AppContext {
   /** Model access checks + 10-minute cache (B-010). */
   modelCheck: ModelChecker;
   fakeMode: FakeMode | null;
-  /** The default reviewer (task without its own; B-006): 'codex' | 'claude', or 'fake' in fake mode. */
-  readonly reviewer: ReviewerKind | 'fake';
+  /** The default reviewer (task without its own; B-006): 'codex' | 'claude' | 'copilot' (Settings only, B-069), or 'fake' in fake mode. */
+  readonly reviewer: AgentProviderId | 'fake';
   env: NodeJS.ProcessEnv;
   sseHeartbeatMs?: number;
   /** Open SSE connections, ended on shutdown. */
@@ -153,7 +153,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     }),
     fakeMode: providers.fakeMode,
     // The effective default reviewer, read per request: a saved Settings default can change it (B-006).
-    get reviewer(): ReviewerKind | 'fake' {
+    get reviewer(): AgentProviderId | 'fake' {
       if (providers.fakeMode) return 'fake';
       if (providers.resolve) return defaultReviewerProvider(settings);
       return providers.reviewerKind ?? reviewerKind ?? 'codex';

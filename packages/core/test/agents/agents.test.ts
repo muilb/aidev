@@ -70,6 +70,12 @@ describe('agents.yaml', () => {
     expect(issuesOf('agents:\n  a: { provider: codex, access: write }\n')).toEqual([expect.objectContaining({ path: 'agents.a.access', message: expect.stringContaining('codex cannot') })]);
   });
 
+  it('copilot: read is fine, write is rejected by field (B-069)', () => {
+    expect(issuesOf('agents:\n  a: { provider: copilot, access: read, model: gpt-5.6-sol, effort: none }\n')).toEqual([]);
+    expect(issuesOf('agents:\n  a: { provider: copilot, access: write }\n')).toEqual([expect.objectContaining({ path: 'agents.a.access', message: expect.stringContaining('copilot cannot have access "write"') })]);
+    expect(issuesOf('agents:\n  a: { provider: copilot, access: read, effort: ultra }\n')).toEqual([expect.objectContaining({ path: 'agents.a.effort' })]);
+  });
+
   it('effort is checked per provider', () => {
     expect(issuesOf('agents:\n  a: { provider: claude, access: read, effort: ultra }\n')).toEqual([expect.objectContaining({ path: 'agents.a.effort' })]);
     expect(issuesOf('agents:\n  a: { provider: codex, access: read, effort: ultra }\n')).toEqual([]);

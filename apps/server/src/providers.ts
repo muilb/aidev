@@ -2,6 +2,8 @@
  * Provider wiring (one small file, so it is easy to adjust).
  *
  *  - Real mode: ClaudeProvider (implementer) + CodexProvider (reviewer, read-only sandbox, D-16).
+ *    CopilotProvider (B-069) is registered for the reviewer role only (read-only; chosen per task or as
+ *    `defaultReviewer.provider` in Settings; AIDEV_REVIEWER stays codex|claude).
  *    The Settings denylist is passed to the Claude provider's G0 guard as `extraDenylist`;
  *    it is read at the start of every agent turn so edits apply to the next turn.
  *  - Reviewer per task (B-006): `task.reviewerProvider ?? settings.defaultReviewer.provider`, where an
@@ -13,6 +15,7 @@
 import {
   ClaudeProvider,
   CodexProvider,
+  CopilotProvider,
   FakeProvider,
   UnsupportedProviderError,
   fakeScenario,
@@ -144,6 +147,23 @@ export class SettingsAwareCodexProvider implements AgentProvider {
   }
 }
 
+/** CopilotProvider (read-only reviewer, B-069) with the Settings default model/effort applied per turn. */
+export class SettingsAwareCopilotProvider implements AgentProvider {
+  readonly id = 'copilot' as const;
+  constructor(
+    private readonly settings: SettingsStore,
+    private readonly role: AgentRole = 'reviewer',
+    private readonly inner: AgentProvider = new CopilotProvider(),
+  ) {}
+  defaults(): AgentDefault {
+    const s = this.settings.get();
+    return this.role === 'reviewer' ? s.defaultReviewer : s.defaultImplementer;
+  }
+  run(input: AgentRunInput) {
+    return this.inner.run(applyAgentDefaults(input, this.defaults(), this.id));
+  }
+}
+
 /**
  * A scenario is stateful (turn counters), so every task needs its own FakeProvider: otherwise the
  * second task would continue where the first one stopped. Providers are keyed by the task worktree (`cwd`).
@@ -181,7 +201,11 @@ export function createProviders(opts: {
   // Separate instances: the reviewer never shares state with the implementer (its own session, read-only review phase).
   const registry: ProviderRegistry = {
     implementer: { claude: new SettingsAwareClaudeProvider(opts.settings) },
-    reviewer: { claude: new SettingsAwareClaudeProvider(opts.settings, 'reviewer'), codex: new SettingsAwareCodexProvider(opts.settings, 'reviewer') },
+    reviewer: {
+      claude: new SettingsAwareClaudeProvider(opts.settings, 'reviewer'),
+      codex: new SettingsAwareCodexProvider(opts.settings, 'reviewer'),
+      copilot: new SettingsAwareCopilotProvider(opts.settings, 'reviewer'),
+    },
   };
   return {
     implementer: registry.implementer.claude!,
@@ -195,11 +219,13 @@ export function createProviders(opts: {
 
 /**
  * Provider for a model check (B-010, Q6): the same read-only phase as a plan turn. Claude gets no tools
- * (`tools: []`), one turn and no project settings; Codex already runs in a read-only sandbox.
+ * (`tools: []`), one turn and no project settings; Codex already runs in a read-only sandbox; Copilot
+ * runs with read tools only (B-069).
  * The model is always passed in the run input, so the SettingsAware defaults are not involved.
  */
 export function createCheckProvider(providerId: string, settings: SettingsStore): AgentProvider {
   if (providerId === 'claude') return new ClaudeProvider({ tools: [], maxTurns: 1, settingSources: [], g0: { extraDenylist: settings.get().denylist } });
   if (providerId === 'codex') return new CodexProvider();
+  if (providerId === 'copilot') return new CopilotProvider();
   throw new UnsupportedProviderError('reviewer', providerId, `unknown provider "${providerId}"`);
 }

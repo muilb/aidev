@@ -24,7 +24,7 @@ export interface AgentRunInput {
 }
 
 export interface AgentProvider {
-  id: 'claude' | 'codex' | 'fake';
+  id: 'claude' | 'codex' | 'copilot' | 'fake';
   run(input: AgentRunInput): AsyncIterable<AgentEvent>;
 }
 

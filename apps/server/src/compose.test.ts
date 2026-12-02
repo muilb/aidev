@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import type { AgentProvider, AgentRunInput } from '@aidev/core';
-import { applyAgentDefaults, createProviderResolver, parseFakeUnavailable, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
+import { applyAgentDefaults, createCheckProvider, createProviderResolver, parseFakeUnavailable, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider, SettingsAwareCopilotProvider } from './providers.js';
 import { FakeProvider, fakeScenario, implementerProviderError, UnsupportedProviderError } from '@aidev/core';
 import type { SettingsStore } from './settings.js';
 
@@ -342,11 +342,44 @@ describe('provider per task (B-006, no SDK calls)', () => {
       const resolve = ctx.deps.resolveProvider!;
       expect(() => resolve('implementer', 'codex')).toThrow(UnsupportedProviderError);
       expect(() => resolve('implementer', 'codex')).toThrow(implementerProviderError('codex')!);
-      expect(() => resolve('reviewer', 'copilot')).toThrow(/unknown reviewer provider "copilot" \(expected one of: claude, codex\)/);
+      // B-069 registered copilot as a reviewer; any other id is still unknown.
+      expect(() => resolve('reviewer', 'gemini')).toThrow(/unknown reviewer provider "gemini" \(expected one of: claude, codex, copilot\)/);
       // Settings cannot make Codex the default implementer either (same message).
       const r = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultImplementer: { provider: 'codex' } } });
       expect(r.statusCode).toBe(400);
       expect(r.json().error).toContain(implementerProviderError('codex')!);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('copilot (B-069): reviewer only, Settings default, check provider, auth status', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      const resolve = ctx.deps.resolveProvider!;
+      expect(resolve('reviewer', 'copilot')).toBeInstanceOf(SettingsAwareCopilotProvider);
+      expect(resolve('reviewer', 'copilot').id).toBe('copilot');
+      expect(() => resolve('implementer', 'copilot')).toThrow(implementerProviderError('copilot')!);
+      expect(createCheckProvider('copilot', ctx.settings).id).toBe('copilot');
+      // Settings: copilot as default reviewer (with its own effort list), never as implementer.
+      const ok = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'copilot', model: 'gpt-5.6-sol', effort: 'none' } } });
+      expect(ok.statusCode).toBe(200);
+      expect(resolve('reviewer', undefined).id).toBe('copilot');
+      expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: 'copilot' });
+      const badEffort = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'copilot', effort: 'ultra' } } });
+      expect(badEffort.statusCode).toBe(400);
+      const impl = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultImplementer: { provider: 'copilot' } } });
+      expect(impl.statusCode).toBe(400);
+      // Settings model/effort reach the copilot run.
+      const seen: AgentRunInput[] = [];
+      const inner: AgentProvider = { id: 'copilot', async *run(i) { seen.push(i); yield { type: 'done', sessionId: 's', finalText: '' }; } };
+      const wrapped = new SettingsAwareCopilotProvider(ctx.settings, 'reviewer', inner);
+      for await (const _ of wrapped.run({ cwd: tmp, prompt: 'x', signal: new AbortController().signal })) void _;
+      expect(seen[0]).toMatchObject({ model: 'gpt-5.6-sol', effort: 'none' });
+      // /api/auth-status reports copilot (never a value).
+      const auth = (await app.inject({ method: 'GET', url: '/api/auth-status' })).json();
+      expect(auth.copilot.provider).toBe('copilot');
+      expect(['ok', 'missing', 'unknown']).toContain(auth.copilot.status);
     } finally {
       await app.close();
     }

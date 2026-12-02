@@ -2,7 +2,7 @@
  * Real GateRunner (SPEC §5, D-01): reads `.aidev/gates.yaml` from the worktree at task start,
  * captures the integrity baseline, then runs the gates of each stage.
  */
-import { DEFAULT_GATE_TIMEOUT_SEC, loadGatesConfig, type GatesConfig } from './config.js';
+import { DEFAULT_GATE_TIMEOUT_SEC, GATES_CONFIG_PATH, loadGatesConfig, type GatesConfig } from './config.js';
 import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
 import { abortedResult, defaultGateEnv, hashGateCommand, referencedScripts, runScriptGate } from './scriptGate.js';
@@ -19,6 +19,7 @@ import type {
   GateDefinition,
   GateInitInput,
   GateLoopSettings,
+  GateRef,
   GateResult,
   GateRunner,
   GateSession,
@@ -45,6 +46,9 @@ export interface ScriptGateRunnerOptions {
   /** Max gates of one `parallel` batch running at once (B-044). Default min(4, CPU count). */
   maxParallel?: number;
 }
+
+/** Which gates.yaml group a gate belongs to: `full` gates default to the `project` lock (D-125). */
+type GateKind = 'quick' | 'full';
 
 /** Default concurrency of a `parallel: true` batch. */
 export function defaultMaxParallel(): number {
@@ -180,11 +184,12 @@ export class ScriptGateSession implements GateSession {
         return { gate, status: 'env_error', summary: `gate crashed: ${errorMessage(e)}`, findings: [] };
       }
     };
-    const scripts = async (defs: GateDefinition[], results: GateResult[], kind: 'quick' | 'full') => {
+    const scripts = async (defs: GateDefinition[], results: GateResult[], kind: GateKind | ReadonlyMap<GateDefinition, GateKind>) => {
+      const kindOf = (d: GateDefinition): GateKind => (typeof kind === 'string' ? kind : kind.get(d) ?? 'quick');
       if (defs.length === 0) return results;
       // B-044: named locks (D-122 default `project` for full gates), taken once per stage run.
       const projectId = input.projectId;
-      const lockOf = (d: GateDefinition): string | undefined => (projectId === undefined ? undefined : d.lock ?? (kind === 'full' ? PROJECT_LOCK : undefined));
+      const lockOf = (d: GateDefinition): string | undefined => (projectId === undefined ? undefined : d.lock ?? (kindOf(d) === 'full' ? PROJECT_LOCK : undefined));
       const users = new Map<string, number>();
       for (const d of defs) {
         const l = lockOf(d);
@@ -244,6 +249,15 @@ export class ScriptGateSession implements GateSession {
         for (const h of held.values()) h.release(); // idempotent
       }
     };
+    // B-051: a flow gate step with its own gate list. Integrity (in-process, no lock) runs first; the
+    // script/built-in gates then run as one lock/batch/cache unit; results keep the list order.
+    if (input.gates !== undefined && (stage === 'g1' || stage === 'g2')) {
+      const list = this.resolveGateList(input.gates);
+      const integrity = list.slots.includes('integrity') ? await guard(INTEGRITY_GATE, () => runIntegrityGate(cwd, this.baseline, { signal })) : undefined;
+      const ran = await scripts(list.defs, [], list.kinds);
+      let next = 0;
+      return list.slots.map((slot) => (slot === 'integrity' ? integrity! : slot === 'def' ? ran[next++]! : slot));
+    }
     switch (stage) {
       case 'plan':
         return [await guard('plan', async () => planGate(input.plan, this.baseline.files, await snapshotWorktree(cwd, { signal })))];
@@ -260,6 +274,46 @@ export class ScriptGateSession implements GateSession {
       case 'g4':
         return [await guard('diff-size', () => diffSizeGate(input.diff, this.config.maxDiffLines))];
     }
+  }
+
+  /**
+   * Resolve a flow step's gate list (B-051) in order: `integrity`; the groups `quick` (+ skill extraGates)
+   * and `full`; a single gate by name (quick, then skill, then full); an inline built-in. The group names
+   * win over a gate of the same name; a gate named twice runs once; an unknown name becomes an
+   * `env_error` result in its slot (the flow cannot be checked against gates.yaml when it is loaded).
+   */
+  private resolveGateList(refs: readonly GateRef[]): { slots: ('integrity' | 'def' | GateResult)[]; defs: GateDefinition[]; kinds: Map<GateDefinition, GateKind> } {
+    const slots: ('integrity' | 'def' | GateResult)[] = [];
+    const defs: GateDefinition[] = [];
+    const kinds = new Map<GateDefinition, GateKind>();
+    const seen = new Set<string>();
+    const add = (def: GateDefinition, kind: GateKind) => {
+      if (seen.has(def.name)) return;
+      seen.add(def.name);
+      defs.push(def);
+      kinds.set(def, kind);
+      slots.push('def');
+    };
+    const quick = [...this.config.quick, ...this.extraGates];
+    for (const ref of refs) {
+      if (typeof ref !== 'string') add({ name: ref.name, use: ref.use, ...(ref.with !== undefined ? { with: ref.with } : {}) }, 'quick');
+      else if (ref === INTEGRITY_GATE) {
+        if (!seen.has(ref)) slots.push('integrity');
+        seen.add(ref);
+      } else if (ref === 'quick') quick.forEach((d) => add(d, 'quick'));
+      else if (ref === 'full') this.config.full.forEach((d) => add(d, 'full'));
+      else {
+        const q = quick.find((d) => d.name === ref);
+        const f = q ? undefined : this.config.full.find((d) => d.name === ref);
+        if (q) add(q, 'quick');
+        else if (f) add(f, 'full');
+        else if (!seen.has(ref)) {
+          seen.add(ref);
+          slots.push({ gate: ref, status: 'env_error', summary: `gate "${ref}" is not defined in ${GATES_CONFIG_PATH} (quick/full) or the skill's extraGates`, findings: [] });
+        }
+      }
+    }
+    return { slots, defs, kinds };
   }
 
   exportBaseline(): string {
@@ -290,6 +344,8 @@ export class ScriptGateSession implements GateSession {
     return buildGateContext({
       taskId: input.taskId,
       description: input.description,
+      flow: input.flow,
+      step: input.step,
       stage,
       iteration: input.iteration,
       worktree: cwd,

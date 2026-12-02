@@ -245,6 +245,7 @@ export class Orchestrator {
       reviewerEffort: rev.effort,
       forkedFrom: src.id,
       forkPoint: sha,
+      flow: src.flow,
     });
   }
 

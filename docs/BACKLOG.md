@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-144**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-145**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -89,7 +89,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | done |
 | B-051 | Trình chạy flow + `standard` giống hệt hiện tại + cột `tasks.flow` | M6 | M | B-049, B-050 | done |
 | B-052 | Flow `quick` và `docs` | M6 | M | B-051, B-041, B-043 | done |
-| B-053 | Flow `bugfix` | M6 | M | B-052, B-042 | todo |
+| B-053 | Flow `bugfix` | M6 | M | B-052, B-042 | done |
 | B-054 | API flow + chọn flow khi tạo task + Decider `chooseFlow` | M6 | M | B-051 | done |
 | B-055 | Web: chọn flow và xem các bước ở New session | M6 | M | B-054 | done |
 | B-056 | Web: sửa flow (thêm, xóa, đổi thứ tự, `on_fail`) | M6 | M | B-055 | done |
@@ -634,6 +634,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** `packages/core/src/flows/{schema,interpreter}.ts`, `packages/core/src/orchestrator/taskRunner.ts`, `packages/core/src/gates/builtin.ts`, `packages/core/flows/bugfix.yaml`.
 - **Nghiệm thu (tiêu chí 4d, phần 1):** `bugfix` với `@tester`/`@builder`: builder sửa test của tester thì bị chặn; agent `access: read` làm đổi file → bước fail.
 - **Test:** `core/test/flows/flows.test.ts`, `core/test/integration.test.ts`.
+
+- **Ghi chú thêm (từ B-053):** dùng `reproFiles` của interpreter (ngữ cảnh `repro_files`) — băm các file đó sau `repro`, bước `fix` đổi chúng → fail; `@tester`/`@builder` ánh xạ vào `agent` của bước `repro`/`fix`; băm phải sống qua resume (hiện `reproFiles` mất khi resume — lưu vào audit hoặc suy lại).
 
 #### B-067 — Bước review nhiều agent + cách gộp (M)
 - **Làm:** bước `review` nhận nhiều agent, chạy song song (chỉ đọc, mỗi agent session riêng, tôn trọng semaphore provider); `merge: all-pass | any-critical-blocks | majority`; event `review` mỗi reviewer một bản + một event `review_merged`. G3 đếm trên kết quả gộp. Một reviewer lỗi (model/quota) → theo `merge` quyết định fail hay bỏ qua, ghi rõ trong audit.

@@ -56,6 +56,7 @@ const REASONS: Record<string, string> = {
   max_iterations: 'Reached the maximum number of iterations',
   stuck: 'Stuck: the same findings came back twice in a row',
   agent_error: 'The agent reported an error',
+  model_unavailable: 'The model does not exist or this account has no access to it',
   agent_timeout: 'The agent timed out',
   review_parse_error: 'The review could not be parsed',
   gate_env_error: 'A gate could not run because of the environment (missing tool, bad command) after retries',

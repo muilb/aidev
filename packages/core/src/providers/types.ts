@@ -8,6 +8,10 @@ export interface AgentRunInput {
   prompt: string;
   sessionId?: string;
   signal: AbortSignal;
+  /** Overrides the provider's configured model for this run (D-96: extends SPEC §3). */
+  model?: string;
+  /** Reasoning effort for this run; each provider validates it against its SDK (D-96). */
+  effort?: string;
 }
 
 export interface AgentProvider {

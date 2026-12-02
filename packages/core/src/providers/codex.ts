@@ -30,6 +30,13 @@ export const CODEX_ENV_DROP: readonly string[] = [
   'GITHUB_TOKEN',
 ];
 
+/** Values of the SDK's `ModelReasoningEffort` (codex-sdk index.d.ts). Anything else is ignored, not forwarded. */
+export const CODEX_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const satisfies readonly NonNullable<ThreadOptions['modelReasoningEffort']>[];
+
+function isCodexEffort(v: string | undefined): v is (typeof CODEX_EFFORT_LEVELS)[number] {
+  return v !== undefined && (CODEX_EFFORT_LEVELS as readonly string[]).includes(v);
+}
+
 export interface CodexProviderOptions {
   model?: string;
   /** Default 'read-only' (D-16). */
@@ -56,15 +63,17 @@ export class CodexProvider implements AgentProvider {
   constructor(private readonly options: CodexProviderOptions = {}) {}
 
   /** Thread options for one run (exposed for tests and diagnostics). */
-  threadOptions(cwd: string): ThreadOptions {
+  threadOptions(cwd: string, override: { model?: string; effort?: string } = {}): ThreadOptions {
+    const model = override.model ?? this.options.model;
+    const effort = isCodexEffort(override.effort) ? override.effort : this.options.modelReasoningEffort;
     return {
       workingDirectory: cwd,
       sandboxMode: this.options.sandboxMode ?? 'read-only',
       approvalPolicy: 'never',
       networkAccessEnabled: false,
       webSearchMode: 'disabled',
-      ...(this.options.model ? { model: this.options.model } : {}),
-      ...(this.options.modelReasoningEffort ? { modelReasoningEffort: this.options.modelReasoningEffort } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { modelReasoningEffort: effort } : {}),
     };
   }
 
@@ -105,7 +114,7 @@ export class CodexProvider implements AgentProvider {
 
     try {
       const codex = this.client();
-      const opts = this.threadOptions(input.cwd);
+      const opts = this.threadOptions(input.cwd, input);
       const thread = input.sessionId ? codex.resumeThread(input.sessionId, opts) : codex.startThread(opts);
       const { events } = await thread.runStreamed(input.prompt, { signal, ...(useSchema ? { outputSchema: REVIEW_OUTPUT_SCHEMA } : {}) });
       for await (const ev of events as AsyncIterable<ThreadEvent>) {

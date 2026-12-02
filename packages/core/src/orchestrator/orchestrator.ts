@@ -3,7 +3,7 @@ import type { AuditLog } from '../audit/auditLog.js';
 import type { NewTaskInput, ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, SkillChoice } from '../decider/types.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
-import { MODEL_PREFIX } from '../providers/errors.js';
+import { MODEL_PREFIX, redactSecrets } from '../providers/errors.js';
 import { isBlockedToolCall } from '../providers/g0.js';
 import type { AgentPhase } from '../providers/phase.js';
 import type { AgentEvent, AgentProvider } from '../providers/types.js';
@@ -13,7 +13,7 @@ import { isTerminalState } from '../types.js';
 import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
 import type { AgentRole, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
-import { findingSetKey } from './findings.js';
+import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { DEFAULT_MAX_PATCH_CHARS, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
 import { assertTransition, canResume, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
@@ -60,16 +60,34 @@ export interface ApprovalDecision {
 
 /** Options of Orchestrator.resume (B-019). */
 export interface ResumeOptions {
-  /** Where to continue. B-019: only 'REVIEWING' (IMPLEMENTING is B-020). */
+  /**
+   * Where to continue. 'REVIEWING' reviews the last gated commit (B-019); 'IMPLEMENTING' starts a new
+   * round with the findings of the last failed round, read back from the audit (B-020).
+   */
   from: ResumeState;
   /** Reviewer for the rest of the task; stored on the task (a new provider resets model/effort unless given). */
   reviewer?: ResumeAgentOverride;
+  /**
+   * Free text from the user (B-020), trimmed, at most MAX_RESUME_NOTE_CHARS, passed through redactSecrets.
+   * Goes into the first implement prompt after the resume under "User guidance" (never later rounds) and
+   * is recorded in `task_resumed`. A blank note counts as none.
+   */
+  note?: string;
+  /**
+   * New iteration cap for the task (integer, above the iterations already used); stored on the task.
+   * Without it, resuming a task whose cap is used up (`max_iterations`) into IMPLEMENTING grants exactly
+   * one more round (cap = iteration + 1), not stored.
+   */
+  maxIterations?: number;
 }
+
+/** Longest `note` accepted by Orchestrator.resume. */
+export const MAX_RESUME_NOTE_CHARS = 4000;
 
 /** Thrown by Orchestrator.resume when the task cannot be resumed; `code` is machine-readable (API 409/400). */
 export class ResumeError extends Error {
   constructor(
-    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer',
+    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations',
     message: string,
   ) {
     super(message);
@@ -321,7 +339,12 @@ export class Orchestrator {
   async resume(taskId: string, opts: ResumeOptions): Promise<Task> {
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new ResumeError('not_found', `task not found: ${taskId}`);
-    if (opts.from !== 'REVIEWING') throw new ResumeError('unsupported', `resume from ${opts.from} is not supported yet`);
+    if (opts.from !== 'REVIEWING' && opts.from !== 'IMPLEMENTING') throw new ResumeError('unsupported', `resume from ${String(opts.from)} is not supported`);
+    const note = opts.note?.trim();
+    if (note && note.length > MAX_RESUME_NOTE_CHARS) throw new ResumeError('invalid_note', `note is longer than ${MAX_RESUME_NOTE_CHARS} characters`);
+    if (opts.maxIterations !== undefined && (!Number.isInteger(opts.maxIterations) || opts.maxIterations <= task.iteration)) {
+      throw new ResumeError('invalid_max_iterations', `maxIterations must be an integer above the ${task.iteration} iteration(s) already used`);
+    }
     const blocker = this.resumeCheck(taskId, opts.from);
     if (blocker) throw new ResumeError(blocker, `task ${taskId} cannot be resumed into ${opts.from}: ${blocker}`);
     // Guard the awaits below against a second resume of the same task.
@@ -329,14 +352,16 @@ export class Orchestrator {
     try {
       const handle = this.storedHandle(task);
       if (!handle) throw new ResumeError('no_worktree', `task ${taskId} has no stored worktree, branch or base ref`);
-      let target: 'head_changed' | 'empty_diff' | null;
-      try {
-        target = await this.reviewTargetBlocker(taskId, handle);
-      } catch (e) {
-        throw new ResumeError('head_changed', `cannot read the worktree of task ${taskId}: ${errorMessage(e)}`);
+      if (opts.from === 'REVIEWING') {
+        let target: 'head_changed' | 'empty_diff' | null;
+        try {
+          target = await this.reviewTargetBlocker(taskId, handle);
+        } catch (e) {
+          throw new ResumeError('head_changed', `cannot read the worktree of task ${taskId}: ${errorMessage(e)}`);
+        }
+        if (target) throw new ResumeError(target, `task ${taskId} cannot be resumed into ${opts.from}: ${target}`);
       }
-      if (target) throw new ResumeError(target, `task ${taskId} cannot be resumed into ${opts.from}: ${target}`);
-      return this.enqueueResume(task, opts);
+      return this.enqueueResume(task, { ...opts, note: note ? redactSecrets(note) : undefined });
     } finally {
       this.resuming.delete(taskId);
     }
@@ -363,6 +388,7 @@ export class Orchestrator {
         reviewerEffort: switched ? (r.effort ?? null) : r.effort,
       });
     }
+    if (opts.maxIterations !== undefined) this.deps.tasks.update(taskId, { maxIterations: opts.maxIterations });
     this.resumes.set(taskId, opts);
     this.queue.push(taskId);
     this.kick();
@@ -632,6 +658,8 @@ export class Orchestrator {
         iteration: ctx.iteration,
         previousEnd: { reason: stored.endReason, detail: stored.endDetail },
         ...(opts.reviewer ? { reviewer: opts.reviewer } : {}),
+        ...(opts.note ? { note: opts.note } : {}),
+        ...(opts.maxIterations !== undefined ? { maxIterations: opts.maxIterations } : {}),
       },
       'user',
     );
@@ -668,16 +696,19 @@ export class Orchestrator {
       () => deps.gates.init({ taskId: stored.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal, baseline }),
     );
     ctx.gates = gates;
-    const maxIterations = stored.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
+    // maxIterations was stored by resume() when given (the `stored` snapshot may predate that update).
+    let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
+    // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
+    if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
     this.checkStopped(ctx);
-    await this.runLoop(ctx, gates, stored.plan ?? '', maxIterations, opts.from);
+    await this.runLoop(ctx, gates, stored.plan ?? '', maxIterations, opts.from, opts.note);
   }
 
   /**
    * IMPLEMENTING → G1 → G2 → [VERIFYING_FINDINGS] → REVIEWING → G3 → G4, then the PR.
    * `resumeAt: 'REVIEWING'` (B-019): the first round skips implementing and G1/G2 and starts at the review.
    */
-  private async runLoop(ctx: RunContext, gates: GateSession, plan: string, maxIterations: number, resumeAt?: ResumeState): Promise<void> {
+  private async runLoop(ctx: RunContext, gates: GateSession, plan: string, maxIterations: number, resumeAt?: ResumeState, note?: string): Promise<void> {
     const { deps } = this;
     const { task } = ctx;
     const handle = ctx.handle!;
@@ -686,15 +717,29 @@ export class Orchestrator {
     let previousFailKey: string | undefined;
     let openReviewFindings: Finding[] = [];
     let reviewOnly = resumeAt === 'REVIEWING';
+    // Resume into IMPLEMENTING (B-020): the state is already IMPLEMENTING (resumeTransition), so the first
+    // round must not record a second IMPLEMENTING move. The findings of the last failed round come back from
+    // the audit. previousFailKey stays unset on purpose: the first round after a resume is never compared
+    // with the round before it (the user changed something: guidance, model, cap), so a task that ended
+    // `stuck` gets a real attempt; D-09 applies again from the second round on.
+    let enteredImplementing = resumeAt === 'IMPLEMENTING';
+    if (enteredImplementing) {
+      const last = lastRoundFindings(deps.audit.list({ taskId: task.id }), ctx.iteration);
+      findings = last.findings;
+      openReviewFindings = last.open;
+    }
     for (;;) {
       if (!reviewOnly) {
         ctx.iteration++;
-        this.transition(ctx, 'IMPLEMENTING');
+        if (!enteredImplementing) this.transition(ctx, 'IMPLEMENTING');
+        enteredImplementing = false;
+        const guidance = note;
+        note = undefined; // first round after the resume only
         await this.runAgent(
           ctx,
           'implementer',
           'implement',
-          implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings }),
+          implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings, note: guidance }),
         );
         const { sha } = await this.collab(ctx, 'workspace_error', () =>
           deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal }),
@@ -985,16 +1030,8 @@ export class Orchestrator {
     }
   }
 
-  /** Findings of failed gates; a failed gate without findings contributes one finding from its summary. */
   private gateFindings(results: GateResult[]): Finding[] {
-    return results
-      .filter((r) => r.status === 'fail')
-      .flatMap((r) =>
-        r.findings.length > 0
-          ? r.findings.map((f) => ({ ...f, source: f.source ?? r.gate }))
-          : // keepDigits: "5 tests failed" vs "4 tests failed" is progress, not a stuck loop (D-37).
-            [{ file: '', line: 0, severity: 'major' as const, message: `${r.gate} failed: ${r.summary}`, source: r.gate, keepDigits: true }],
-      );
+    return gateFindings(results);
   }
 
   /** One agent turn with stop + timeout (D-18). Records the prompt and every event. */

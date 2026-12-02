@@ -69,6 +69,8 @@ export type TaskPatch = Partial<
     | 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill' | 'implementerSessionId' | 'baseRef'
     // Reviewer override given with a resume (B-019).
     | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'
+    // Raised cap given with a resume (B-020).
+    | 'maxIterations'
   >
 >;
 
@@ -163,6 +165,7 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   resolvedSkill: 'resolved_skill',
   implementerSessionId: 'implementer_session_id',
   baseRef: 'base_ref',
+  maxIterations: 'max_iterations',
   reviewerProvider: 'reviewer_provider',
   reviewerModel: 'reviewer_model',
   reviewerEffort: 'reviewer_effort',

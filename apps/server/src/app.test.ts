@@ -1355,3 +1355,79 @@ describe('POST /api/tasks/:id/fork (B-023)', () => {
     expect((await getJson(`/api/tasks/${a}`)).task).toMatchObject({ state: 'PR_CREATED', updatedAt: src.updatedAt });
   });
 });
+
+describe('token budget (B-072)', () => {
+  let tmp: string;
+  let app: FastifyInstance;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-bud-'));
+    repo = makeRepo(join(tmp, 'repo'));
+    ({ app } = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp }, fakeMode: 'pass', fakeDelayMs: 0, webDist: null }));
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
+  const put = (url: string, payload: unknown) => app.inject({ method: 'PUT', url, payload: payload as object, headers: LOCAL });
+  const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
+  const projectId = async () => (await post('/api/projects', { path: repo })).json().project.id as string;
+  const settled = (id: string) =>
+    until(async () => {
+      const t = (await getJson(`/api/tasks/${id}`)).task;
+      return ['PR_CREATED', 'STOPPED', 'FAILED'].includes(t.state) && t;
+    });
+
+  it('POST /api/tasks budgetCap → STOPPED budget, resumable; resume API: 409 budget_exhausted, 400 invalid_budget_cap, then PR_CREATED', async () => {
+    const pid = await projectId();
+    expect((await post('/api/tasks', { projectId: pid, description: 'x', budgetCap: 0 })).statusCode).toBe(400);
+    const created = (await post('/api/tasks', { projectId: pid, description: 'x', budgetCap: 1 })).json().task;
+    expect(created).toMatchObject({ budgetCap: 1, effectiveBudgetCap: 1 });
+    const stopped = await settled(created.id);
+    expect(stopped).toMatchObject({ state: 'STOPPED', endReason: 'budget', effectiveBudgetCap: 1 });
+    expect(stopped.resumable.reviewing).toBeNull();
+
+    const none = await post(`/api/tasks/${created.id}/resume`, { from: 'REVIEWING' });
+    expect(none.statusCode).toBe(409);
+    expect(none.json()).toMatchObject({ code: 'budget_exhausted' });
+    const low = await post(`/api/tasks/${created.id}/resume`, { from: 'REVIEWING', budgetCap: 2 });
+    expect(low.statusCode).toBe(400);
+    expect(low.json()).toMatchObject({ code: 'invalid_budget_cap' });
+    expect((await post(`/api/tasks/${created.id}/resume`, { from: 'REVIEWING', budgetCap: 0 })).statusCode).toBe(400);
+
+    const ok = await post(`/api/tasks/${created.id}/resume`, { from: 'REVIEWING', budgetCap: 1_000_000 });
+    expect(ok.statusCode).toBe(202);
+    const done = await settled(created.id);
+    expect(done).toMatchObject({ state: 'PR_CREATED', budgetCap: 1_000_000, effectiveBudgetCap: 1_000_000, endReason: null });
+    const summary = await getJson(`/api/tasks/${created.id}/summary`);
+    expect(summary.tokens.total.inputTokens + summary.tokens.total.outputTokens).toBeGreaterThan(1);
+  });
+
+  it('settings defaultBudgetCap: round trip, validation, clear with null, applies to new sessions; skill budgetCap in between', async () => {
+    expect(await getJson('/api/settings')).toMatchObject({ defaultBudgetCap: null });
+    for (const bad of [0, -5, 1.5, '100']) expect((await put('/api/settings', { defaultBudgetCap: bad })).statusCode).toBe(400);
+    const r = await put('/api/settings', { defaultBudgetCap: 1 });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ defaultBudgetCap: 1 });
+    const pid = await projectId();
+    const viaSettings = (await post('/api/tasks', { projectId: pid, description: 'x' })).json().task;
+    expect(viaSettings).toMatchObject({ budgetCap: null, effectiveBudgetCap: 1 });
+    expect(await settled(viaSettings.id)).toMatchObject({ state: 'STOPPED', endReason: 'budget' });
+
+    // skill > settings; task > skill
+    const dir = join(tmp, 'home', 'skills', 'capped');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'skill.yaml'), 'description: d\nimplementPrompt: i\nreviewCriteria: r\nbudgetCap: 900000\n');
+    expect((await getJson('/api/skills/capped')).skill.budgetCap).toBe(900000);
+    const viaSkill = (await post('/api/tasks', { projectId: pid, description: 'x', skill: 'capped' })).json().task;
+    expect(viaSkill.effectiveBudgetCap).toBe(900000);
+    expect(await settled(viaSkill.id)).toMatchObject({ state: 'PR_CREATED' });
+    expect((await post('/api/tasks', { projectId: pid, description: 'x', skill: 'capped', budgetCap: 5 })).json().task.effectiveBudgetCap).toBe(5);
+
+    expect((await put('/api/settings', { defaultBudgetCap: null })).json()).toMatchObject({ defaultBudgetCap: null });
+    expect((await post('/api/tasks', { projectId: pid, description: 'x' })).json().task.effectiveBudgetCap).toBeNull();
+  });
+});

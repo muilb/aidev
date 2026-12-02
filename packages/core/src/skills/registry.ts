@@ -71,6 +71,7 @@ export const SkillFileSchema = z.object({
     z.strictObject({ implementer: z.preprocess(nullToUndef, skillAgentSchema('implementer').optional()), reviewer: z.preprocess(nullToUndef, skillAgentSchema('reviewer').optional()) }).optional(),
   ),
   maxIterations: z.preprocess(nullToUndef, z.number().int().min(1).max(50).optional()),
+  budgetCap: z.preprocess(nullToUndef, z.number().int().min(1).optional()),
   defaultFlow: z.preprocess(nullToUndef, z.string().trim().regex(FLOW_SLUG_RE, 'defaultFlow must be a flow name: lowercase letters, digits, "-" or "_"').optional()),
   approvals: z.preprocess(nullToUndef, z.strictObject({ plan: z.boolean().optional(), pr: z.boolean().optional() }).optional()),
   tools: z.preprocess(
@@ -135,6 +136,7 @@ export function serializeSkill(skill: SkillBody): string {
     ...(skill.outputFormat !== undefined ? { outputFormat: skill.outputFormat } : {}),
     ...(skill.extraGates.length > 0 ? { extraGates: skill.extraGates } : {}),
     ...(skill.maxIterations !== undefined ? { maxIterations: skill.maxIterations } : {}),
+    ...(skill.budgetCap !== undefined ? { budgetCap: skill.budgetCap } : {}),
     ...(skill.defaultFlow !== undefined ? { defaultFlow: skill.defaultFlow } : {}),
     ...(skill.approvals ? { approvals: skill.approvals } : {}),
     ...(skill.agents ? { agents: skill.agents } : {}),

@@ -64,21 +64,23 @@ export interface SessionRow extends SessionLike {
   projectName: string | null;
   iteration: number;
   effectiveMaxIterations: number;
+  endReason?: string | null;
   resumable?: Resumable | null;
   steps?: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
   effectiveAgents?: { implementer: { provider: string; model: string | null }; reviewer: { provider: string; model: string | null } };
 }
 
 /** `plan`/`pr`: waiting for your approval; `resume`: FAILED/STOPPED and at least one resume target is open (D-114). */
-export type NeedsKind = 'plan' | 'pr' | 'resume';
+export type NeedsKind = 'plan' | 'pr' | 'resume' | 'budget';
 
-export function needsYouKind(t: Pick<SessionRow, 'state' | 'pendingApproval' | 'resumable'>): NeedsKind | null {
+export function needsYouKind(t: Pick<SessionRow, 'state' | 'pendingApproval' | 'resumable'> & { endReason?: string | null }): NeedsKind | null {
   if (t.pendingApproval) return t.pendingApproval;
-  if ((t.state === 'FAILED' || t.state === 'STOPPED') && canResumeAny(t.resumable)) return 'resume';
+  // B-072: a session that used up its token budget is resumable with a higher cap (shown as its own kind).
+  if ((t.state === 'FAILED' || t.state === 'STOPPED') && canResumeAny(t.resumable)) return t.endReason === 'budget' ? 'budget' : 'resume';
   return null;
 }
 
-export const NEEDS_LABEL: Record<NeedsKind, string> = { plan: 'Plan needs approval', pr: 'PR needs approval', resume: 'Can be resumed' };
+export const NEEDS_LABEL: Record<NeedsKind, string> = { plan: 'Plan needs approval', pr: 'PR needs approval', resume: 'Can be resumed', budget: 'Token budget reached' };
 
 /** Sessions that need you, the longest-waiting first. */
 export function needsYou<T extends SessionRow>(tasks: readonly T[]): { task: T; kind: NeedsKind }[] {

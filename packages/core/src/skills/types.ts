@@ -40,6 +40,8 @@ export interface Skill {
   agents?: { implementer?: SkillAgent; reviewer?: SkillAgent };
   /** B-031: round cap; below the task's own, above gates.yaml `loop.max_iterations` (D-23). */
   maxIterations?: number;
+  /** B-072: token cap (input + output) for a task using this skill; below the task's own, above the Settings default. */
+  budgetCap?: number;
   /** B-031: default approvals; only used by `POST /api/tasks` when the body omits them and the skill was chosen explicitly. */
   approvals?: { plan?: boolean; pr?: boolean };
   /** B-054: flow the Decider falls back to for this skill (a slug; existence is checked when the task runs). */

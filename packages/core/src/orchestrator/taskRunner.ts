@@ -20,6 +20,7 @@ import { isTerminalState } from '../types.js';
 import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
+import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
@@ -57,6 +58,8 @@ export interface TaskRunnerDeps {
 export interface TaskRunnerConfig {
   /** Used when neither the task nor gates.yaml sets max_iterations. Read when the run starts. */
   maxIterations: number;
+  /** B-072: app-wide token cap when neither the task nor its skill sets one; null = none. Read at each turn boundary. */
+  defaultBudgetCap: number | null;
   /** Per agent turn (D-18). */
   agentTimeoutMs: number;
   /** How many times a stage is re-run while a gate reports env_error (D-03). */
@@ -119,6 +122,11 @@ export interface ResumeOptions {
    * one more round (cap = iteration + 1), not stored.
    */
   maxIterations?: number;
+  /**
+   * New token cap for the task (integer above the tokens already used, B-072); stored on the task. Without it a task
+   * whose cap is already used up cannot be resumed (`budget_exhausted`).
+   */
+  budgetCap?: number;
 }
 
 /** Thrown inside a run to end the task in a terminal state. */
@@ -144,6 +152,8 @@ interface RunContext {
   /** Provider of each role, resolved on first use and kept for the run (a review retry resumes the same vendor). */
   providers?: Partial<Record<AgentRole, AgentProvider>>;
   usage: Record<AgentRole, UsageTotals>;
+  /** B-072: tokens used by earlier runs of the task (from the audit); this run's are in `usage`. */
+  priorTokens: number;
   /** Set right before createPullRequest starts; from then on stop() is refused (D-41). */
   prStarted?: boolean;
   /** task_finished has been recorded. */
@@ -412,6 +422,7 @@ export class TaskRunner {
       iteration: resume ? task.iteration : 0,
       stop,
       usage: { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
+      priorTokens: resume ? tokensUsedBy(this.deps.audit, taskId) : 0,
     };
     this.ctx = ctx;
     let end: TaskEnd | undefined;
@@ -722,6 +733,7 @@ export class TaskRunner {
         ...(opts.reviewer ? { reviewer: opts.reviewer } : {}),
         ...(opts.note ? { note: opts.note } : {}),
         ...(opts.maxIterations !== undefined ? { maxIterations: opts.maxIterations } : {}),
+        ...(opts.budgetCap !== undefined ? { budgetCap: opts.budgetCap } : {}),
       },
       'user',
     );
@@ -841,6 +853,8 @@ export class TaskRunner {
     const { deps } = this;
     const { task } = ctx;
     const handle = ctx.handle!;
+    // B-072: before the round starts (iteration and state untouched), except the very first round of a run.
+    if (ctx.iteration > 0) this.checkBudget(ctx);
     ctx.iteration++;
     if (!input.alreadyImplementing) this.transition(ctx, 'IMPLEMENTING');
     await this.runAgent(
@@ -1162,6 +1176,8 @@ export class TaskRunner {
     sessionId?: string,
     scope?: TurnScope,
   ): Promise<{ finalText: string; sessionId: string }> {
+    // B-072: the plan turn is never cut off (nothing is written yet); implement rounds check in stepImplement.
+    if (phase === 'review') this.checkBudget(ctx);
     const provider = this.providerFor(ctx, role);
     let release: () => void;
     try {
@@ -1277,6 +1293,17 @@ export class TaskRunner {
   }
 
   // ---------------------------------------------------------------- state + audit
+
+  /**
+   * B-072: at an agent-turn boundary, end the task STOPPED `budget` when it has used up its token cap
+   * (task → skill → settings). Work already committed stays; resume with a higher cap continues it.
+   */
+  private checkBudget(ctx: RunContext): void {
+    const cap = effectiveBudgetCap(this.deps.tasks.get(ctx.task.id) ?? ctx.task, ctx.skill, this.host.config.defaultBudgetCap);
+    if (cap === null) return;
+    const used = ctx.priorTokens + ctx.usage.implementer.inputTokens + ctx.usage.implementer.outputTokens + ctx.usage.reviewer.inputTokens + ctx.usage.reviewer.outputTokens;
+    if (used >= cap) throw new TaskEnd('STOPPED', 'budget', `token budget used up: ${used} of ${cap} tokens`);
+  }
 
   private checkStopped(ctx: RunContext): void {
     if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');

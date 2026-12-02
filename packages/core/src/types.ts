@@ -88,6 +88,8 @@ export const END_REASONS = [
   'internal_error',
   'user_stop',
   'pr_rejected',
+  /** The token budget (`budgetCap`) is used up; checked between agent turns, resumable with a higher cap (B-072). */
+  'budget',
 ] as const;
 export type EndReason = (typeof END_REASONS)[number];
 

@@ -1,4 +1,4 @@
-import { loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
+import { effectiveBudgetCap, loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
@@ -60,6 +60,8 @@ export interface TaskView extends Task {
   queued: boolean;
   /** task override > skill `maxIterations` (B-031) > gates.yaml `loop.max_iterations` > the app default (D-23). */
   effectiveMaxIterations: number;
+  /** B-072: token cap in force (task > skill > Settings); null = no limit. */
+  effectiveBudgetCap: number | null;
   /** B-007: provider/model/effort each role runs with, with the source of every field. */
   effectiveAgents: EffectiveAgents;
   /** B-054: the flow the task runs: `override` (`flowDef` holds it), else the stored name, else `standard`. A queued task left to the Decider shows `standard` until it starts. */
@@ -127,6 +129,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     pendingApproval: p ? p.kind : null,
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
+    effectiveBudgetCap: effectiveBudgetCap(task, skill, agentCtx.settings.get().defaultBudgetCap),
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env, skill),
     flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,

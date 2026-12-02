@@ -41,6 +41,8 @@ const CreateTaskBody = z.object({
   approvePlan: z.boolean().optional(),
   approvePR: z.boolean().optional(),
   maxIterations: z.number().int().min(1).max(50).nullish(),
+  // B-072: token cap (input + output) for this session; absent/null = the skill's, then Settings'.
+  budgetCap: z.number().int().min(1).nullish(),
   // B-007: per-task agents; validated by parseAgentDefault (same rules as Settings, D-101).
   implementer: z.record(z.string(), z.unknown()).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
@@ -55,6 +57,7 @@ const ResumeBody = z.object({
   note: z.string().max(20000).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
   maxIterations: z.number().int().min(1).max(50).nullish(),
+  budgetCap: z.number().int().min(1).nullish(),
 });
 const ForkBody = z.object({
   at: z.enum(['last_commit', 'base']).optional(),
@@ -66,7 +69,7 @@ const ForkBody = z.object({
   maxIterations: z.number().int().min(1).max(50).nullish(),
 });
 /** ResumeError codes that are the caller's input, not the task's state. */
-const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations']);
+const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations', 'invalid_budget_cap']);
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
@@ -266,6 +269,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       approvePlan: body.approvePlan ?? chosenSkill?.approvals?.plan ?? false,
       approvePR: body.approvePR ?? chosenSkill?.approvals?.pr ?? false,
       maxIterations: body.maxIterations ?? null,
+      budgetCap: body.budgetCap ?? null,
       implementerProvider: impl.provider,
       implementerModel: impl.model,
       implementerEffort: impl.effort,
@@ -352,10 +356,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   /**
-   * B-021: resume a FAILED/STOPPED task (D-103, D-114). Body `{from, note?, reviewer?: {provider?, model?, effort?}}`.
+   * B-021: resume a FAILED/STOPPED task (D-103, D-114). Body `{from, note?, reviewer?: {provider?, model?, effort?}, maxIterations?, budgetCap?}`.
    * 202 `{ok, task, discardsUncommitted: true}`: the run is queued; resuming discards uncommitted changes in the worktree
    * (reset --hard + clean -fd), which the UI must warn about. Errors: 404 not_found, 400 invalid_reviewer / bad body,
-   * 422 reviewer model cached `unavailable`, 409 `{error, code}` for every other ResumeError.
+   * 422 reviewer model cached `unavailable`, 409 `{error, code}` for every other ResumeError
+   * (`budget_exhausted`: the token cap is used up and no higher `budgetCap` was given; B-072).
    */
   app.post<{ Params: { id: string } }>('/api/tasks/:id/resume', async (req, reply) => {
     const task = getTask(req.params.id);
@@ -364,6 +369,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const note = body.note?.trim();
     if (note) opts.note = note;
     if (body.maxIterations != null) opts.maxIterations = body.maxIterations;
+    if (body.budgetCap != null) opts.budgetCap = body.budgetCap;
     if (body.reviewer) {
       const current = effectiveAgents(task, settings, ctx.env).reviewer;
       const r = parseTaskAgent(body.reviewer, 'reviewer', current.provider);
@@ -590,6 +596,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (r.error) throw new HttpError(400, r.error);
     const next = settings.update(r.value!);
     orchestrator.setDefaultMaxIterations(next.defaultMaxIterations);
+    orchestrator.setDefaultBudgetCap(next.defaultBudgetCap);
     orchestrator.setLimits({ maxParallel: next.maxParallel, maxPerProject: next.maxPerProject, providerConcurrency: next.providerConcurrency });
     return settingsView();
   });

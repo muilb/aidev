@@ -6,6 +6,8 @@ import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
 import type { CrossEventAction, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, SlotsListener, SlotsView, TaskDepRef, WaitingOn } from './events.js';
+import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
+import type { Skill } from '../skills/types.js';
 import { KeyedSemaphores } from './semaphore.js';
 import { DEFAULT_MAX_PATCH_CHARS } from './prompts.js';
 import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
@@ -42,6 +44,8 @@ export interface OrchestratorDeps extends TaskRunnerDeps {
 export interface OrchestratorConfig {
   /** Used when neither the task nor gates.yaml sets max_iterations. Default 5. */
   maxIterations?: number;
+  /** B-072: token cap for tasks whose own and skill's are unset. Default: none. */
+  defaultBudgetCap?: number | null;
   /** Per agent turn (D-18). Default 30 minutes. */
   agentTimeoutMs?: number;
   /** How many times a stage is re-run while a gate reports env_error (D-03). Default 2. */
@@ -73,7 +77,7 @@ export const MAX_RESUME_NOTE_CHARS = 4000;
 /** Thrown by Orchestrator.resume when the task cannot be resumed; `code` is machine-readable (API 409/400). */
 export class ResumeError extends Error {
   constructor(
-    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations',
+    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations' | 'invalid_budget_cap' | 'budget_exhausted',
     message: string,
   ) {
     super(message);
@@ -128,6 +132,7 @@ export interface ForkOptions {
   approvePlan?: boolean;
   approvePR?: boolean;
   maxIterations?: number | null;
+  budgetCap?: number | null;
 }
 
 /** Thrown by Orchestrator.forkTask; `code` is machine-readable (API 404/409). */
@@ -197,6 +202,7 @@ export class Orchestrator {
   ) {
     this.config = {
       maxIterations: config.maxIterations ?? 5,
+      defaultBudgetCap: config.defaultBudgetCap ?? null,
       agentTimeoutMs: config.agentTimeoutMs ?? 30 * 60 * 1000,
       gateEnvRetries: config.gateEnvRetries ?? 2,
       maxPatchChars: config.maxPatchChars ?? DEFAULT_MAX_PATCH_CHARS,
@@ -266,6 +272,7 @@ export class Orchestrator {
   createTask(input: NewTaskInput, opts: { dependsOn?: DependencyInput[] } = {}): Task {
     if (!this.deps.projects.get(input.projectId)) throw new Error(`project not found: ${input.projectId}`);
     if (input.maxIterations != null && input.maxIterations < 1) throw new Error('maxIterations must be >= 1');
+    if (input.budgetCap != null && (!Number.isInteger(input.budgetCap) || input.budgetCap < 1)) throw new Error('budgetCap must be an integer >= 1');
     const dependsOn = [...new Map((opts.dependsOn ?? []).map((d) => [d.taskId, d])).values()];
     const checked: DependencyInput[] = [];
     for (const d of dependsOn) {
@@ -282,6 +289,7 @@ export class Orchestrator {
         approvePlan: task.approvePlan,
         approvePR: task.approvePR,
         maxIterations: task.maxIterations,
+        ...(task.budgetCap !== null ? { budgetCap: task.budgetCap } : {}),
         ...agentChoice('implementer', task.implementerProvider, task.implementerModel, task.implementerEffort),
         ...agentChoice('reviewer', task.reviewerProvider, task.reviewerModel, task.reviewerEffort),
       },
@@ -644,6 +652,7 @@ export class Orchestrator {
       approvePlan: opts.approvePlan ?? src.approvePlan,
       approvePR: opts.approvePR ?? src.approvePR,
       maxIterations: opts.maxIterations !== undefined ? opts.maxIterations : src.maxIterations,
+      budgetCap: opts.budgetCap !== undefined ? opts.budgetCap : src.budgetCap,
       implementerProvider: impl.provider,
       implementerModel: impl.model,
       implementerEffort: impl.effort,
@@ -740,6 +749,7 @@ export class Orchestrator {
     }
     const blocker = this.resumeCheck(taskId, opts.from);
     if (blocker) throw new ResumeError(blocker, `task ${taskId} cannot be resumed into ${opts.from}: ${blocker}`);
+    await this.checkResumeBudget(task, opts.budgetCap);
     // Guard the awaits below against a second resume of the same task.
     this.resuming.add(taskId);
     try {
@@ -757,6 +767,33 @@ export class Orchestrator {
       return this.enqueueResume(task, { ...opts, note: note ? redactSecrets(note) : undefined });
     } finally {
       this.resuming.delete(taskId);
+    }
+  }
+
+  /**
+   * B-072: a new cap must be an integer above the tokens the task has used (`invalid_budget_cap`). Without one, a task
+   * whose effective cap (task → skill → settings) is already used up is refused `budget_exhausted`, so a resume never
+   * starts only to stop again at its first turn boundary.
+   */
+  private async checkResumeBudget(task: Task, budgetCap: number | undefined): Promise<void> {
+    const used = tokensUsedBy(this.deps.audit, task.id);
+    if (budgetCap !== undefined) {
+      if (!Number.isInteger(budgetCap) || budgetCap <= used) {
+        throw new ResumeError('invalid_budget_cap', `budgetCap must be an integer above the ${used} token(s) already used`);
+      }
+      return;
+    }
+    let skill: Skill | undefined;
+    if (task.budgetCap === null && task.resolvedSkill) {
+      try {
+        skill = await this.deps.skills.get(task.resolvedSkill, task.worktreePath ?? undefined);
+      } catch {
+        skill = undefined; // the run reports an unreadable skill itself (config_error)
+      }
+    }
+    const cap = effectiveBudgetCap(task, skill, this.config.defaultBudgetCap);
+    if (cap !== null && used >= cap) {
+      throw new ResumeError('budget_exhausted', `task ${task.id} has used its token budget (${used} of ${cap}); give a higher budgetCap to resume`);
     }
   }
 
@@ -782,6 +819,7 @@ export class Orchestrator {
       });
     }
     if (opts.maxIterations !== undefined) this.deps.tasks.update(taskId, { maxIterations: opts.maxIterations });
+    if (opts.budgetCap !== undefined) this.deps.tasks.update(taskId, { budgetCap: opts.budgetCap });
     this.resumes.set(taskId, opts);
     this.queue.push(taskId);
     this.kick();
@@ -868,6 +906,12 @@ export class Orchestrator {
   setDefaultMaxIterations(n: number): void {
     if (!Number.isInteger(n) || n < 1) throw new Error('maxIterations must be an integer >= 1');
     this.config.maxIterations = n;
+  }
+
+  /** B-072: change the app-wide default token cap (Settings screen; null = none); applies at the next turn boundary. */
+  setDefaultBudgetCap(n: number | null): void {
+    if (n !== null && (!Number.isInteger(n) || n < 1)) throw new Error('budgetCap must be an integer >= 1');
+    this.config.defaultBudgetCap = n;
   }
 
   // ---------------------------------------------------------------- queue

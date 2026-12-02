@@ -49,3 +49,12 @@ export {
 } from './integrity.js';
 export { PLAN_GATE, VERDICT_GATE, DIFF_SIZE_GATE, planGate, verdictGate, diffSizeGate } from './builtin.js';
 export { snapshotWorktree, snapshotDir, hashFile, MAX_HASHED_FILE_BYTES, diffSnapshots, type Snapshot, type SnapshotDiff } from './snapshot.js';
+export {
+  selfTestGate,
+  GateSelfTestError,
+  GATE_FIXTURES_DIR,
+  type GateSelfTestResult,
+  type GateSelfTestOptions,
+  type FixtureCaseResult,
+  type FixtureKind,
+} from './selfTest.js';

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ import {
   parseGateStdout,
   parseGatesConfig,
   runScriptGate,
+  selfTestGate,
   type GateSession,
 } from '../../src/gates/index.js';
 import type { Finding, ReviewResult } from '../../src/types.js';
@@ -534,5 +536,56 @@ sys.exit(1)
     expect(res.status).toBe('fail');
     expect(res.summary).toBe('bad');
     expect(res.findings).toEqual([{ file: 'a.py', line: 3, severity: 'major', message: 'nope' }]);
+  });
+});
+
+describe('gate self-test (B-045)', () => {
+  const CHECK = `const fs=require('fs');const ok=fs.existsSync('ok.txt');
+console.log(JSON.stringify({gate:'chk',status:ok?'pass':'fail',summary:ok?'fine':'ok.txt missing',findings:ok?[]:[{file:'ok.txt',line:1,severity:'major',message:'missing'}]}));process.exit(ok?0:1);`;
+  const YAML = (run: string) => `gates:\n  quick:\n    - name: chk\n      run: ${run}\n`;
+
+  it('pass and fail fixtures behave -> ok; the repo is not written', async () => {
+    const r = repo({
+      '.aidev/gates.yaml': YAML('node .aidev/gates/chk.cjs'),
+      '.aidev/gates/chk.cjs': CHECK,
+      '.aidev/gates/fixtures/chk/pass/ok.txt': 'x',
+      '.aidev/gates/fixtures/chk/pass/context.json': '{"a":1}',
+      '.aidev/gates/fixtures/chk/fail/other.txt': 'x',
+    });
+    const res = await selfTestGate(r.dir, 'chk');
+    expect(res.status).toBe('ok');
+    expect(res.cases.map((c) => [c.kind, c.actual, c.ok])).toEqual([
+      ['pass', 'pass', true],
+      ['fail', 'fail', true],
+    ]);
+    expect(res.missing).toEqual([]);
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: r.dir }).toString()).toBe('');
+  });
+
+  it('a gate that always exits 0 is reported: fail fixture did not fail', async () => {
+    const r = repo({
+      '.aidev/gates.yaml': YAML('node .aidev/gates/always.cjs'),
+      '.aidev/gates/always.cjs': 'process.exit(0)',
+      '.aidev/gates/fixtures/chk/pass/a.txt': 'x',
+      '.aidev/gates/fixtures/chk/fail/a.txt': 'x',
+    });
+    const res = await selfTestGate(r.dir, 'chk');
+    expect(res.status).toBe('failed');
+    expect(res.cases.find((c) => c.kind === 'fail')).toMatchObject({ ok: false, actual: 'pass' });
+    expect(res.cases.find((c) => c.kind === 'fail')?.summary).toContain('expected fail, got pass');
+    expect(res.cases.find((c) => c.kind === 'pass')?.ok).toBe(true);
+  });
+
+  it('missing fixtures -> no_fixtures; one-sided fixtures list the missing kind', async () => {
+    const r = repo({ '.aidev/gates.yaml': YAML('node .aidev/gates/chk.cjs'), '.aidev/gates/chk.cjs': CHECK });
+    expect(await selfTestGate(r.dir, 'chk')).toMatchObject({ status: 'no_fixtures', cases: [], missing: ['pass', 'fail'] });
+    r.write('.aidev/gates/fixtures/chk/pass/ok.txt', 'x');
+    expect(await selfTestGate(r.dir, 'chk')).toMatchObject({ status: 'ok', missing: ['fail'] });
+  });
+
+  it('unknown or unsafe gate names throw', async () => {
+    const r = repo({ '.aidev/gates.yaml': YAML('"true"') });
+    await expect(selfTestGate(r.dir, 'nope')).rejects.toMatchObject({ code: 'gate_not_found' });
+    await expect(selfTestGate(r.dir, '../x')).rejects.toMatchObject({ code: 'bad_name' });
   });
 });

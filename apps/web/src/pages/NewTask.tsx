@@ -7,6 +7,7 @@ import { ApiError, api } from '../lib/api';
 import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
+import { flowChips, flowPayload, flowWarnings, issuesOf, mapIssues, suggestedFlow, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
 import type { ModelBlock, ModelView } from '../lib/types';
 
 const ROLE_TITLE: Record<Role, string> = { implementer: 'Implementer', reviewer: 'Reviewer' };
@@ -95,6 +96,31 @@ function AgentRow({
   );
 }
 
+function FlowChain({ flow, issues }: { flow: FlowWire; issues: IssueMap }) {
+  const chips = flowChips(flow.steps);
+  return (
+    <ol className="flow-chain" data-testid="flow-steps" aria-label={`Steps of flow ${flow.name}`}>
+      {chips.map((c, i) => (
+        <li key={c.id} className="flow-chip" data-testid="flow-step" data-kind={c.kind} data-step-id={c.id} data-invalid={issues.byStep.has(i)}>
+          <span className="flow-chip-label">{c.label}</span>
+          {c.detail && <span className="flow-chip-detail mono">{c.detail}</span>}
+          {c.backTo && (
+            <span className="flow-chip-back" data-testid="flow-step-back" title={`On failure, go back to ${c.backTo}`}>
+              ↩ {c.backTo}
+            </span>
+          )}
+          {c.failEnds && <span className="flow-chip-back muted">on fail: end</span>}
+          {issues.byStep.get(i)?.map((m) => (
+            <span key={m} className="flow-chip-issue" role="alert" data-testid="flow-step-issue">
+              {m}
+            </span>
+          ))}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function NewTaskPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
@@ -110,6 +136,8 @@ export function NewTaskPage() {
   const [approvePR, setApprovePR] = useState(false);
   const [maxIterations, setMaxIterations] = useState('');
   const [description, setDescription] = useState('');
+  const [flowChoice, setFlowChoice] = useState('auto');
+  const [flowIssues, setFlowIssues] = useState<FlowIssueWire[]>([]);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -146,6 +174,16 @@ export function NewTaskPage() {
   const skills = useLoad(() => api.skills(selected || undefined), [selected]);
   const skillList = skills.data?.skills ?? [];
   const chosen = skill === 'auto' ? undefined : skillList.find((s) => s.name === skill);
+  const flowsLoad = useLoad(() => api.flows(selected || undefined), [selected]);
+  const flowList = flowsLoad.data?.flows ?? [];
+  const flowWarn = flowWarnings(flowsLoad.data?.errors ?? []);
+  const suggested = suggestedFlow(chosen, flowList);
+  const shownFlow = flowList.find((f) => f.name === flowChoice);
+  const issueMap = mapIssues(flowIssues);
+  const pickFlow = (name: string) => {
+    setFlowChoice(name);
+    setFlowIssues([]);
+  };
   const preview = { settings: settings.data, metaReviewer: meta.data?.reviewer, skillAgents: chosen?.agents };
   const pickSkill = (name: string) => {
     setSkill(name);
@@ -176,9 +214,11 @@ export function NewTaskPage() {
         maxIterations: max,
         implementer: choicePayload(agents.implementer),
         reviewer: choicePayload(agents.reviewer),
+        ...flowPayload(flowChoice),
       });
       nav(`/tasks/${task.id}`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 400 && issuesOf(err.body).length > 0) setFlowIssues(issuesOf(err.body));
       if (err instanceof ApiError && err.status === 422 && isModelBlock(err.body)) {
         setServerBlock(err.body);
         modelList.reload();
@@ -258,6 +298,51 @@ export function NewTaskPage() {
               {skillDefaultsText(chosen) && <> (Skill defaults: {skillDefaultsText(chosen)}.)</>}
             </p>
           )}
+
+          <fieldset className="stack" data-testid="task-flow">
+            <legend>Flow</legend>
+            {flowWarn.length > 0 && (
+              <div className="alert alert-wait" data-testid="flow-warnings">
+                {flowWarn.map((w) => (
+                  <div key={w}>{w}</div>
+                ))}
+              </div>
+            )}
+            <div className="skill-cards" role="group" aria-label="Flow">
+              <button type="button" className="skill-card" aria-pressed={flowChoice === 'auto'} data-testid="task-flow-card" data-flow="auto" onClick={() => pickFlow('auto')}>
+                <strong>Auto — để Decider chọn</strong>
+                <span className="skill-card-desc">The Decider picks a flow that fits the description; falls back to the skill&apos;s default, then standard.</span>
+              </button>
+              {flowList.map((f) => (
+                <button type="button" key={f.name} className="skill-card" aria-pressed={flowChoice === f.name} data-testid="task-flow-card" data-flow={f.name} data-source={f.source} onClick={() => pickFlow(f.name)}>
+                  <span className="skill-item-head">
+                    <strong>{f.name}</strong>
+                    {f.source !== 'builtin' && <span className="badge tone-idle">{f.source}</span>}
+                    {suggested === f.name && (
+                      <span className="badge tone-wait" data-testid="task-flow-suggested">
+                        suggested by skill
+                      </span>
+                    )}
+                  </span>
+                  <span className="skill-card-desc">{f.description}</span>
+                </button>
+              ))}
+            </div>
+            {shownFlow ? (
+              <FlowChain flow={shownFlow} issues={issueMap} />
+            ) : (
+              <p className="hint" data-testid="flow-auto-note">
+                {suggested ? `The skill suggests the "${suggested}" flow; with Auto the Decider can still choose another.` : 'Steps are shown once you pick a flow.'}
+              </p>
+            )}
+            {issueMap.general.length > 0 && (
+              <div className="alert alert-bad" role="alert" data-testid="flow-issues">
+                {issueMap.general.map((m) => (
+                  <div key={m}>{m}</div>
+                ))}
+              </div>
+            )}
+          </fieldset>
 
           <fieldset className="stack" data-testid="task-agents">
             <legend>Agents</legend>

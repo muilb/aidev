@@ -145,6 +145,8 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(typeof d.cwd === 'string' ? { ...m, worktree: d.cwd } : m, it, { ...base, kind: 'info', title: `Worktree ready on ${d.branch}`, detail: d.cwd });
     case 'skill_selected':
       return addItem(m, it, { ...base, kind: 'info', title: d.skill ? `Skill: ${d.skill}${d.auto ? ' (auto)' : ''}` : 'No skill' });
+    case 'flow_selected':
+      return addItem(m, it, { ...base, kind: 'info', title: `Flow: ${d.flow} (decider)` });
     case 'agent_prompt':
       return addItem(m, it, {
         ...base,

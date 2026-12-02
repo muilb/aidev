@@ -475,3 +475,10 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .skill-card:hover { background: var(--surface-2); }
 .skill-card[aria-pressed='true'] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .skill-card-desc { color: var(--muted); font-size: 0.82rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.flow-chain { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; }
+.flow-chip { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); font-size: 0.82rem; }
+.flow-chip[data-invalid='true'] { border-color: var(--bad); }
+.flow-chip-label { font-weight: 600; }
+.flow-chip-detail { color: var(--muted); font-size: 0.75rem; }
+.flow-chip-back { color: var(--muted); font-size: 0.75rem; }
+.flow-chip-issue { color: var(--bad); font-size: 0.75rem; max-width: 22ch; }

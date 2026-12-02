@@ -14,7 +14,7 @@ import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { registerSkillRoutes } from './skills.js';
 import { buildSummary } from './summary.js';
-import { effectiveAgents, toTaskView } from './taskView.js';
+import { effectiveAgents, taskStepKeys, toTaskView } from './taskView.js';
 
 class HttpError extends Error {
   constructor(
@@ -397,8 +397,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id/summary', async (req) => {
-    getTask(req.params.id);
-    return buildSummary(audit.list({ taskId: req.params.id, limit: 1_000_000 }));
+    const t = getTask(req.params.id);
+    const keys = await taskStepKeys(t, projects.get(t.projectId), ctx.env, settings.get().allowFlowsWithoutReview);
+    return buildSummary(audit.list({ taskId: req.params.id, limit: 1_000_000 }), keys);
   });
 
   app.get<{ Querystring: { projectId?: string; minRuns?: string } }>('/api/harness/gates', async (req) => {

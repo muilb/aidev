@@ -3,7 +3,8 @@ import type { NewTaskInput, Task } from '../db/stores.js';
 import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
-import type { OrchestratorEvent, OrchestratorEventBody, OrchestratorListener } from './events.js';
+import type { OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, SlotsListener, SlotsView } from './events.js';
+import { KeyedSemaphores } from './semaphore.js';
 import { DEFAULT_MAX_PATCH_CHARS } from './prompts.js';
 import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
 import {
@@ -37,9 +38,22 @@ export interface OrchestratorConfig {
   maxPatchChars?: number;
   /** shutdown(): how long to wait for a PR step that has already started (D-92). Default 30 000 ms. */
   shutdownPrWaitMs?: number;
-  /** How many tasks run at the same time (B-025). Default 1 (one task at a time, as D-06). */
+  /**
+   * How many tasks run at the same time (B-025). Default 1 (one task at a time, as D-06); the server
+   * passes its `maxParallel` setting (default 2, B-026).
+   */
   maxParallel?: number;
+  /** How many tasks of one project run at the same time (B-026). Default 1. */
+  maxPerProject?: number;
+  /**
+   * Agent turns running at the same time per `provider.id` (B-026), e.g. `{claude: 1}`. A provider
+   * without an entry is unlimited. Waiting for a slot does not count toward `agentTimeoutMs` (D-18).
+   */
+  providerConcurrency?: Record<string, number>;
 }
+
+/** The limits Orchestrator.setLimits can change at runtime (B-026). */
+export type SchedulerLimits = Pick<OrchestratorConfig, 'maxParallel' | 'maxPerProject' | 'providerConcurrency'>;
 
 /** Longest `note` accepted by Orchestrator.resume. */
 export const MAX_RESUME_NOTE_CHARS = 4000;
@@ -79,8 +93,9 @@ export class ForkError extends Error {
 }
 
 /**
- * Runs tasks through the SPEC §4 state machine: up to `maxParallel` at a time (B-025; default 1 = D-06),
- * started in queue order. Each run is a TaskRunner; every step is written to the audit log and emitted to
+ * Runs tasks through the SPEC §4 state machine: up to `maxParallel` at a time (B-025; default 1 = D-06)
+ * and up to `maxPerProject` per project (B-026). A free slot goes to the first queued task whose project
+ * is below its limit, so a task can start before older tasks of a busy project (not strict FIFO). Each run is a TaskRunner; every step is written to the audit log and emitted to
  * subscribers (one synchronous `record`, so the audit hash chain stays linear while runs interleave).
  */
 export class Orchestrator {
@@ -90,6 +105,12 @@ export class Orchestrator {
   private readonly runners = new Map<string, TaskRunner>();
   /** The promise of each run in `runners` (settles after the runner left the map). */
   private readonly runs = new Map<string, Promise<void>>();
+  /** Project of each run in `runners` (maxPerProject, B-026). */
+  private readonly runProjects = new Map<string, string>();
+  /** Agent-turn slots per provider id (B-026). */
+  private readonly agentSlots: KeyedSemaphores;
+  private readonly slotListeners = new Set<SlotsListener>();
+  private lastSlots?: SlotsView;
   /** Queued resumes (B-019): the task stays FAILED/STOPPED in the DB until its run starts. */
   private readonly resumes = new Map<string, ResumeOptions>();
   /** Tasks whose resume() is checking the worktree (async), not yet queued. */
@@ -112,12 +133,16 @@ export class Orchestrator {
       maxPatchChars: config.maxPatchChars ?? DEFAULT_MAX_PATCH_CHARS,
       shutdownPrWaitMs: config.shutdownPrWaitMs ?? 30_000,
       maxParallel: positiveInt(config.maxParallel ?? 1, 'maxParallel'),
+      maxPerProject: positiveInt(config.maxPerProject ?? 1, 'maxPerProject'),
+      providerConcurrency: providerLimits(config.providerConcurrency ?? {}),
     };
+    this.agentSlots = new KeyedSemaphores(this.config.providerConcurrency);
     this.host = {
       deps: this.deps,
       config: this.config,
       record: (body, actor) => this.record(body, actor),
       isShuttingDown: () => this.shuttingDown,
+      acquireAgentSlot: (providerId, signal) => this.agentSlots.acquire(providerId, signal),
     };
   }
 
@@ -126,6 +151,31 @@ export class Orchestrator {
   subscribe(listener: OrchestratorListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Listen to scheduler occupancy changes (B-026); separate from `subscribe`, nothing is audited. */
+  subscribeSlots(listener: SlotsListener): () => void {
+    this.slotListeners.add(listener);
+    return () => this.slotListeners.delete(listener);
+  }
+
+  /** Running tasks, the parallel limit, queued tasks (B-026; GET /api/slots). */
+  slots(): SlotsView {
+    return { running: this.runners.size, max: this.config.maxParallel, queued: this.queue.length };
+  }
+
+  /**
+   * Change the scheduler limits at runtime (Settings, B-026). Raising a limit starts queued tasks now;
+   * lowering one never stops a run (or an agent turn) in progress, it only holds back new ones.
+   */
+  setLimits(limits: SchedulerLimits): void {
+    if (limits.maxParallel !== undefined) this.config.maxParallel = positiveInt(limits.maxParallel, 'maxParallel');
+    if (limits.maxPerProject !== undefined) this.config.maxPerProject = positiveInt(limits.maxPerProject, 'maxPerProject');
+    if (limits.providerConcurrency !== undefined) {
+      this.config.providerConcurrency = providerLimits(limits.providerConcurrency);
+      this.agentSlots.setLimits(this.config.providerConcurrency);
+    }
+    this.kick();
   }
 
   /** Create a task in CREATED and queue it (D-06). */
@@ -409,13 +459,21 @@ export class Orchestrator {
 
   // ---------------------------------------------------------------- queue
 
-  /** Start queued tasks while a slot is free (B-025); wake whenIdle() waiters once nothing runs. */
+  /**
+   * Start queued tasks while a slot is free (B-025): each time the first queued task whose project runs
+   * fewer than `maxPerProject` tasks (B-026). Wakes whenIdle() waiters once nothing runs; emits slots_changed.
+   */
   private kick(): void {
     while (!this.shuttingDown && this.runners.size < this.config.maxParallel) {
-      const taskId = this.queue.shift();
-      if (!taskId) break;
-      this.start(taskId);
+      const i = this.queue.findIndex((id) => {
+        const projectId = this.deps.tasks.get(id)?.projectId;
+        return projectId === undefined || this.projectRunning(projectId) < this.config.maxPerProject;
+      });
+      if (i < 0) break;
+      const [taskId] = this.queue.splice(i, 1);
+      this.start(taskId!);
     }
+    this.emitSlots();
     if (this.runners.size === 0 && (this.queue.length === 0 || this.shuttingDown)) {
       const waiters = this.idleWaiters;
       this.idleWaiters = [];
@@ -423,9 +481,31 @@ export class Orchestrator {
     }
   }
 
+  private projectRunning(projectId: string): number {
+    let n = 0;
+    for (const p of this.runProjects.values()) if (p === projectId) n++;
+    return n;
+  }
+
+  private emitSlots(): void {
+    const now = this.slots();
+    const last = this.lastSlots;
+    if (last && last.running === now.running && last.max === now.max && last.queued === now.queued) return;
+    this.lastSlots = now;
+    for (const l of this.slotListeners) {
+      try {
+        l({ type: 'slots_changed', ...now });
+      } catch {
+        // a faulty listener must not break the scheduler
+      }
+    }
+  }
+
   private start(taskId: string): void {
     const runner = new TaskRunner(this.host, taskId);
     this.runners.set(taskId, runner);
+    const projectId = this.deps.tasks.get(taskId)?.projectId;
+    if (projectId !== undefined) this.runProjects.set(taskId, projectId);
     // Start asynchronously so createTask() returns before any transition happens.
     const run = Promise.resolve()
       .then(() => {
@@ -440,6 +520,7 @@ export class Orchestrator {
       .finally(() => {
         this.runners.delete(taskId);
         this.runs.delete(taskId);
+        this.runProjects.delete(taskId);
         this.kick();
       });
     this.runs.set(taskId, run);
@@ -499,4 +580,9 @@ function agentChoice(
 function positiveInt(n: number, name: string): number {
   if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be an integer >= 1`);
   return n;
+}
+
+/** `providerConcurrency`: keeps entries that are integers >= 1 (others mean unlimited). */
+function providerLimits(m: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(m).filter(([, n]) => Number.isInteger(n) && n >= 1));
 }

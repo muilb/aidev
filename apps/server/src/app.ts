@@ -116,7 +116,14 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
   };
-  const orchestrator = new Orchestrator(deps, { maxIterations: settings.get().defaultMaxIterations });
+  const saved = settings.get();
+  const orchestrator = new Orchestrator(deps, {
+    maxIterations: saved.defaultMaxIterations,
+    // B-026: scheduler limits from Settings (defaults: 2 sessions, 1 per project, no per-provider cap).
+    maxParallel: saved.maxParallel,
+    maxPerProject: saved.maxPerProject,
+    providerConcurrency: saved.providerConcurrency,
+  });
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();
 

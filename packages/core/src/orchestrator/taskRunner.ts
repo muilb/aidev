@@ -62,6 +62,11 @@ export interface TaskRunnerHost {
   /** Append to the audit log and emit to subscribers. */
   record(body: OrchestratorEventBody, actor: Actor): void;
   isShuttingDown(): boolean;
+  /**
+   * Wait for a free agent-turn slot of `providerId` (B-026, per-vendor concurrency). Resolves with the
+   * release function; rejects with `signal.reason` when the signal aborts while waiting.
+   */
+  acquireAgentSlot(providerId: string, signal: AbortSignal): Promise<() => void>;
 }
 
 export type ApprovalKind = 'plan' | 'pr';
@@ -814,7 +819,10 @@ export class TaskRunner {
     return gateFindings(results);
   }
 
-  /** One agent turn with stop + timeout (D-18). Records the prompt and every event. */
+  /**
+   * One agent turn: first wait for a turn slot of the provider (B-026; stop ends the wait, and the wait is
+   * not part of the turn's timeout, D-18), then run the turn.
+   */
   private async runAgent(
     ctx: RunContext,
     role: AgentRole,
@@ -823,6 +831,29 @@ export class TaskRunner {
     sessionId?: string,
   ): Promise<{ finalText: string; sessionId: string }> {
     const provider = this.providerFor(ctx, role);
+    let release: () => void;
+    try {
+      release = await this.host.acquireAgentSlot(provider.id, ctx.stop.signal);
+    } catch (e) {
+      if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
+      throw e;
+    }
+    try {
+      return await this.agentTurn(ctx, provider, role, phase, prompt, sessionId);
+    } finally {
+      release();
+    }
+  }
+
+  /** One agent turn with stop + timeout (D-18). Records the prompt and every event. */
+  private async agentTurn(
+    ctx: RunContext,
+    provider: AgentProvider,
+    role: AgentRole,
+    phase: AgentPhase,
+    prompt: string,
+    sessionId?: string,
+  ): Promise<{ finalText: string; sessionId: string }> {
     const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
     // Per-task model/effort of this role (B-005); null → not passed, provider keeps its own default.

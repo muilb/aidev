@@ -29,6 +29,7 @@ export * from './orchestrator/stateMachine.js';
 export * from './orchestrator/findings.js';
 export * from './orchestrator/review.js';
 export * from './orchestrator/prompts.js';
+export * from './orchestrator/semaphore.js';
 
 // In-memory fakes (tests, UI e2e before real implementations exist)
 export * from './fakes/gates.js';

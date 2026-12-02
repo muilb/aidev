@@ -30,6 +30,12 @@ export interface AppSettings {
   enabledModels: { provider: AgentProviderId; model: string }[];
   /** Extra G0 denylist entries: case-insensitive regular expression sources. */
   denylist: string[];
+  /** Sessions running at the same time (B-026, 1–MAX_SLOTS). */
+  maxParallel: number;
+  /** Sessions of one project running at the same time (B-026, 1–MAX_SLOTS). */
+  maxPerProject: number;
+  /** Agent turns at the same time per provider id, e.g. `{claude: 1}`; a provider without an entry is unlimited (B-026). */
+  providerConcurrency: Record<string, number>;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -38,7 +44,28 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enabledModels: [],
   defaultImplementer: { provider: 'claude' },
   defaultReviewer: { provider: 'codex' },
+  maxParallel: 2,
+  maxPerProject: 1,
+  providerConcurrency: {},
 };
+
+/** Upper bound of maxParallel, maxPerProject and each providerConcurrency entry. */
+export const MAX_SLOTS = 16;
+
+const slotCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_SLOTS;
+
+/** Validates `providerConcurrency`: `{[providerId]: 1–MAX_SLOTS}`; a null value removes the entry (unlimited). */
+export function parseProviderConcurrency(v: unknown): { value?: Record<string, number>; error?: string } {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { error: 'providerConcurrency must be an object' };
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(v as Record<string, unknown>)) {
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(k)) return { error: `providerConcurrency: invalid provider id "${k.slice(0, 40)}"` };
+    if (n === null) continue;
+    if (!slotCount(n)) return { error: `providerConcurrency.${k} must be an integer between 1 and ${MAX_SLOTS} (or null = unlimited)` };
+    out[k] = n;
+  }
+  return { value: out };
+}
 
 /** Validates one agent default; empty `model`/`effort` strings mean "not set". */
 export function parseAgentDefault(v: unknown, field: string): { value?: AgentDefault; error?: string } {
@@ -115,6 +142,16 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     if (r.error) return { error: r.error };
     out.enabledModels = r.value!;
   }
+  for (const key of ['maxParallel', 'maxPerProject'] as const) {
+    if (p[key] === undefined) continue;
+    if (!slotCount(p[key])) return { error: `${key} must be an integer between 1 and ${MAX_SLOTS}` };
+    out[key] = p[key];
+  }
+  if (p.providerConcurrency !== undefined) {
+    const r = parseProviderConcurrency(p.providerConcurrency);
+    if (r.error) return { error: r.error };
+    out.providerConcurrency = r.value!;
+  }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
     const list = [...new Set((p.denylist as string[]).map((x) => x.trim()).filter((x) => x !== ''))];
@@ -164,7 +201,7 @@ export class SettingsStore {
   private read(): { settings: AppSettings; saved: { defaultImplementer: boolean; defaultReviewer: boolean } } {
     const saved = { defaultImplementer: false, defaultReviewer: false };
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
+    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], providerConcurrency: {}, defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
     for (const r of rows) {
       try {
         const v: unknown = JSON.parse(r.value);
@@ -180,6 +217,11 @@ export class SettingsStore {
         if (r.key === 'enabledModels') {
           const parsed = parseEnabledModels(v);
           if (parsed.value) s.enabledModels = parsed.value;
+        }
+        if ((r.key === 'maxParallel' || r.key === 'maxPerProject') && slotCount(v)) s[r.key] = v;
+        if (r.key === 'providerConcurrency') {
+          const parsed = parseProviderConcurrency(v);
+          if (parsed.value) s.providerConcurrency = parsed.value;
         }
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {

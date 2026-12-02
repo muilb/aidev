@@ -1,7 +1,8 @@
 import type { AgentEvent } from '../providers/types.js';
 import type { AgentPhase } from '../providers/phase.js';
 import type { GateResult, GateStage } from '../gates/types.js';
-import type { FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
+import type { FindingResolution, FindingSameness, FlowChoice, SkillChoice } from '../decider/types.js';
+import type { DedupPair } from './findings.js';
 import type { DiffResult, PullRequestResult } from '../workspace/types.js';
 import type { EndReason, Finding, ReviewResult, TaskState } from '../types.js';
 import type { ResumeState } from './stateMachine.js';
@@ -103,7 +104,7 @@ export type OrchestratorEventBody =
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
-  | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved'; error: string; fallback: unknown }
+  | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved' | 'isSameFinding'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
   | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; agent?: string; /** B-067: one reviewer's vote of a `review_merged` step. */ vote?: true; review?: ReviewResult; parseError?: string }
   /**
@@ -111,6 +112,8 @@ export type OrchestratorEventBody =
    * failed after its retry; `error` says why), the merged verdict and findings (what G3 counts). `error` at the top: the step failed
    * because of reviewer errors under its merge rule (the task then ends FAILED).
    */
+  /** B-068: near-duplicate findings of several reviewers asked to `Decider.isSameFinding` (only when at least one pair was asked). */
+  | { type: 'finding_dedup'; taskId: string; iteration: number; step: string; pairs: DedupPair[]; decisions: (FindingSameness & { error?: string })[] }
   | {
       type: 'review_merged';
       taskId: string;

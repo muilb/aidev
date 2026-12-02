@@ -43,13 +43,17 @@ async function quickReview(agents: string[], merge?: string): Promise<FlowDefini
 }
 
 /** Harness whose reviewers are one FakeProvider per provider id (claude → rev-a, codex → rev-b, copilot → rev-c). */
-function harness(turns: Record<'claude' | 'codex' | 'copilot', FakeTurn | FakeTurn[]>): Harness & { reviewers: Record<string, FakeProvider> } {
+function harness(
+  turns: Record<'claude' | 'codex' | 'copilot', FakeTurn | FakeTurn[]>,
+  extra: Pick<Parameters<typeof createHarness>[0] & object, 'decider' | 'gates'> = {},
+): Harness & { reviewers: Record<string, FakeProvider> } {
   const reviewers: Record<string, FakeProvider> = {
     claude: new FakeProvider({ id: 'claude', phases: { review: turns.claude } }),
     codex: new FakeProvider({ id: 'codex', phases: { review: turns.codex } }),
     copilot: new FakeProvider({ id: 'copilot', phases: { review: turns.copilot } }),
   };
   const x = createHarness({
+    ...extra,
     provider: { phases: { implement: WRITE } },
     resolveProvider: (role, id): AgentProvider => (role === 'reviewer' && id ? reviewers[id]! : x.implementer),
   });
@@ -231,5 +235,47 @@ describe('review step with several agents: running (B-067)', () => {
       { type: 'gate_results', payload: { iteration: 1, stage: 'g3', results: [{ gate: 'verdict', status: 'fail', summary: '', findings: [f('rev-a')] }] } },
     ];
     expect(lastRoundFindings(entries, 1)).toEqual({ findings: [f('rev-a')], open: [f('rev-a')] });
+  });
+});
+
+describe('duplicate findings of several reviewers (B-068)', () => {
+  const dup = (line: number, message: string, severity: 'critical' | 'major' = 'critical'): FakeTurn => ({
+    finalText: reviewJson('fail', [{ file: 'src/hello.txt', line, severity, message }]),
+  });
+  // G3 allows one critical finding: two copies of the same one would fail it.
+  const gates = { verdict: { maxCritical: 1, maxMajor: 0 } };
+
+  it('Codex review + a second reviewer report the same finding → G3 counts it once, with both sources', async () => {
+    const x = harness({ claude: dup(3, 'SQL built from user input (2 queries)'), codex: dup(1, 'sql built from user input (5 queries)', 'critical'), copilot: PASS }, { gates });
+    const task = await x.run({ flowDef: JSON.stringify(await quickReview(['rev-b', 'rev-a'])) });
+    expect(task.state).toBe('PR_CREATED');
+    const [merged] = events(x, task.id, 'review_merged');
+    expect(merged!.findings).toEqual([expect.objectContaining({ line: 1, severity: 'critical', source: 'rev-b', sources: ['rev-b', 'rev-a'] })]);
+    expect(events(x, task.id, 'finding_dedup')).toEqual([]); // exact duplicates need no Decider
+    expect(x.decider.sameCalls).toEqual([]);
+  });
+
+  it('a near pair is asked: below 0.8 (fallback answer) both are kept and G3 fails; finding_dedup audits the pair', async () => {
+    const x = harness(
+      { claude: dup(2, 'user input reaches the query unescaped'), codex: dup(1, 'SQL injection in the query builder'), copilot: PASS },
+      { gates, decider: { isSame: () => ({ same: false, source: 'fallback' }) } },
+    );
+    const task = await x.run({ flowDef: JSON.stringify(await quickReview(['rev-b', 'rev-a'])), maxIterations: 1 });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'max_iterations' });
+    expect((events(x, task.id, 'review_merged')[0]!.findings as unknown[]).length).toBe(2);
+    const [audit] = events(x, task.id, 'finding_dedup');
+    expect(audit).toMatchObject({ step: 'review', decisions: [{ same: false, source: 'fallback' }] });
+    expect((audit!.pairs as { a: { source: string }; b: { source: string } }[]).map((p) => [p.a.source, p.b.source])).toEqual([['rev-b', 'rev-a']]);
+  });
+
+  it('a near pair that Jev calls the same (≥ 0.8) is merged; actor jev', async () => {
+    const x = harness(
+      { claude: dup(2, 'user input reaches the query unescaped'), codex: dup(1, 'SQL injection in the query builder', 'major'), copilot: PASS },
+      { gates, decider: { isSame: () => ({ same: true, confidence: 0.92, source: 'jev' }) } },
+    );
+    const task = await x.run({ flowDef: JSON.stringify(await quickReview(['rev-b', 'rev-a'])) });
+    expect(task.state).toBe('PR_CREATED');
+    expect(events(x, task.id, 'review_merged')[0]!.findings).toEqual([expect.objectContaining({ severity: 'critical', sources: ['rev-b', 'rev-a'], message: 'SQL injection in the query builder' })]);
+    expect(x.audit.list({ taskId: task.id }).find((e) => e.type === 'finding_dedup')!.actor).toBe('jev');
   });
 });

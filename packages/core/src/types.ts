@@ -26,6 +26,11 @@ export interface Finding {
   /** Where the finding came from, e.g. a gate name or 'review'. Filled by the orchestrator. */
   source?: string;
   /**
+   * B-068: every reviewer that reported this finding (a review step with several agents, after duplicates were merged);
+   * `source` is the first of them.
+   */
+  sources?: string[];
+  /**
    * Stuck detection (D-09) normally strips digits from the message. When true, digits are kept —
    * used for findings synthesised from an unstructured gate summary such as "5 tests failed".
    */

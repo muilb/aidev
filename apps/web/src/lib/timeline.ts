@@ -9,6 +9,16 @@ export interface FindingView {
   severity: string;
   message: string;
   source?: string;
+  /** B-068: every reviewer that reported it (review step with several agents). */
+  sources?: string[];
+}
+
+/** B-067: one reviewer's vote in a merged review. */
+export interface ReviewVoteView {
+  agent: string;
+  providerId?: string;
+  verdict: 'pass' | 'fail' | 'error';
+  error?: string;
 }
 
 export interface GateResultView {
@@ -39,7 +49,21 @@ export type TimelineItem =
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
-  | (Base & { kind: 'review'; attempt: number; providerId?: string; verdict?: 'pass' | 'fail'; findings: FindingView[]; parseError?: string })
+  | (Base & {
+      kind: 'review';
+      attempt: number;
+      providerId?: string;
+      verdict?: 'pass' | 'fail';
+      findings: FindingView[];
+      parseError?: string;
+      /** B-067: the roster agent that reviewed (one vote of a merged review, or a step `agent`). */
+      agent?: string;
+      /** B-067: set on the merged result of several reviewers (`review_merged`). */
+      merge?: string;
+      votes?: ReviewVoteView[];
+      /** B-067: the step failed because of reviewer errors. */
+      error?: string;
+    })
   | (Base & { kind: 'finding_check'; finding: FindingView; resolved: boolean; reason?: string })
   | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
   | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
@@ -199,6 +223,18 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         verdict: d.review?.verdict,
         findings: findings(d.review?.findings),
         parseError: d.parseError,
+        ...(typeof d.agent === 'string' ? { agent: d.agent } : {}),
+      });
+    case 'review_merged':
+      return addItem(m, it, {
+        ...base,
+        kind: 'review',
+        attempt: 1,
+        verdict: d.verdict,
+        findings: findings(d.findings),
+        merge: typeof d.merge === 'string' ? d.merge : 'all-pass',
+        votes: Array.isArray(d.verdicts) ? (d.verdicts as ReviewVoteView[]) : [],
+        ...(typeof d.error === 'string' ? { error: d.error } : {}),
       });
     case 'awaiting_approval':
       return addItem(m, it, { ...base, kind: 'approval_wait', approval: d.kind });
@@ -332,6 +368,23 @@ export function gateRounds(model: TimelineModel): { iteration: number; stages: G
     if (stages.length > 0) out.push({ iteration: s.iteration, stages });
   }
   return out;
+}
+
+/**
+ * B-067: the title of a review item. A merged review: `Merged review (majority): rev-a ✅, rev-b ❌, rev-c ⚠️ error`; one reviewer
+ * of a step with agents (or a step `agent`): `Review by rev-a (Codex)`; otherwise `Review by <who>` as before.
+ */
+export function reviewTitle(item: Pick<ReviewItem, 'agent' | 'merge' | 'votes'>, who: string): string {
+  if (item.merge !== undefined) {
+    const votes = (item.votes ?? []).map((v) => `${v.agent} ${v.verdict === 'pass' ? '✅' : v.verdict === 'fail' ? '❌' : '⚠️ error'}`);
+    return `Merged review (${item.merge})${votes.length ? `: ${votes.join(', ')}` : ''}`;
+  }
+  return item.agent ? `Review by ${item.agent} (${who})` : `Review by ${who}`;
+}
+
+/** B-068: the reviewers that reported a finding (`from rev-a, rev-b`), when known. */
+export function findingSources(f: Pick<FindingView, 'sources'>): string | undefined {
+  return f.sources && f.sources.length > 0 ? `from ${f.sources.join(', ')}` : undefined;
 }
 
 /** Reviews grouped by iteration, newest first. */

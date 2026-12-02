@@ -27,7 +27,7 @@ import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
-import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
+import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
 import { mergeReviews, parseReview, type ReviewerOutcome } from './review.js';
 import { assertTransition, canResume, resumeBlocker, resumeFlowShape, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
@@ -1498,6 +1498,25 @@ export class TaskRunner {
       return { ...base, review: { verdict: review.verdict, findings: review.findings.map((f) => ({ ...f, id: `${a.name}/${f.id ?? 'F'}` })) } };
     });
     const merged = mergeReviews(merge, outcomes);
+    // B-068: duplicates of different reviewers become one finding with `sources`; G3 counts after this.
+    // A Decider error keeps both findings (recorded as decider_error and in the pair's decision).
+    const isSame = async (a: Finding, b: Finding) => {
+      try {
+        return await this.deps.decider.isSameFinding({ taskDescription: ctx.task.description, a, b, signal: ctx.stop.signal });
+      } catch (e) {
+        this.record({ type: 'decider_error', taskId: ctx.task.id, call: 'isSameFinding', error: errorMessage(e), fallback: { same: false } }, 'system');
+        throw e;
+      }
+    };
+    const dedup = merged.error ? { findings: merged.findings, pairs: [], decisions: [] } : await dedupeFindings(merged.findings, isSame);
+    this.checkStopped(ctx);
+    if (dedup.pairs.length > 0) {
+      this.record(
+        { type: 'finding_dedup', taskId: ctx.task.id, iteration: ctx.iteration, step: stepId, pairs: dedup.pairs, decisions: dedup.decisions },
+        dedup.decisions.some((d) => d.source === 'jev') ? 'jev' : 'system',
+      );
+    }
+    merged.findings = dedup.findings;
     this.record(
       { type: 'review_merged', taskId: ctx.task.id, iteration: ctx.iteration, step: stepId, merge, verdicts: merged.verdicts, verdict: merged.verdict, findings: merged.findings, ...(merged.error ? { error: merged.error } : {}) },
       'system',

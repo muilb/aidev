@@ -1,6 +1,6 @@
 import { DiffView, Findings, GATE_NAMES, Timeline, statusIcon } from './Timeline';
 import { agentName, formatDuration, iterationTitle } from './lib/format';
-import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, relativeText, reviewRounds } from './lib/timeline';
+import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, relativeText, reviewRounds, reviewTitle } from './lib/timeline';
 import type { InspectorTab, TimelineModel } from './lib/timeline';
 import type { SwimEvent, SwimStep } from './lib/swimlane';
 import { Swimlane } from './Swimlane';
@@ -65,9 +65,10 @@ function ReviewTab({ model, reviewer }: { model: TimelineModel; reviewer?: strin
       {rounds.map(({ iteration, review }) => (
         <section key={review.id} className="insp-round">
           <h4>
-            {iterationTitle(iteration)} · {agentName('reviewer', review.providerId, reviewer)}{' '}
+            {iterationTitle(iteration)} · {reviewTitle(review, agentName('reviewer', review.providerId, reviewer)).replace(/^Review by /, '')}{' '}
             {review.parseError ? '❌ could not be parsed' : review.verdict === 'pass' ? '✅ pass' : '❌ fail'}
           </h4>
+          {review.error && <p className="small">{relativeText(review.error, wt)}</p>}
           {review.parseError ? <p className="small">{relativeText(review.parseError, wt)}</p> : <Findings findings={review.findings} worktree={wt} />}
         </section>
       ))}

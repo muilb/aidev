@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
-import { compactItems, relativePath, relativeText, resumedTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
+import { compactItems, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
 import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
@@ -62,6 +62,11 @@ export function Findings({ findings, worktree }: { findings: FindingView[]; work
             <span className="mono muted small">
               {f.file}
               {f.line > 0 ? `:${f.line}` : ''}
+            </span>
+          )}
+          {findingSources(f) && (
+            <span className="muted small" data-testid="finding-sources">
+              {findingSources(f)}
             </span>
           )}
         </li>
@@ -385,7 +390,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
       if (compact) {
         return (
           <div className={`tl-line tone-${item.parseError || item.verdict !== 'pass' ? 'bad' : 'ok'}`} data-testid="timeline-item" data-kind="review">
-            <span data-testid="review-by">Review by {agentName('reviewer', item.providerId, reviewer)}</span>{' '}
+            <span data-testid="review-by">{reviewTitle(item, agentName('reviewer', item.providerId, reviewer))}</span>{' '}
             {item.parseError ? (
               <span data-testid="review-verdict" data-verdict="error">
                 ❌ could not be parsed
@@ -412,7 +417,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           tone={item.parseError ? 'bad' : item.verdict === 'pass' ? 'ok' : 'bad'}
           title={
             <>
-              <span data-testid="review-by">Review by {agentName('reviewer', item.providerId, reviewer)}</span>{' '}
+              <span data-testid="review-by">{reviewTitle(item, agentName('reviewer', item.providerId, reviewer))}</span>{' '}
               {item.parseError ? (
                 <span data-testid="review-verdict" data-verdict="error">
                   ❌ could not be parsed
@@ -426,6 +431,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           }
           meta={item.attempt > 1 ? `attempt ${item.attempt} · ` : undefined}
         >
+          {item.error && <p className="small">{relativeText(item.error, worktree)}</p>}
           {item.parseError ? <p className="small">{relativeText(item.parseError, worktree)}</p> : <Findings findings={item.findings} worktree={worktree} />}
         </Card>
       );

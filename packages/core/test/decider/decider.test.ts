@@ -219,3 +219,29 @@ describe('chooseFlow (B-054)', () => {
     expect(m.calls).toHaveLength(0);
   });
 });
+
+describe('isSameFinding (B-068)', () => {
+  const a = { file: 'a.ts', line: 3, severity: 'major' as const, message: 'possible null dereference of user', source: 'rev-a' };
+  const b = { file: 'a.ts', line: 4, severity: 'critical' as const, message: 'user may be undefined here', source: 'rev-b' };
+
+  it('FallbackDecider keeps both', async () => {
+    expect(await new FallbackDecider().isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: false, source: 'fallback' });
+  });
+
+  it('Jev yes/no with confidence; both findings in the question', async () => {
+    const yes = mockFetch({ answer: 'yes', confidence: 0.9 });
+    expect(await new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: yes.fn }).isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: true, confidence: 0.9, source: 'jev' });
+    expect(yes.calls[0]!.body.type).toBe('yes_no');
+    expect(yes.calls[0]!.body.question).toContain('possible null dereference of user');
+    expect(yes.calls[0]!.body.question).toContain('user may be undefined here');
+    const no = mockFetch({ answer: 'no', confidence: 0.95 });
+    expect(await new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: no.fn }).isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: false, confidence: 0.95, source: 'jev' });
+  });
+
+  it('Jev below 0.8, an error or a malformed answer -> fallback (keep both)', async () => {
+    for (const [reply, opts] of [[{ answer: 'yes', confidence: 0.79 }, {}], [{ answer: 'yes', confidence: 0.9 }, { ok: false }], [{}, {}], [{ answer: 'yes', confidence: 0.9 }, { throws: true }]] as const) {
+      const m = mockFetch(reply, opts);
+      expect(await new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: m.fn }).isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: false, source: 'fallback' });
+    }
+  });
+});

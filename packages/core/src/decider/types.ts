@@ -35,6 +35,13 @@ export interface FindingResolution {
   source: 'jev' | 'fallback';
 }
 
+/** B-068: are two near findings (same file, close lines, different wording) the same problem? */
+export interface FindingSameness {
+  same: boolean;
+  confidence?: number;
+  source: 'jev' | 'fallback';
+}
+
 export interface Decider {
   readonly id: 'jev' | 'fallback' | 'fake';
   /** Choose a skill for a task in Auto mode. Only called with a non-empty option list. */
@@ -54,4 +61,9 @@ export interface Decider {
     diff: string;
     signal?: AbortSignal;
   }): Promise<FindingResolution>;
+  /**
+   * B-068: do two findings of different reviewers (same file, lines close together, messages that differ after D-09
+   * normalisation) describe the same problem? FallbackDecider answers `same: false` (both are kept).
+   */
+  isSameFinding(input: { taskDescription: string; a: Finding; b: Finding; signal?: AbortSignal }): Promise<FindingSameness>;
 }

@@ -4,6 +4,7 @@ import {
   TASK_STATES,
   canResume,
   canTransition,
+  dedupeFindings,
   resumeBlocker,
   findingSetKey,
   normalizeMessage,
@@ -185,5 +186,52 @@ describe('phase marker', () => {
   it('round-trips', () => {
     expect(parsePhaseMarker(`${phaseMarker('implement', 3)}\nrest`)).toEqual({ phase: 'implement', iteration: 3 });
     expect(parsePhaseMarker('no marker')).toBeUndefined();
+  });
+});
+
+describe('dedupeFindings (B-068)', () => {
+  const f = (source: string, line: number, message: string, severity: 'critical' | 'major' | 'minor' = 'major', file = 'src/a.ts') => ({ file, line, severity, message, source });
+  const never = async () => {
+    throw new Error('not asked');
+  };
+
+  it('same file, lines within 3, same D-09 message → one finding with both sources and the highest severity', async () => {
+    const r = await dedupeFindings([f('codex', 10, 'Null check missing (2 places)'), f('rev-b', 12, 'null check  missing (3 places)', 'critical', './src/a.ts')], never);
+    expect(r.findings).toEqual([{ ...f('codex', 10, 'Null check missing (2 places)', 'critical'), sources: ['codex', 'rev-b'] }]);
+    expect(r.pairs).toEqual([]);
+  });
+
+  it('lines more than N apart, or another file → kept apart; N is configurable', async () => {
+    const two = [f('codex', 10, 'x'), f('rev-b', 14, 'x')];
+    expect((await dedupeFindings(two, never)).findings).toHaveLength(2);
+    expect((await dedupeFindings(two, never, 4)).findings).toHaveLength(1);
+    expect((await dedupeFindings([f('codex', 1, 'x'), f('rev-b', 1, 'x', 'major', 'src/b.ts')], never)).findings).toHaveLength(2);
+  });
+
+  it('near pairs of different reviewers are asked; yes merges, no keeps both; one reviewer\'s own findings are never asked', async () => {
+    const asked: string[] = [];
+    const ask = (same: boolean) => async (a: { message: string }, b: { message: string }) => {
+      asked.push(`${a.message}|${b.message}`);
+      return { same, confidence: 0.9, source: 'jev' as const };
+    };
+    const input = [f('codex', 5, 'user can be null', 'minor'), f('codex', 6, 'loop is off by one'), f('rev-b', 5, 'possible null dereference', 'critical')];
+    const yes = await dedupeFindings(input, ask(true));
+    expect(yes.findings).toEqual([{ ...f('codex', 5, 'user can be null', 'critical'), sources: ['codex', 'rev-b'] }, { ...f('codex', 6, 'loop is off by one'), sources: ['codex'] }]);
+    expect(asked).toEqual(['user can be null|possible null dereference']);
+    expect(yes.pairs).toHaveLength(1);
+    expect(yes.decisions).toEqual([{ same: true, confidence: 0.9, source: 'jev' }]);
+    asked.length = 0;
+    const no = await dedupeFindings(input, ask(false));
+    expect(no.findings).toHaveLength(3);
+    expect(asked).toEqual(['user can be null|possible null dereference', 'loop is off by one|possible null dereference']);
+  });
+
+  it('a Decider error keeps both and is noted in the decision; findings without a file are never asked', async () => {
+    const r = await dedupeFindings([f('codex', 1, 'a'), f('rev-b', 1, 'b')], async () => {
+      throw new Error('jev down');
+    });
+    expect(r.findings).toHaveLength(2);
+    expect(r.decisions).toEqual([{ same: false, source: 'fallback', error: 'jev down' }]);
+    expect((await dedupeFindings([f('codex', 0, 'a', 'major', ''), f('rev-b', 0, 'b', 'major', '')], never)).pairs).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetBar, parseBudgetCap, roleTokens, suggestBudgetCap } from './budget';
+import { budgetBar, budgetCapPlaceholder, formatCap, parseBudgetCap, roleTokens, suggestBudgetCap } from './budget';
 import { reasonLabel } from './format';
 import { buildResumeBody, blockerText } from './resume';
 import { EMPTY_CHOICE } from './models';
@@ -41,6 +41,20 @@ describe('token budget helpers (B-072)', () => {
   it('suggestBudgetCap: about double, rounded up to 10k, at least 10k', () => {
     expect(suggestBudgetCap(0)).toBe(10_000);
     expect(suggestBudgetCap(12_345)).toBe(30_000);
+  });
+
+  it('formatCap writes a cap the way the box takes it', () => {
+    expect(formatCap(500_000)).toBe('500k');
+    expect(formatCap(1_500_000)).toBe('1.5m');
+    expect(formatCap(12_345)).toBe('12345');
+    expect(formatCap(1_000)).toBe('1k');
+  });
+
+  it('budgetCapPlaceholder: the skill cap first, then Settings, else no limit', () => {
+    expect(budgetCapPlaceholder(500_000, 100_000)).toBe('500k (skill)');
+    expect(budgetCapPlaceholder(undefined, 100_000)).toBe('100k (settings)');
+    expect(budgetCapPlaceholder(null, null)).toBe('no limit');
+    expect(budgetCapPlaceholder(0, 0)).toBe('no limit');
   });
 
   it('buildResumeBody: sends budgetCap only when given and validates it against the used tokens', () => {

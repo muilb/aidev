@@ -5,6 +5,7 @@ import { useLoad, useMeta } from '../hooks';
 import { PROVIDER_LABEL, type ProviderId } from '../lib/agentDefaults';
 import { ApiError, api } from '../lib/api';
 import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
+import { budgetCapPlaceholder, parseBudgetCap } from '../lib/budget';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
 import { draftFrom, flowBody, flowChips, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
@@ -136,6 +137,8 @@ export function NewTaskPage() {
   const [approvePlan, setApprovePlan] = useState(false);
   const [approvePR, setApprovePR] = useState(false);
   const [maxIterations, setMaxIterations] = useState('');
+  /** B-072/B-074: token cap as typed ("500k"); empty = the skill's or Settings' cap. */
+  const [budgetCap, setBudgetCap] = useState('');
   const [description, setDescription] = useState('');
   const [flowChoice, setFlowChoice] = useState('auto');
   const [flowIssues, setFlowIssues] = useState<FlowIssueWire[]>([]);
@@ -179,6 +182,7 @@ export function NewTaskPage() {
   const skills = useLoad(() => api.skills(selected || undefined), [selected]);
   const skillList = skills.data?.skills ?? [];
   const chosen = skill === 'auto' ? undefined : skillList.find((s) => s.name === skill);
+  const budget = parseBudgetCap(budgetCap, 0);
   const flowsLoad = useLoad(() => api.flows(selected || undefined), [selected]);
   const flowList = flowsLoad.data?.flows ?? [];
   const flowWarn = flowWarnings(flowsLoad.data?.errors ?? []);
@@ -244,6 +248,8 @@ export function NewTaskPage() {
     try {
       const max = maxIterations.trim() === '' ? null : Number(maxIterations);
       if (max !== null && (!Number.isInteger(max) || max < 1)) throw new Error('Max iterations must be a whole number of at least 1');
+      const cap = parseBudgetCap(budgetCap, 0);
+      if (cap.error) throw new Error(cap.error);
       const { task } = await api.createTask({
         projectId: selected,
         description: description.trim(),
@@ -251,6 +257,7 @@ export function NewTaskPage() {
         approvePlan,
         approvePR,
         maxIterations: max,
+        ...(cap.value !== undefined ? { budgetCap: cap.value } : {}),
         implementer: choicePayload(agents.implementer),
         reviewer: choicePayload(agents.reviewer),
         ...flowBody(draft, flowChoice),
@@ -314,7 +321,24 @@ export function NewTaskPage() {
                 placeholder={chosen?.maxIterations !== undefined ? `${chosen.maxIterations} (skill)` : 'default'}
               />
             </label>
+            <label className="narrow">
+              <span>Token budget</span>
+              <input
+                data-testid="task-budget-cap"
+                type="text"
+                inputMode="numeric"
+                aria-invalid={!!budget.error}
+                value={budgetCap}
+                onChange={(e) => setBudgetCap(e.target.value)}
+                placeholder={budgetCapPlaceholder(chosen?.budgetCap, settings.data?.defaultBudgetCap)}
+              />
+            </label>
           </div>
+          {budget.error && (
+            <p className="field-error" role="alert">
+              {budget.error}
+            </p>
+          )}
           <div className="skill-cards" role="group" aria-label="Skill" data-testid="task-skill-cards">
             <button type="button" className="skill-card" aria-pressed={skill === 'auto'} data-testid="task-skill-card" data-skill="auto" onClick={() => pickSkill('auto')}>
               <strong>Auto</strong>
@@ -432,7 +456,7 @@ export function NewTaskPage() {
 
           <ErrorNote error={error} />
           <div>
-            <button className="btn primary" type="submit" disabled={!canSubmit({ hasProject: !!selected, description, busy }, checks) || !!serverBlock || draftInvalid} data-testid="task-submit">
+            <button className="btn primary" type="submit" disabled={!canSubmit({ hasProject: !!selected, description, busy }, checks) || !!serverBlock || draftInvalid || !!budget.error} data-testid="task-submit">
               Create session
             </button>
           </div>

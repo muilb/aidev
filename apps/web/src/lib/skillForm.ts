@@ -1,5 +1,6 @@
 /** Skills screen logic (B-036): form state <-> skill object, dirty check, server issues -> form fields, stats text. No React here. */
 import { EFFORT_OPTIONS } from './agentDefaults';
+import { parseBudgetCap } from './budget';
 import { formatTokens } from './format';
 import type { AgentChoice, Role } from './models';
 import type { SkillAgentWire, SkillDetail, SkillGateWire, SkillInfo, SkillIssueWire, SkillStatsWire } from './types';
@@ -20,6 +21,17 @@ export interface GateRow {
   extra: Record<string, unknown>;
 }
 
+/**
+ * Keys of the skill the form does not edit (B-074): kept as loaded and sent back on save. `top` is the skill's own
+ * top-level keys; the others are the keys inside `approvals`, `tools` and each agent. Known keys are never here.
+ */
+export interface Passthrough {
+  top: Record<string, unknown>;
+  approvals: Record<string, unknown>;
+  tools: Record<string, unknown>;
+  agents: Record<Role, Record<string, unknown>>;
+}
+
 export interface SkillForm {
   name: string;
   description: string;
@@ -29,6 +41,10 @@ export interface SkillForm {
   reviewCriteria: string;
   outputFormat: string;
   maxIterations: string;
+  /** B-054: flow the skill falls back to; '' = none. */
+  defaultFlow: string;
+  /** B-072: token cap as typed ("500k" ok); '' = none. */
+  budgetCap: string;
   approvePlan: Tri;
   approvePR: Tri;
   bash: Tri;
@@ -36,9 +52,12 @@ export interface SkillForm {
   writeAllow: string;
   agents: Record<Role, AgentChoice>;
   extraGates: GateRow[];
+  extra: Passthrough;
 }
 
 const EMPTY_AGENT: AgentChoice = { provider: '', model: '', effort: '' };
+
+const NO_EXTRA = (): Passthrough => ({ top: {}, approvals: {}, tools: {}, agents: { implementer: {}, reviewer: {} } });
 
 export function emptyForm(): SkillForm {
   return {
@@ -50,14 +69,26 @@ export function emptyForm(): SkillForm {
     reviewCriteria: '',
     outputFormat: '',
     maxIterations: '',
+    defaultFlow: '',
+    budgetCap: '',
     approvePlan: '',
     approvePR: '',
     bash: '',
     writeAllow: '',
     agents: { implementer: EMPTY_AGENT, reviewer: EMPTY_AGENT },
     extraGates: [],
+    extra: NO_EXTRA(),
   };
 }
+
+/** Top-level keys the form edits or the API returns as metadata (`name`, `source`, `kind`; `kind` is shown as draft). */
+const TOP_KNOWN = ['name', 'source', 'kind', 'description', 'whenToUse', 'implementPrompt', 'reviewCriteria', 'outputFormat', 'extraGates', 'maxIterations', 'budgetCap', 'defaultFlow', 'draft', 'approvals', 'agents', 'tools'];
+const APPROVALS_KNOWN = ['plan', 'pr'];
+const TOOLS_KNOWN = ['bash', 'writeAllow'];
+const AGENT_KNOWN = ['provider', 'model', 'effort'];
+
+/** The keys of `o` not in `known`. */
+const rest = (o: object | undefined, known: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !known.includes(k)));
 
 const tri = (v: boolean | undefined): Tri => (v === undefined ? '' : v ? 'true' : 'false');
 const unTri = (v: Tri): boolean | undefined => (v === '' ? undefined : v === 'true');
@@ -84,21 +115,29 @@ export function formFromSkill(s: SkillDetail): SkillForm {
     reviewCriteria: s.reviewCriteria,
     outputFormat: s.outputFormat ?? '',
     maxIterations: s.maxIterations === undefined ? '' : String(s.maxIterations),
+    defaultFlow: s.defaultFlow ?? '',
+    budgetCap: s.budgetCap === undefined ? '' : String(s.budgetCap),
     approvePlan: tri(s.approvals?.plan),
     approvePR: tri(s.approvals?.pr),
     bash: tri(s.tools?.bash),
     writeAllow: (s.tools?.writeAllow ?? []).join('\n'),
     agents: { implementer: agentChoice(s.agents?.implementer), reviewer: agentChoice(s.agents?.reviewer) },
     extraGates: s.extraGates.map(gateToRow),
+    extra: {
+      top: rest(s, TOP_KNOWN),
+      approvals: rest(s.approvals, APPROVALS_KNOWN),
+      tools: rest(s.tools, TOOLS_KNOWN),
+      agents: { implementer: rest(s.agents?.implementer, AGENT_KNOWN), reviewer: rest(s.agents?.reviewer, AGENT_KNOWN) },
+    },
   };
 }
 
-function agentBody(c: AgentChoice): SkillAgentWire | undefined {
-  const out: SkillAgentWire = {};
-  if (c.provider) out.provider = c.provider as SkillAgentWire['provider'];
+function agentBody(c: AgentChoice, extra: Record<string, unknown>): SkillAgentWire | undefined {
+  const out: Record<string, unknown> = { ...extra };
+  if (c.provider) out.provider = c.provider;
   if (c.model.trim()) out.model = c.model.trim();
   if (c.effort) out.effort = c.effort;
-  return Object.keys(out).length ? out : undefined;
+  return Object.keys(out).length ? (out as SkillAgentWire) : undefined;
 }
 
 function gateBody(g: GateRow): Record<string, unknown> {
@@ -114,7 +153,8 @@ function gateBody(g: GateRow): Record<string, unknown> {
 
 /**
  * The JSON the API takes for POST/PUT (without `name`): the fields of skill.yaml. Required text fields are always sent
- * (so an empty one is reported on its own field); optional ones are left out when blank.
+ * (so an empty one is reported on its own field); optional ones are left out when blank. Keys the form does not edit
+ * are sent back as loaded (B-074) and never replace a field the form sets.
  */
 export function formToBody(f: SkillForm): Record<string, unknown> {
   const body: Record<string, unknown> = { description: f.description };
@@ -128,18 +168,24 @@ export function formToBody(f: SkillForm): Record<string, unknown> {
     const n = Number(f.maxIterations);
     body.maxIterations = Number.isFinite(n) ? n : f.maxIterations.trim();
   }
+  // A cap that does not parse goes through as typed so the server flags `budgetCap` (like maxIterations).
+  if (f.budgetCap.trim()) body.budgetCap = parseBudgetCap(f.budgetCap, 0).value ?? f.budgetCap.trim();
+  if (f.defaultFlow.trim()) body.defaultFlow = f.defaultFlow.trim();
   const plan = unTri(f.approvePlan);
   const pr = unTri(f.approvePR);
-  if (plan !== undefined || pr !== undefined) body.approvals = { ...(plan !== undefined ? { plan } : {}), ...(pr !== undefined ? { pr } : {}) };
-  const implementer = agentBody(f.agents.implementer);
-  const reviewer = agentBody(f.agents.reviewer);
+  const approvals = { ...f.extra.approvals, ...(plan !== undefined ? { plan } : {}), ...(pr !== undefined ? { pr } : {}) };
+  if (Object.keys(approvals).length > 0) body.approvals = approvals;
+  const implementer = agentBody(f.agents.implementer, f.extra.agents.implementer);
+  const reviewer = agentBody(f.agents.reviewer, f.extra.agents.reviewer);
   if (implementer || reviewer) body.agents = { ...(implementer ? { implementer } : {}), ...(reviewer ? { reviewer } : {}) };
   const bash = unTri(f.bash);
   const writeAllow = f.writeAllow
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean);
-  if (bash !== undefined || writeAllow.length > 0) body.tools = { ...(bash !== undefined ? { bash } : {}), ...(writeAllow.length > 0 ? { writeAllow } : {}) };
+  const tools = { ...f.extra.tools, ...(bash !== undefined ? { bash } : {}), ...(writeAllow.length > 0 ? { writeAllow } : {}) };
+  if (Object.keys(tools).length > 0) body.tools = tools;
+  for (const [k, v] of Object.entries(f.extra.top)) if (!(k in body)) body[k] = v;
   return body;
 }
 
@@ -156,7 +202,7 @@ export function nameError(name: string): string {
 
 // ------------------------------------------------------------------ errors
 
-const TOP_FIELDS = new Set(['name', 'yaml', 'description', 'whenToUse', 'implementPrompt', 'reviewCriteria', 'outputFormat', 'maxIterations', 'draft']);
+const TOP_FIELDS = new Set(['name', 'yaml', 'description', 'whenToUse', 'implementPrompt', 'reviewCriteria', 'outputFormat', 'maxIterations', 'budgetCap', 'defaultFlow', 'draft']);
 
 /**
  * Form field a server `issues[].field` belongs to. Paths are dotted (`agents.reviewer.effort`, `extraGates.0.name`);
@@ -231,6 +277,13 @@ export function statsText(st: SkillStatsWire): string {
 /** A project skill is read-only in the UI (Q9b); everything else can be edited. */
 export function readOnly(s: { source: 'global' | 'project' }): boolean {
   return s.source === 'project';
+}
+
+/** Options of the `defaultFlow` select (B-074): "none" first, then the listed flows; a saved name no longer listed stays, marked. */
+export function defaultFlowOptions(flowNames: readonly string[], current: string): { value: string; label: string }[] {
+  const opts = flowNames.map((n) => ({ value: n, label: n }));
+  if (current && !flowNames.includes(current)) opts.push({ value: current, label: `${current} (not found)` });
+  return [{ value: '', label: 'none' }, ...opts];
 }
 
 /** The effort values a role may pick (blank provider: the reviewer allows both providers' values, as the server does). */

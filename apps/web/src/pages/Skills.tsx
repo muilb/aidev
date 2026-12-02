@@ -4,6 +4,7 @@ import { useLoad } from '../hooks';
 import { ApiError, api } from '../lib/api';
 import { modelsFor, type AgentChoice, type Role } from '../lib/models';
 import {
+  defaultFlowOptions,
   deleteWarning,
   emptyForm,
   emptyGate,
@@ -190,6 +191,10 @@ function SkillEditor({ name, projectId, models, existingNames, onDirty, onChange
   const [dryTask, setDryTask] = useState('');
   const [dryResult, setDryResult] = useState<DryRunResult>();
   const [dryError, setDryError] = useState<string>();
+
+  // B-074: the flows a skill's default can name (this repository's, then global ones).
+  const flowsLoad = useLoad(() => api.flows(projectId), [projectId]);
+  const flowNames = (flowsLoad.data?.flows ?? []).map((f) => f.name);
 
   const loading = useLoad(
     async () => {
@@ -452,6 +457,18 @@ function SkillEditor({ name, projectId, models, existingNames, onDirty, onChange
           <div className="form-row">
             <Field k="maxIterations" label="Max iterations" error={fieldError('maxIterations')} hint="1 to 50" className="narrow">
               <input data-testid="skill-field-maxIterations" aria-invalid={!!fieldError('maxIterations')} inputMode="numeric" value={form.maxIterations} onChange={(e) => setForm({ maxIterations: e.target.value })} placeholder="default" />
+            </Field>
+            <Field k="budgetCap" label="Token budget" error={fieldError('budgetCap')} hint="Input + output tokens per session, e.g. 500k. Empty = no cap." className="narrow">
+              <input data-testid="skill-field-budgetCap" aria-invalid={!!fieldError('budgetCap')} value={form.budgetCap} onChange={(e) => setForm({ budgetCap: e.target.value })} placeholder="none" />
+            </Field>
+            <Field k="defaultFlow" label="Default flow" error={fieldError('defaultFlow')} hint="Used when the Decider has no better pick.">
+              <select data-testid="skill-field-defaultFlow" aria-invalid={!!fieldError('defaultFlow')} value={form.defaultFlow} onChange={(e) => setForm({ defaultFlow: e.target.value })}>
+                {defaultFlowOptions(flowNames, form.defaultFlow).map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
             </Field>
             <TriSelect k="approvals.plan" label="Approve plan" value={form.approvePlan} onChange={(v) => setForm({ approvePlan: v })} error={fieldError('approvals.plan')} />
             <TriSelect k="approvals.pr" label="Approve PR" value={form.approvePR} onChange={(v) => setForm({ approvePR: v })} error={fieldError('approvals.pr')} />

@@ -125,6 +125,8 @@ export interface SkillInfo {
   maxIterations?: number;
   /** B-054: the flow the Decider falls back to for this skill. */
   defaultFlow?: string;
+  /** B-072: token cap of a session of this skill. */
+  budgetCap?: number;
   approvals?: { plan?: boolean; pr?: boolean };
   tools?: { bash?: boolean; writeAllow?: string[] };
   stats: SkillStatsWire;
@@ -151,6 +153,9 @@ export interface SkillDetail {
   outputFormat?: string;
   extraGates: SkillGateWire[];
   maxIterations?: number;
+  /** B-054 / B-072: the skill's default flow and token cap (the form edits them). */
+  defaultFlow?: string;
+  budgetCap?: number;
   approvals?: { plan?: boolean; pr?: boolean };
   agents?: SkillAgentsWire;
   tools?: { bash?: boolean; writeAllow?: string[] };

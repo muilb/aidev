@@ -49,3 +49,20 @@ export function parseBudgetCap(raw: string, used: number): { value?: number; err
 export function suggestBudgetCap(used: number): number {
   return Math.max(10_000, Math.ceil((used * 2) / 10_000) * 10_000);
 }
+
+/** A cap written the way the box takes it: "500k", "1.5m", or the plain number. */
+export function formatCap(n: number): string {
+  if (n >= 1_000_000 && n % 100_000 === 0) return `${n / 1_000_000}m`;
+  if (n >= 1_000 && n % 100 === 0) return `${n / 1_000}k`;
+  return String(n);
+}
+
+/**
+ * Placeholder of the New session token box (B-074): the cap that applies when the box is left empty, the chosen skill's
+ * first, then Settings' default.
+ */
+export function budgetCapPlaceholder(skillCap: number | null | undefined, defaultCap: number | null | undefined): string {
+  if (skillCap && skillCap > 0) return `${formatCap(skillCap)} (skill)`;
+  if (defaultCap && defaultCap > 0) return `${formatCap(defaultCap)} (settings)`;
+  return 'no limit';
+}

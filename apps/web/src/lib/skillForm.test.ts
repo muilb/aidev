@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  defaultFlowOptions,
   deleteWarning,
   emptyForm,
   emptyGate,
@@ -150,5 +151,73 @@ describe('names, stats, labels', () => {
     expect(skillEffortChoices('reviewer', 'claude')).not.toContain('minimal');
     expect(skillEffortChoices('implementer', '')).not.toContain('minimal');
     expect(skillEffortChoices('reviewer', '')).toEqual(expect.arrayContaining(['minimal', 'xhigh']));
+  });
+});
+
+describe('B-074: keys the form does not edit come back on save', () => {
+  // `futureTop`, `futurePlanRule`, `network`, `futureKnob` stand for keys a later server may add; the form has no input for them.
+  const withExtra = {
+    ...detail,
+    defaultFlow: 'quick-docs',
+    budgetCap: 500000,
+    futureTop: { mode: 'strict', n: 2 },
+    approvals: { plan: true, futurePlanRule: 'x' },
+    tools: { bash: false, writeAllow: ['docs/**'], network: 'none' },
+    agents: { reviewer: { provider: 'codex', model: 'gpt-5', effort: 'high', futureKnob: 1 } },
+  } as SkillDetail;
+
+  it('round-trips defaultFlow, budgetCap and unknown keys (top level, approvals, tools, agent) form -> object', () => {
+    const body = formToBody(formFromSkill(withExtra));
+    expect(body).toEqual({
+      description: 'Docs',
+      whenToUse: 'Use for docs',
+      implementPrompt: 'Write docs',
+      reviewCriteria: 'Check links',
+      extraGates: [{ name: 'links', run: 'md-links', runtime: 'node', timeout: 30, args: ['--strict'] }],
+      maxIterations: 3,
+      defaultFlow: 'quick-docs',
+      budgetCap: 500000,
+      futureTop: { mode: 'strict', n: 2 },
+      approvals: { plan: true, futurePlanRule: 'x' },
+      agents: { reviewer: { provider: 'codex', model: 'gpt-5', effort: 'high', futureKnob: 1 } },
+      tools: { bash: false, writeAllow: ['docs/**'], network: 'none' },
+    });
+  });
+
+  it('a form edit changes only its own key; the unknown keys still go back', () => {
+    const f = { ...formFromSkill(withExtra), defaultFlow: '', budgetCap: '1.5m', approvePlan: 'false' as const };
+    const body = formToBody(f);
+    expect(body).not.toHaveProperty('defaultFlow');
+    expect(body).toMatchObject({ budgetCap: 1_500_000, approvals: { plan: false, futurePlanRule: 'x' }, futureTop: { mode: 'strict', n: 2 } });
+  });
+
+  it('never lets a kept key replace a field the form sets', () => {
+    const f = { ...emptyForm(), description: 'new', extra: { top: { description: 'old' }, approvals: {}, tools: {}, agents: { implementer: {}, reviewer: {} } } };
+    expect(formToBody(f).description).toBe('new');
+  });
+
+  it('a budget cap that does not parse is sent as typed for the server to flag', () => {
+    expect(formToBody({ ...emptyForm(), budgetCap: '0' }).budgetCap).toBe('0');
+    expect(formToBody({ ...emptyForm(), budgetCap: ' 250k ' }).budgetCap).toBe(250_000);
+    expect(formToBody(emptyForm())).not.toHaveProperty('budgetCap');
+  });
+
+  it('defaultFlow and budgetCap map back from the skill, blank when unset', () => {
+    expect(formFromSkill(withExtra)).toMatchObject({ defaultFlow: 'quick-docs', budgetCap: '500000' });
+    expect(formFromSkill(detail)).toMatchObject({ defaultFlow: '', budgetCap: '' });
+  });
+
+  it('the defaultFlow select offers none first, then the flows, and keeps a saved flow that is gone', () => {
+    expect(defaultFlowOptions(['standard', 'quick'], '')).toEqual([
+      { value: '', label: 'none' },
+      { value: 'standard', label: 'standard' },
+      { value: 'quick', label: 'quick' },
+    ]);
+    expect(defaultFlowOptions(['standard'], 'old-flow').at(-1)).toEqual({ value: 'old-flow', label: 'old-flow (not found)' });
+  });
+
+  it('issues on defaultFlow and budgetCap land on their own fields', () => {
+    expect(issueField('budgetCap')).toBe('budgetCap');
+    expect(issueField('defaultFlow')).toBe('defaultFlow');
   });
 });

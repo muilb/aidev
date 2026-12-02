@@ -36,19 +36,25 @@ export interface ModelView {
   source: 'catalog' | 'custom' | 'default';
   status: ModelStatus;
   checkedAt: string | null;
+  /** Why the last check was `unchecked` or `unavailable` (B-010); absent when there is nothing to report. */
+  error?: string;
 }
 
 const key = (m: ModelRef) => `${m.provider}\u0000${m.model}`;
 
 /** Catalog ∪ enabledModels ∪ default models of settings, grouped by provider (catalog order first within a provider). */
-export function listModels(settings: Pick<AppSettings, 'enabledModels' | 'defaultImplementer' | 'defaultReviewer'>): ModelView[] {
+export function listModels(
+  settings: Pick<AppSettings, 'enabledModels' | 'defaultImplementer' | 'defaultReviewer'>,
+  /** Cached check outcome (B-010); without it every row is `unchecked`. */
+  statusOf?: (m: ModelRef) => Pick<ModelView, 'status' | 'checkedAt' | 'error'>,
+): ModelView[] {
   const enabled = new Set(settings.enabledModels.map(key));
   const defaults: ModelRef[] = [settings.defaultImplementer, settings.defaultReviewer].flatMap((d) => (d.model ? [{ provider: d.provider, model: d.model }] : []));
   for (const d of defaults) enabled.add(key(d));
   const rows = new Map<string, ModelView>();
   const add = (m: ModelRef, source: ModelView['source']) => {
     if (rows.has(key(m))) return;
-    rows.set(key(m), { provider: m.provider, model: m.model, enabled: enabled.has(key(m)), source, status: 'unchecked', checkedAt: null });
+    rows.set(key(m), { provider: m.provider, model: m.model, enabled: enabled.has(key(m)), source, ...(statusOf?.(m) ?? { status: 'unchecked', checkedAt: null }) });
   };
   for (const m of MODEL_CATALOG) add(m, 'catalog');
   for (const m of settings.enabledModels) add(m, 'custom');

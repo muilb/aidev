@@ -5,12 +5,12 @@ import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
-import { listModels } from './models.js';
+import { listModels, type ModelRef } from './models.js';
 import { defaultReviewerProvider } from './providers.js';
 import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { buildSummary } from './summary.js';
-import { toTaskView } from './taskView.js';
+import { effectiveAgents, toTaskView } from './taskView.js';
 
 class HttpError extends Error {
   constructor(
@@ -86,7 +86,7 @@ function parseTaskAgent(v: Record<string, unknown> | null | undefined, field: 'i
 }
 
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
-  const { orchestrator, projects, tasks, audit, skills, settings, db } = ctx;
+  const { orchestrator, projects, tasks, audit, skills, settings, db, modelCheck } = ctx;
 
   const agentCtx = { settings, env: ctx.env };
   const getTask = (id: string) => {
@@ -157,6 +157,24 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { tasks: await Promise.all(list.map((t) => toTaskView(t, byId.get(t.projectId), orchestrator, dflt, agentCtx))) };
   });
 
+  const cachedStatus = (m: ModelRef) => {
+    const { status, checkedAt, error } = modelCheck.get(m);
+    return { status, checkedAt, ...(error ? { error } : {}) };
+  };
+
+  /** The first role whose effective model is cached `unavailable`, as the 422 body (B-010, D-108). */
+  const unavailableAgent = (sel: Record<string, string | null>) => {
+    const eff = effectiveAgents(sel as never, settings, ctx.env);
+    for (const role of ['implementer', 'reviewer'] as const) {
+      const { provider, model } = eff[role];
+      if (!model || modelCheck.get({ provider: provider as ModelRef['provider'], model }).status !== 'unavailable') continue;
+      const rows = listModels(settings.get(), cachedStatus).filter((m) => m.provider === provider && m.model !== model && m.status !== 'unavailable' && (m.status === 'available' || m.enabled));
+      rows.sort((a, b) => Number(b.status === 'available') - Number(a.status === 'available'));
+      return { error: `model "${model}" is not available for ${provider} (${role}); pick another model`, role, provider, model, suggestions: rows.map((m) => m.model) };
+    }
+    return null;
+  };
+
   app.post('/api/tasks', async (req, reply) => {
     const body = parseBody(CreateTaskBody, req.body);
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
@@ -165,6 +183,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (skill && !(await skills.get(skill))) throw new HttpError(400, `unknown skill: ${skill}`);
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
+    // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
+    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort });
+    if (blocked) return reply.code(422).send(blocked);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const task = orchestrator.createTask({
       projectId: body.projectId,
@@ -339,7 +360,22 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     };
   };
   app.get('/api/settings', async () => settingsView());
-  app.get('/api/models', async () => listModels(settings.get()));
+  const modelRows = () => listModels(settings.get(), cachedStatus);
+  app.get('/api/models', async () => modelRows());
+  // B-010: user-triggered access check. Body `{provider, model}` = that one model; empty body = every enabled model.
+  app.post('/api/models/check', async (req) => {
+    const b = parseBody(z.object({ provider: z.string().nullish(), model: z.string().nullish() }), req.body);
+    let refs: ModelRef[];
+    if (b.provider || b.model) {
+      const r = parseAgentDefault({ provider: b.provider, model: b.model }, 'reviewer');
+      if (r.error || !r.value?.model) throw new HttpError(400, r.error ?? 'provider and model are both required to check one model');
+      refs = [{ provider: r.value.provider, model: r.value.model }];
+    } else {
+      refs = modelRows().filter((m) => m.enabled).map((m) => ({ provider: m.provider, model: m.model }));
+    }
+    const checked = await modelCheck.check(refs);
+    return { checked, models: modelRows() };
+  });
   app.put('/api/settings', async (req) => {
     const r = validateSettingsPatch(req.body);
     if (r.error) throw new HttpError(400, r.error);

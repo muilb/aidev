@@ -75,6 +75,8 @@ export interface Providers {
   reviewerKind?: ReviewerKind | null;
   /** Per-task provider choice (B-006); absent in fake mode, where both roles stay the fake scenario. */
   resolve?: ResolveProvider;
+  /** Provider for a model access check (B-010): read-only, no tools. Absent → fall back to `resolve`/reviewer. */
+  check?: (providerId: string) => AgentProvider;
 }
 
 /** Real providers by role and provider id. */
@@ -171,7 +173,9 @@ export function createProviders(opts: {
   if (opts.fakeMode) {
     const scenario = () => fakeScenario(opts.fakeMode!, { delayMs: opts.fakeDelayMs ?? 300 });
     const make = () => new FakeProvider({ ...scenario(), unavailableModels: opts.fakeUnavailableModels ?? [] });
-    return { implementer: new PerTaskFakeProvider(make), reviewer: new PerTaskFakeProvider(make), fakeMode: opts.fakeMode, reviewerKind: null };
+    // Check turns skip the delay and use their own fake so `unavailableModels` (B-009) apply without touching task state.
+    const check = () => new FakeProvider({ ...fakeScenario(opts.fakeMode!, { delayMs: 0 }), unavailableModels: opts.fakeUnavailableModels ?? [] });
+    return { implementer: new PerTaskFakeProvider(make), reviewer: new PerTaskFakeProvider(make), fakeMode: opts.fakeMode, reviewerKind: null, check };
   }
   const reviewerKind = opts.reviewer ?? 'codex';
   // Separate instances: the reviewer never shares state with the implementer (its own session, read-only review phase).
@@ -185,5 +189,17 @@ export function createProviders(opts: {
     fakeMode: null,
     reviewerKind,
     resolve: createProviderResolver(registry, opts.settings),
+    check: (id) => createCheckProvider(id, opts.settings),
   };
+}
+
+/**
+ * Provider for a model check (B-010, Q6): the same read-only phase as a plan turn. Claude gets no tools
+ * (`tools: []`), one turn and no project settings; Codex already runs in a read-only sandbox.
+ * The model is always passed in the run input, so the SettingsAware defaults are not involved.
+ */
+export function createCheckProvider(providerId: string, settings: SettingsStore): AgentProvider {
+  if (providerId === 'claude') return new ClaudeProvider({ tools: [], maxTurns: 1, settingSources: [], g0: { extraDenylist: settings.get().denylist } });
+  if (providerId === 'codex') return new CodexProvider();
+  throw new UnsupportedProviderError('reviewer', providerId, `unknown provider "${providerId}"`);
 }

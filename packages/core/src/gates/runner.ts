@@ -11,6 +11,7 @@ import { snapshotChecksum, snapshotWorktree } from './snapshot.js';
 import { GATE_CONTEXT_ENV, GateContextFile, buildGateContext, type GateContextV2 } from './context.js';
 import { runBuiltinGate } from './builtinGates.js';
 import { diffFileStats } from '../workspace/gitWorkspace.js';
+import { LockAbortedError, PROJECT_LOCK, gateLockKey, gateLocks, type KeyedMutex, type LockRelease } from './locks.js';
 import type { FileStat } from '../workspace/types.js';
 import type {
   GateDefinition,
@@ -35,6 +36,8 @@ export interface ScriptGateRunnerOptions {
   resolvePython?: PythonResolver;
   /** Parent directory of the `AIDEV_CONTEXT` temp dir (default `os.tmpdir()`); must be outside the worktree. */
   contextDir?: string;
+  /** Gate locks (B-027); default the process-wide `gateLocks`. Tests inject their own. */
+  locks?: KeyedMutex;
 }
 
 export class ScriptGateRunner implements GateRunner {
@@ -175,11 +178,36 @@ export class ScriptGateSession implements GateSession {
           [await guard(INTEGRITY_GATE, () => runIntegrityGate(cwd, this.baseline, { signal }))],
         );
       case 'g2':
-        return scripts(this.config.full, []);
+        return this.fullGates(input, signal, () => scripts(this.config.full, []));
       case 'g3':
         return [await guard('verdict', () => verdictGate(input.review, this.config.verdict))];
       case 'g4':
         return [await guard('diff-size', () => diffSizeGate(input.diff, this.config.maxDiffLines))];
+    }
+  }
+
+  /**
+   * B-027: the `full` gates of one project run one session at a time (FIFO). The lock covers the
+   * whole stage and is always released; aborting while queued reports every full gate as `aborted`.
+   */
+  private async fullGates(input: GateStageInput, signal: AbortSignal, run: () => Promise<GateResult[]>): Promise<GateResult[]> {
+    if (input.projectId === undefined || this.config.full.length === 0) return run();
+    const locks = this.options.locks ?? gateLocks;
+    const key = gateLockKey(input.projectId, PROJECT_LOCK);
+    const queued = locks.isHeld(key);
+    const started = Date.now();
+    let release: LockRelease;
+    try {
+      release = await locks.acquire(key, signal);
+    } catch (e) {
+      if (e instanceof LockAbortedError) return this.config.full.map((d) => abortedResult(d.name));
+      throw e;
+    }
+    try {
+      if (queued) input.onLockWait?.({ lock: PROJECT_LOCK, waitedMs: Date.now() - started });
+      return await run();
+    } finally {
+      release();
     }
   }
 

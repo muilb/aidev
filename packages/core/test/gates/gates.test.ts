@@ -21,8 +21,15 @@ import {
   parseGatesConfig,
   runScriptGate,
   selfTestGate,
+  KeyedMutex,
+  LockAbortedError,
+  gateLockKey,
+  withLock,
   type GateSession,
+  type LockedResult,
 } from '../../src/gates/index.js';
+import { fakeScenario, gatePass, type OrchestratorEvent } from '../../src/index.js';
+import { createHarness } from '../helpers.js';
 import { expandTemplate } from '../../src/gates/builtinExpect.js';
 import type { Finding, ReviewResult } from '../../src/types.js';
 import {
@@ -1336,5 +1343,173 @@ describe('builtin/deps-changed (B-042)', () => {
     const res = await t.gate('{ name: gate, use: builtin/deps-changed, with: { files: ["src/**"], severity: major } }');
     expect(res.status).toBe('fail');
     expect(res.findings.map((f) => f.file)).toEqual(['src/a.ts']);
+  });
+});
+
+describe('project gate lock (B-027)', () => {
+  /** Full gate that appends `start <label> <ms>` / `end <label> <ms>` to the log given in argv, sleeping in between. */
+  const SLOW_GATE = `
+import { appendFileSync } from 'node:fs';
+const [log, label, ms] = process.argv.slice(2);
+appendFileSync(log, 'start ' + label + ' ' + Date.now() + '\\n');
+await new Promise((r) => setTimeout(r, Number(ms)));
+appendFileSync(log, 'end ' + label + ' ' + Date.now() + '\\n');
+process.exit(0);
+`;
+  const slowRepo = (log: string, label: string, ms = 500) =>
+    repo({
+      '.aidev/gates/slow.mjs': SLOW_GATE,
+      '.aidev/gates.yaml': `gates:\n  quick:\n    - { name: q, run: .aidev/gates/slow.mjs, runtime: node, args: [${JSON.stringify(log)}, q-${label}, "0"] }\n  full:\n    - { name: slow, run: .aidev/gates/slow.mjs, runtime: node, args: [${JSON.stringify(log)}, ${label}, "${ms}"] }\n`,
+    });
+  const intervals = (log: string) => {
+    const spans = new Map<string, { start: number; end: number }>();
+    for (const line of readFileSync(log, 'utf8').trim().split('\n')) {
+      const [kind, label, t] = line.split(' ');
+      const s = spans.get(label!) ?? { start: 0, end: 0 };
+      s[kind as 'start' | 'end'] = Number(t);
+      spans.set(label!, s);
+    }
+    return spans;
+  };
+  const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
+  const init = (r: FixtureRepo, locks: KeyedMutex) => new ScriptGateRunner({ locks }).init({ taskId: 't1', workspace: r.handle, extraGates: [] });
+
+  it('two g2 runs of the same project never overlap; another project runs alongside', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const locks = new KeyedMutex();
+    const ra = slowRepo(log, 'a');
+    const rb = slowRepo(log, 'b');
+    const rc = slowRepo(log, 'c');
+    const [a, b, c] = await Promise.all([init(ra, locks), init(rb, locks), init(rc, locks)]);
+    const waits: Record<'a' | 'b' | 'c', number[]> = { a: [], b: [], c: [] };
+    const input = (s: string, projectId: string, r: FixtureRepo) => ({
+      taskId: s,
+      iteration: 1,
+      workspace: r.handle,
+      projectId,
+      onLockWait: (w: { waitedMs: number }) => waits[s as 'a' | 'b' | 'c'].push(w.waitedMs),
+    });
+    const results = await Promise.all([a.run('g2', input('a', 'p1', ra)), b.run('g2', input('b', 'p1', rb)), c.run('g2', input('c', 'p2', rc))]);
+    expect(results.map((rs) => rs.map((x) => x.status))).toEqual([['pass'], ['pass'], ['pass']]);
+    const spans = intervals(log);
+    expect(overlaps(spans.get('a')!, spans.get('b')!)).toBe(false);
+    // Project p2 does not wait for p1: it overlaps the first p1 run.
+    expect(overlaps(spans.get('c')!, spans.get('a')!)).toBe(true);
+    // FIFO: a asked first, so b queued and reported its wait; a and c never queued.
+    expect(spans.get('a')!.end).toBeLessThanOrEqual(spans.get('b')!.start);
+    expect(waits.a).toEqual([]);
+    expect(waits.c).toEqual([]);
+    expect(waits.b).toHaveLength(1);
+    expect(waits.b[0]!).toBeGreaterThanOrEqual(400);
+    expect(locks.isHeld(gateLockKey('p1'))).toBe(false);
+    for (const s of [a, b, c]) await s.dispose?.();
+  });
+
+  it('g1 and runs without projectId take no lock', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const locks = new KeyedMutex();
+    const r = slowRepo(log, 'a', 10);
+    const s = await init(r, locks);
+    const release = await locks.acquire(gateLockKey('p1'));
+    const g1 = await s.run('g1', { taskId: 't1', iteration: 1, workspace: r.handle, projectId: 'p1' });
+    expect(g1.map((x) => x.status)).toEqual(['pass', 'pass']);
+    const g2 = await s.run('g2', { taskId: 't1', iteration: 1, workspace: r.handle });
+    expect(g2.map((x) => x.status)).toEqual(['pass']);
+    expect(locks.waiting(gateLockKey('p1'))).toBe(0);
+    release();
+    await s.dispose?.();
+  });
+
+  it('aborting while queued returns aborted at once and leaves the queue; dispose aborts too', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const locks = new KeyedMutex();
+    const r = slowRepo(log, 'a', 10);
+    const s = await init(r, locks);
+    const key = gateLockKey('p1');
+    const release = await locks.acquire(key);
+    const stop = new AbortController();
+    const pending = s.run('g2', { taskId: 't1', iteration: 1, workspace: r.handle, projectId: 'p1', signal: stop.signal });
+    await new Promise((res) => setTimeout(res, 50));
+    expect(locks.waiting(key)).toBe(1);
+    stop.abort();
+    const results = await pending;
+    expect(results.map((x) => [x.gate, x.status, x.summary])).toEqual([['slow', 'env_error', 'aborted']]);
+    expect(locks.waiting(key)).toBe(0);
+    expect(existsSync(log)).toBe(false); // the gate never ran
+
+    const s2 = await init(r, locks);
+    const pending2 = s2.run('g2', { taskId: 't1', iteration: 1, workspace: r.handle, projectId: 'p1' });
+    await new Promise((res) => setTimeout(res, 20));
+    await s2.dispose?.(); // shutdown while queued
+    expect((await pending2).map((x) => x.summary)).toEqual(['aborted']);
+    release();
+    expect(locks.isHeld(key)).toBe(false);
+    await s.dispose?.();
+  });
+
+  it('the orchestrator records waitedMs on gate_results only when the stage queued', async () => {
+    let projectSeen: string | undefined;
+    const h = createHarness({
+      provider: fakeScenario('pass'),
+      gates: {
+        stages: {
+          g2: (input) => {
+            projectSeen = input.projectId;
+            input.onLockWait?.({ lock: 'project', waitedMs: 42 });
+            return [gatePass('full')];
+          },
+        },
+      },
+    });
+    try {
+      const task = await h.run();
+      expect(task.state).toBe('PR_CREATED');
+      expect(projectSeen).toBe(h.project.id);
+      const gr = h.events.filter((e) => e.type === 'gate_results') as Extract<OrchestratorEvent, { type: 'gate_results' }>[];
+      expect(gr.find((e) => e.stage === 'g2')!.waitedMs).toBe(42);
+      for (const e of gr.filter((x) => x.stage !== 'g2')) expect('waitedMs' in e).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('KeyedMutex (B-027)', () => {
+  it('serves waiters in FIFO order and always releases, also when the holder throws', async () => {
+    const m = new KeyedMutex();
+    const order: number[] = [];
+    const runs = [1, 2, 3, 4].map((n) =>
+      withLock(m, 'k', undefined, async () => {
+        order.push(n);
+        await new Promise((res) => setTimeout(res, 5));
+        if (n === 2) throw new Error('boom');
+        return n;
+      }),
+    );
+    const settled = await Promise.allSettled(runs);
+    expect(order).toEqual([1, 2, 3, 4]);
+    expect(settled.map((s) => s.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+    expect((settled[0] as PromiseFulfilledResult<LockedResult<number>>).value).toMatchObject({ value: 1, waitedMs: 0, queued: false });
+    expect((settled[3] as PromiseFulfilledResult<LockedResult<number>>).value.queued).toBe(true);
+    expect(m.isHeld('k')).toBe(false);
+  });
+
+  it('an aborted waiter leaves the queue without blocking the next one; release is idempotent', async () => {
+    const m = new KeyedMutex();
+    const r1 = await m.acquire('k');
+    const ac = new AbortController();
+    const aborted = m.acquire('k', ac.signal);
+    const next = m.acquire('k');
+    ac.abort();
+    await expect(aborted).rejects.toBeInstanceOf(LockAbortedError);
+    r1();
+    r1(); // no-op: must not release the next holder
+    const r3 = await next;
+    expect(m.isHeld('k')).toBe(true);
+    r3();
+    expect(m.isHeld('k')).toBe(false);
+    await expect(m.acquire('k', AbortSignal.abort())).rejects.toBeInstanceOf(LockAbortedError);
+    expect(gateLockKey('a')).not.toBe(gateLockKey('b'));
+    expect(gateLockKey('a', 'db')).not.toBe(gateLockKey('a'));
   });
 });

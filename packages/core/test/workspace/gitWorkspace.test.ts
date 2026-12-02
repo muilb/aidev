@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { FakeDecider, FakeGateRunner, FakeProvider, InMemorySkillRegistry, Orchestrator, AuditLog, ProjectStore, TaskStore, openDatabase, reviewJson } from '../../src/index.js';
-import { GitWorkspace, cleanEnv, compareUrlFromRemote, type GhClient } from '../../src/workspace/index.js';
+import { GitError, GitWorkspace, cleanEnv, compareUrlFromRemote, isGitLockError, retryOnGitLock, type GhClient } from '../../src/workspace/index.js';
 import { tempDir } from '../helpers.js';
 
 const dirs: string[] = [];
@@ -437,5 +437,118 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
     expect(sh(bare, 'show', `${task.branch}:hello.txt`)).toBe('hi');
     expect(task.prUrl).toBe(`https://github.com/acme/demo/compare/main...aidev/${t.id}?expand=1`);
     db.close();
+  });
+});
+
+describe('GitWorkspace lock retry (B-027)', () => {
+  const fast = { attempts: 8, baseDelayMs: 40, maxDelayMs: 200, totalMs: 4_000 };
+
+  it('creates 4 worktrees of one repo concurrently', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home, lockRetry: fast });
+    const handles = await Promise.all(['c1', 'c2', 'c3', 'c4'].map((taskId) => ws.create({ taskId, repoPath: repo })));
+    for (const h of handles) {
+      expect(existsSync(join(h.cwd, 'a.txt'))).toBe(true);
+      expect(sh(h.cwd, 'symbolic-ref', '--short', 'HEAD')).toBe(h.branch);
+    }
+    expect(sh(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(5);
+    // Commits in all of them at once (each worktree has its own index; shared refs/objects).
+    for (const h of handles) writeFileSync(join(h.cwd, `${h.taskId}.txt`), h.taskId);
+    const shas = await Promise.all(handles.map((h) => ws.commit(h, `c ${h.taskId}`)));
+    expect(new Set(shas.map((s) => s.sha)).size).toBe(4);
+    await Promise.all(handles.map((h) => ws.remove(h, { deleteBranch: true })));
+    expect(sh(repo, 'branch', '--list', 'aidev/*')).toBe('');
+  });
+
+  it('commit retries while index.lock is held by another process, then succeeds', async () => {
+    const { home, repo } = setup();
+    const retries: number[] = [];
+    const ws = new GitWorkspace({ home, lockRetry: fast, onLockRetry: (i) => retries.push(i.attempt) });
+    const h = await ws.create({ taskId: 'l1', repoPath: repo });
+    writeFileSync(join(h.cwd, 'n.txt'), 'n\n');
+    const lock = resolve(h.cwd, sh(h.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    writeFileSync(lock, '');
+    const timer = setTimeout(() => rmSync(lock, { force: true }), 300);
+    try {
+      const { sha } = await ws.commit(h, 'add n');
+      expect(sha).toBe(sh(h.cwd, 'rev-parse', 'HEAD'));
+    } finally {
+      clearTimeout(timer);
+      rmSync(lock, { force: true });
+    }
+    expect(retries.length).toBeGreaterThan(0);
+  });
+
+  it('worktree add retries on a held ref lock', async () => {
+    const { home, repo } = setup();
+    const retries: string[] = [];
+    const ws = new GitWorkspace({ home, lockRetry: fast, onLockRetry: (i) => retries.push(i.error.result.stderr) });
+    mkdirSync(join(repo, '.git', 'refs', 'heads', 'aidev'), { recursive: true });
+    const lock = join(repo, '.git', 'refs', 'heads', 'aidev', 'l2.lock');
+    writeFileSync(lock, '');
+    const timer = setTimeout(() => rmSync(lock, { force: true }), 300);
+    try {
+      const h = await ws.create({ taskId: 'l2', repoPath: repo });
+      expect(sh(h.cwd, 'symbolic-ref', '--short', 'HEAD')).toBe('aidev/l2');
+      expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(h.baseRef);
+    } finally {
+      clearTimeout(timer);
+      rmSync(lock, { force: true });
+    }
+    expect(retries.length).toBeGreaterThan(0);
+    expect(retries[0]).toMatch(/\.lock/);
+  });
+
+  it('gives up after the policy limit while the lock stays', async () => {
+    const { home, repo } = setup();
+    let retries = 0;
+    const ws = new GitWorkspace({ home, lockRetry: { attempts: 3, baseDelayMs: 10, maxDelayMs: 20, totalMs: 1_000 }, onLockRetry: () => retries++ });
+    const h = await ws.create({ taskId: 'l3', repoPath: repo });
+    writeFileSync(join(h.cwd, 'n.txt'), 'n\n');
+    const lock = resolve(h.cwd, sh(h.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    writeFileSync(lock, '');
+    try {
+      await expect(ws.commit(h, 'x')).rejects.toThrow(/index\.lock/);
+    } finally {
+      rmSync(lock, { force: true });
+    }
+    expect(retries).toBe(2);
+  });
+
+  it('other git errors are not retried', async () => {
+    const { home, repo } = setup();
+    let retries = 0;
+    const ws = new GitWorkspace({ home, lockRetry: fast, onLockRetry: () => retries++ });
+    const gone = { taskId: 'g1', repoPath: repo, cwd: join(home, 'worktrees', 'g1'), branch: 'aidev/g1', baseRef: 'HEAD' };
+    await expect(ws.remove(gone)).rejects.toBeInstanceOf(GitError);
+    expect(retries).toBe(0);
+
+    let calls = 0;
+    const bad = new GitError(['rev-parse'], { stdout: '', stderr: "fatal: bad revision 'nope'", code: 128 });
+    await expect(
+      retryOnGitLock(async () => {
+        calls++;
+        throw bad;
+      }, { policy: fast }),
+    ).rejects.toBe(bad);
+    expect(calls).toBe(1);
+    expect(isGitLockError(new GitError(['commit'], { stdout: '', stderr: "fatal: Unable to create '/r/.git/index.lock': File exists.", code: 128 }))).toBe(true);
+    expect(isGitLockError(new GitError(['config'], { stdout: '', stderr: 'error: could not lock config file .git/config: File exists', code: 255 }))).toBe(true);
+    expect(isGitLockError(new Error('index.lock'))).toBe(false);
+  });
+
+  it('a stop while backing off rejects without waiting out the policy', async () => {
+    const ac = new AbortController();
+    const err = new GitError(['commit'], { stdout: '', stderr: "fatal: Unable to create '/r/.git/index.lock': File exists.", code: 128 });
+    const started = Date.now();
+    const p = retryOnGitLock(
+      async () => {
+        throw err;
+      },
+      { policy: { attempts: 10, baseDelayMs: 2_000, maxDelayMs: 2_000, totalMs: 60_000 }, signal: ac.signal },
+    );
+    setTimeout(() => ac.abort(), 50);
+    await expect(p).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 });

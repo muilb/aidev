@@ -130,10 +130,10 @@ export function NewTaskPage() {
         setApprovePR(v.approvePR);
         setMaxIterations(v.maxIterations);
         setAgents(v.agents ?? { implementer: EMPTY_CHOICE, reviewer: EMPTY_CHOICE });
-        setFromNote(`Copied from task #${t.seq}. Change anything you like, then create the task.`);
+        setFromNote(`Copied from session #${t.seq}. Change anything you like, then create the session.`);
       })
       .catch((err) => {
-        if (!cancelled) setError(`Could not load task ${from} to copy: ${err instanceof Error ? err.message : String(err)}`);
+        if (!cancelled) setError(`Could not load session ${from} to copy: ${err instanceof Error ? err.message : String(err)}`);
       });
     return () => {
       cancelled = true;
@@ -178,7 +178,7 @@ export function NewTaskPage() {
   }
 
   return (
-    <Page title="New task">
+    <Page title="New session">
       {projects.data && list.length === 0 ? (
         <div className="empty" data-testid="no-projects">
           Register a repository first on the <Link to="/projects">Projects</Link> page.
@@ -268,7 +268,7 @@ export function NewTaskPage() {
           <ErrorNote error={error} />
           <div>
             <button className="btn primary" type="submit" disabled={!canSubmit({ hasProject: !!selected, description, busy }, checks) || !!serverBlock} data-testid="task-submit">
-              Create task
+              Create session
             </button>
           </div>
         </form>

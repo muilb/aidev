@@ -146,7 +146,7 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
       <h2 className="section-title">Models</h2>
       <p className="hint">
         Switch on the models you use; they appear as suggestions when you pick an agent. Check access runs one real agent turn per model and uses quota, so check only what you need.
-        Unreachable models are blocked before a task starts.
+        Unreachable models are blocked before a session starts.
       </p>
       <div className="card stack">
         {(['claude', 'codex'] as const).map((provider) => (
@@ -366,10 +366,10 @@ export function SettingsPage() {
 
       <ModelsSection settings={settings.data} onSaved={settings.reload} />
 
-      <h2 className="section-title">Task defaults and safety</h2>
+      <h2 className="section-title">Session defaults and safety</h2>
       <form className="card stack" onSubmit={save} data-testid="settings-form">
         <p className="hint">
-          Model and effort are passed to the agent for every new turn unless the task sets its own. Leave a field empty to let the SDK choose. Applies from the next agent turn.
+          Model and effort are passed to the agent for every new turn unless the session sets its own. Leave a field empty to let the SDK choose. Applies from the next agent turn.
           A model is used only when the provider matches the agent that runs.
         </p>
         <AgentFields role="implementer" form={impl} onChange={setImpl} models={models.data ?? []} />
@@ -377,7 +377,7 @@ export function SettingsPage() {
         <label className="narrow">
           <span>Default max iterations</span>
           <input data-testid="setting-max-iterations" type="number" min={1} max={50} value={maxIter} onChange={(e) => setMaxIter(e.target.value)} required />
-          <small className="muted">Used when a task and the repository's gates.yaml do not set a limit.</small>
+          <small className="muted">Used when a session and the repository's gates.yaml do not set a limit.</small>
         </label>
         <label>
           <span>Extra command denylist</span>

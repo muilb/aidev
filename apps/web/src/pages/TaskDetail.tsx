@@ -82,7 +82,7 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
           </>
         )}
       </div>
-      {!isPlan && <p className="hint">Rejecting stops the task and keeps the branch and worktree.</p>}
+      {!isPlan && <p className="hint">Rejecting stops the session and keeps the branch and worktree.</p>}
     </div>
   );
 }
@@ -149,7 +149,7 @@ export function TaskDetailPage() {
     return (
       <section className="page">
         <ErrorNote error={task.error} />
-        <Link to="/">Back to tasks</Link>
+        <Link to="/">Back to sessions</Link>
       </section>
     );
   }
@@ -161,7 +161,7 @@ export function TaskDetailPage() {
       <div className="page-head">
         <div className="grow">
           <div className="crumbs">
-            <Link to="/">Tasks</Link> / <span className="muted">#{t.seq}</span>
+            <Link to="/">Sessions</Link> / <span className="muted">#{t.seq}</span>
           </div>
           <h1 className="task-title" data-testid="task-description-text">
             {t.description.split('\n')[0]}
@@ -254,7 +254,7 @@ export function TaskDetailPage() {
           ))}
         </div>
       )}
-      {t.queued && <div className="alert alert-wait">Queued: another task is running. Tasks run one at a time.</div>}
+      {t.queued && <div className="alert alert-wait">Queued: all parallel slots are busy. This session starts when one frees up.</div>}
 
       <Approvals task={t} onDone={task.reload} />
 

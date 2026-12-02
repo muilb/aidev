@@ -9,16 +9,16 @@ export function TasksPage() {
   useTaskListEvents(tasks.reload);
   return (
     <Page
-      title="Tasks"
+      title="Sessions"
       actions={
         <Link className="btn primary" to="/new" data-testid="tasks-new-button">
-          New task
+          New session
         </Link>
       }
     >
       <ErrorNote error={tasks.error} />
-      {tasks.loading && !tasks.data && !tasks.error && <div className="empty" data-testid="tasks-loading">Loading tasks…</div>}
-      {tasks.data && tasks.data.length === 0 && <Empty>No tasks yet. Create one to get started.</Empty>}
+      {tasks.loading && !tasks.data && !tasks.error && <div className="empty" data-testid="tasks-loading">Loading sessions…</div>}
+      {tasks.data && tasks.data.length === 0 && <Empty>No sessions yet. Create one to get started.</Empty>}
       {tasks.data && tasks.data.length > 0 && (
         <div className="card flush">
           <div className="scroll-x">
@@ -26,7 +26,7 @@ export function TasksPage() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Task</th>
+                <th>Session</th>
                 <th>Repository</th>
                 <th>State</th>
                 <th>Created</th>

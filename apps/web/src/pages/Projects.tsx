@@ -75,12 +75,12 @@ export function ProjectsPage() {
                   {p.path}
                 </div>
                 <div className="muted small">
-                  Added {formatDateTime(p.createdAt)} · {plural(p.taskCount, 'task')}
+                  Added {formatDateTime(p.createdAt)} · {plural(p.taskCount, 'session')}
                 </div>
               </div>
               <div className="btn-row nowrap-row">
               <Link className="btn" to={`/new?project=${p.id}`} data-testid="project-new-task">
-                New task
+                New session
               </Link>
               <button className="btn danger" onClick={() => remove(p.id)} data-testid="project-remove-button" title="Remove this project">
                 Remove

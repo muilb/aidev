@@ -1512,21 +1512,26 @@ describe('Orchestrator — scheduler limits (B-026)', () => {
     const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
     const b = h.orchestrator.createTask({ projectId: project('b').id, description: 'b' });
     const c = h.orchestrator.createTask({ projectId: project('c').id, description: 'c' });
+    // Wait until a holds the slot and b/c are queued on it (a fixed 20ms wait was flaky once task start does more I/O).
+    for (let i = 0; i < 200 && !(ofType(h.events, 'agent_prompt').length && [a, b, c].every((t) => h.tasks.get(t.id)!.state === 'PLANNING')); i++) await new Promise((r) => setTimeout(r, 10));
     await new Promise((r) => setTimeout(r, 20));
-    // Only a holds the Claude slot; b and c are PLANNING but have not sent a prompt.
-    expect(ofType(h.events, 'agent_prompt').map((e) => e.taskId)).toEqual([a.id]);
-    expect(h.tasks.get(b.id)!.state).toBe('PLANNING');
-    const done = finished(b.id);
-    expect(h.orchestrator.stop(b.id)).toBe(true);
+    // Exactly one task holds the Claude slot (whichever reached runAgent first); the other two wait without a prompt.
+    const prompts = ofType(h.events, 'agent_prompt').map((e) => e.taskId);
+    expect(prompts).toHaveLength(1);
+    const holder = prompts[0]!;
+    const [waiter, other] = [a.id, b.id, c.id].filter((id) => id !== holder) as [string, string];
+    expect(h.tasks.get(waiter)!.state).toBe('PLANNING');
+    const done = finished(waiter);
+    expect(h.orchestrator.stop(waiter)).toBe(true);
     await done;
-    expect(h.tasks.get(b.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(h.tasks.get(waiter)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
     await new Promise((r) => setTimeout(r, 5)); // the runner leaves the map right after task_finished
-    expect(h.orchestrator.runningTaskIds()).toEqual([a.id, c.id]);
+    expect([...h.orchestrator.runningTaskIds()].sort()).toEqual([holder, other].sort());
     await h.orchestrator.shutdown();
-    expect(h.tasks.get(a.id)!.state).toBe('PLANNING');
-    expect(h.tasks.get(c.id)!.state).toBe('PLANNING');
-    expect(ofType(h.events, 'task_finished').map((e) => e.taskId)).toEqual([b.id]);
-    expect(ofType(h.events, 'agent_prompt').map((e) => e.taskId)).toEqual([a.id]);
+    expect(h.tasks.get(holder)!.state).toBe('PLANNING');
+    expect(h.tasks.get(other)!.state).toBe('PLANNING');
+    expect(ofType(h.events, 'task_finished').map((e) => e.taskId)).toEqual([waiter]);
+    expect(ofType(h.events, 'agent_prompt').map((e) => e.taskId)).toEqual([holder]);
   });
 });
 

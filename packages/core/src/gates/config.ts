@@ -35,6 +35,16 @@ export function refineGateDefinition(
   }
 }
 
+/** Lock names: a short identifier, so `projectId\0name` keys stay unambiguous. */
+export const GATE_LOCK_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** B-044 fields shared by gates.yaml gates and skill `extraGates`. */
+export const gateHarnessFields = {
+  lock: z.string().regex(GATE_LOCK_NAME, 'lock name: letters, digits, `_`, `.`, `-` (max 64)').optional(),
+  parallel: z.boolean().optional(),
+  cache_inputs: z.array(z.string().trim().min(1)).min(1).max(100).optional(),
+};
+
 const gateDefinitionSchema = z
   .strictObject({
     name: z.string().trim().min(1),
@@ -45,6 +55,7 @@ const gateDefinitionSchema = z
     args: z.array(z.string()).optional(),
     timeout: z.number().positive().optional(),
     retry_on_flaky: z.number().int().nonnegative().optional(),
+    ...gateHarnessFields,
   })
   .superRefine((g, ctx) => refineGateDefinition(g, (message, path) => ctx.addIssue({ code: 'custom', message, path: [path] })));
 

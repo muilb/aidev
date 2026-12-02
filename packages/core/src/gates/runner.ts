@@ -5,13 +5,15 @@
 import { DEFAULT_GATE_TIMEOUT_SEC, loadGatesConfig, type GatesConfig } from './config.js';
 import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
-import { abortedResult, defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
+import { abortedResult, defaultGateEnv, hashGateCommand, referencedScripts, runScriptGate } from './scriptGate.js';
+import { availableParallelism } from 'node:os';
+import { gateCache, gateCacheKey, type GateResultCache } from './cache.js';
 import type { PythonResolver } from './runtime.js';
 import { snapshotChecksum, snapshotWorktree } from './snapshot.js';
 import { GATE_CONTEXT_ENV, GateContextFile, buildGateContext, type GateContextV2 } from './context.js';
 import { runBuiltinGate } from './builtinGates.js';
 import { diffFileStats } from '../workspace/gitWorkspace.js';
-import { LockAbortedError, PROJECT_LOCK, gateLockKey, gateLocks, type KeyedMutex, type LockRelease } from './locks.js';
+import { LockAbortedError, PROJECT_LOCK, acquireGateLocks, gateLocks, type HeldGateLock, type KeyedMutex } from './locks.js';
 import type { FileStat } from '../workspace/types.js';
 import type {
   GateDefinition,
@@ -38,6 +40,39 @@ export interface ScriptGateRunnerOptions {
   contextDir?: string;
   /** Gate locks (B-027); default the process-wide `gateLocks`. Tests inject their own. */
   locks?: KeyedMutex;
+  /** Gate result cache (B-044); default the process-wide `gateCache`. Tests inject their own. */
+  cache?: GateResultCache;
+  /** Max gates of one `parallel` batch running at once (B-044). Default min(4, CPU count). */
+  maxParallel?: number;
+}
+
+/** Default concurrency of a `parallel: true` batch. */
+export function defaultMaxParallel(): number {
+  return Math.max(1, Math.min(4, availableParallelism()));
+}
+
+/**
+ * Split a stage's gates into batches run one after another, in declaration order (B-044): each
+ * maximal run of adjacent `parallel: true` gates is one concurrent batch; every other gate is a batch
+ * of its own. Returns indices into `defs`.
+ */
+export function gateBatches(defs: readonly GateDefinition[]): number[][] {
+  const batches: number[][] = [];
+  defs.forEach((d, i) => {
+    const last = batches.at(-1);
+    if (d.parallel === true && last !== undefined && defs[last[0]!]!.parallel === true) last.push(i);
+    else batches.push([i]);
+  });
+  return batches;
+}
+
+/** Run `fn` over `items` with at most `limit` calls in flight. `fn` must not throw. */
+async function runPool<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
 }
 
 export class ScriptGateRunner implements GateRunner {
@@ -145,29 +180,69 @@ export class ScriptGateSession implements GateSession {
         return { gate, status: 'env_error', summary: `gate crashed: ${errorMessage(e)}`, findings: [] };
       }
     };
-    const scripts = async (defs: GateDefinition[], results: GateResult[]) => {
+    const scripts = async (defs: GateDefinition[], results: GateResult[], kind: 'quick' | 'full') => {
       if (defs.length === 0) return results;
-      // The context is an extra (contract v2): failing to write it (EACCES, disk full…) must not turn
-      // the gates into env_error. They run without AIDEV_CONTEXT and the summary carries a warning.
-      // Built-in gates (`use`) read the context object directly and need no file.
-      let context: GateContextV2 | undefined;
-      let contextPath: string | undefined;
-      let warning: string | undefined;
-      try {
-        context = await this.buildContext(stage, input, signal);
-        if (defs.some((d) => d.use === undefined)) contextPath = this.contextFile.write(context, stage);
-      } catch (e) {
-        warning = `AIDEV_CONTEXT not set: ${errorMessage(e)}`;
+      // B-044: named locks (D-122 default `project` for full gates), taken once per stage run.
+      const projectId = input.projectId;
+      const lockOf = (d: GateDefinition): string | undefined => (projectId === undefined ? undefined : d.lock ?? (kind === 'full' ? PROJECT_LOCK : undefined));
+      const users = new Map<string, number>();
+      for (const d of defs) {
+        const l = lockOf(d);
+        if (l !== undefined) users.set(l, (users.get(l) ?? 0) + 1);
       }
-      for (const def of defs) {
-        if (signal.aborted) {
-          results.push(abortedResult(def.name));
-          continue;
+      let held = new Map<string, HeldGateLock>();
+      if (projectId !== undefined && users.size > 0) {
+        try {
+          held = await acquireGateLocks(this.options.locks ?? gateLocks, projectId, users.keys(), signal);
+        } catch (e) {
+          if (e instanceof LockAbortedError) return [...results, ...defs.map((d) => abortedResult(d.name))];
+          throw e;
         }
-        const r = def.use !== undefined ? await this.builtin(def, stage, input, context, signal) : await this.script(def, stage, input, contextPath, signal);
-        results.push(warning && r.summary !== 'aborted' ? { ...r, summary: `${r.summary} [warning: ${warning}]` } : r);
+        for (const [lock, h] of held) if (h.waitedMs !== undefined) input.onLockWait?.({ lock, waitedMs: h.waitedMs });
       }
-      return results;
+      // A lock is released as soon as the last gate of this stage that uses it has finished.
+      const finished = (d: GateDefinition) => {
+        const l = lockOf(d);
+        if (l === undefined) return;
+        const left = (users.get(l) ?? 1) - 1;
+        users.set(l, left);
+        if (left === 0) held.get(l)?.release();
+      };
+      try {
+        // The context is an extra (contract v2): failing to write it (EACCES, disk full…) must not turn
+        // the gates into env_error. They run without AIDEV_CONTEXT and the summary carries a warning.
+        // Built-in gates (`use`) read the context object directly and need no file.
+        let context: GateContextV2 | undefined;
+        let contextPath: string | undefined;
+        let warning: string | undefined;
+        try {
+          context = await this.buildContext(stage, input, signal);
+          if (defs.some((d) => d.use === undefined)) contextPath = this.contextFile.write(context, stage);
+        } catch (e) {
+          warning = `AIDEV_CONTEXT not set: ${errorMessage(e)}`;
+        }
+        const out: GateResult[] = new Array<GateResult>(defs.length);
+        const runOne = async (i: number) => {
+          const def = defs[i]!;
+          try {
+            if (signal.aborted) {
+              out[i] = abortedResult(def.name);
+              return;
+            }
+            const r = await this.runGate(def, stage, input, context, contextPath, signal);
+            out[i] = warning && r.summary !== 'aborted' && !r.cached ? { ...r, summary: `${r.summary} [warning: ${warning}]` } : r;
+          } finally {
+            finished(def);
+          }
+        };
+        for (const batch of gateBatches(defs)) {
+          if (batch.length === 1) await runOne(batch[0]!);
+          else await runPool(batch, this.options.maxParallel ?? defaultMaxParallel(), runOne);
+        }
+        return [...results, ...out];
+      } finally {
+        for (const h of held.values()) h.release(); // idempotent
+      }
     };
     switch (stage) {
       case 'plan':
@@ -176,38 +251,14 @@ export class ScriptGateSession implements GateSession {
         return scripts(
           [...this.config.quick, ...this.extraGates],
           [await guard(INTEGRITY_GATE, () => runIntegrityGate(cwd, this.baseline, { signal }))],
+          'quick',
         );
       case 'g2':
-        return this.fullGates(input, signal, () => scripts(this.config.full, []));
+        return scripts(this.config.full, [], 'full');
       case 'g3':
         return [await guard('verdict', () => verdictGate(input.review, this.config.verdict))];
       case 'g4':
         return [await guard('diff-size', () => diffSizeGate(input.diff, this.config.maxDiffLines))];
-    }
-  }
-
-  /**
-   * B-027: the `full` gates of one project run one session at a time (FIFO). The lock covers the
-   * whole stage and is always released; aborting while queued reports every full gate as `aborted`.
-   */
-  private async fullGates(input: GateStageInput, signal: AbortSignal, run: () => Promise<GateResult[]>): Promise<GateResult[]> {
-    if (input.projectId === undefined || this.config.full.length === 0) return run();
-    const locks = this.options.locks ?? gateLocks;
-    const key = gateLockKey(input.projectId, PROJECT_LOCK);
-    const queued = locks.isHeld(key);
-    const started = Date.now();
-    let release: LockRelease;
-    try {
-      release = await locks.acquire(key, signal);
-    } catch (e) {
-      if (e instanceof LockAbortedError) return this.config.full.map((d) => abortedResult(d.name));
-      throw e;
-    }
-    try {
-      if (queued) input.onLockWait?.({ lock: PROJECT_LOCK, waitedMs: Date.now() - started });
-      return await run();
-    } finally {
-      release();
     }
   }
 
@@ -258,6 +309,30 @@ export class ScriptGateSession implements GateSession {
       AIDEV_STAGE: stage,
       ...(contextPath !== undefined ? { [GATE_CONTEXT_ENV]: contextPath } : {}),
     };
+  }
+
+  /**
+   * Run one gate definition. With `cache_inputs` and a project id (B-044, D-121f): compute the cache
+   * key first and replay a stored `pass` instead of running; store the new result when it passes.
+   */
+  private async runGate(def: GateDefinition, stage: GateStage, input: GateStageInput, context: GateContextV2 | undefined, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
+    const run = () => (def.use !== undefined ? this.builtin(def, stage, input, context, signal) : this.script(def, stage, input, contextPath, signal));
+    const projectId = input.projectId;
+    if (def.cache_inputs === undefined || projectId === undefined) return run();
+    const started = Date.now();
+    let key: string;
+    try {
+      key = await gateCacheKey(def, hashGateCommand(def, input.workspace.cwd), input.workspace.cwd, signal);
+    } catch {
+      // Unreadable inputs or a bad definition: never skip a gate on doubt, just run it uncached.
+      return signal.aborted ? abortedResult(def.name) : run();
+    }
+    const cache = this.options.cache ?? gateCache;
+    const hit = cache.get(projectId, key);
+    if (hit) return { ...hit, cached: true, cacheInputsKey: key, durationMs: Date.now() - started };
+    const result: GateResult = { ...(await run()), cacheInputsKey: key };
+    cache.set(projectId, key, result); // only `pass` is stored
+    return result;
   }
 
   /** Run a `use: builtin/…` gate in-process on the stage context (B-041). */

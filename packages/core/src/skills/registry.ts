@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import { refineGateDefinition } from '../gates/config.js';
+import { gateHarnessFields, refineGateDefinition } from '../gates/config.js';
 import { aidevHome } from '../paths.js';
 import type { Skill, SkillRegistry } from './types.js';
 
@@ -25,6 +25,7 @@ const SkillFileSchema = z.object({
           with: z.record(z.string(), z.unknown()).optional(),
           timeout: z.number().positive().optional(),
           retry_on_flaky: z.number().int().min(0).optional(),
+          ...gateHarnessFields,
         })
         .superRefine((g, ctx) => refineGateDefinition(g, (message, path) => ctx.addIssue({ code: 'custom', message, path: [path] }))),
     )

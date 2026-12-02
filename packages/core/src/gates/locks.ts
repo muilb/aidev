@@ -1,8 +1,10 @@
 /**
  * In-process gate locks (B-027, H6): a keyed mutex with a fair (FIFO) queue per key.
  *
- * B-027 uses one key per project around the `g2` stage (`full` gates). B-044 adds named locks
- * (`lock: <name>`) on top of the same mutex via {@link gateLockKey}.
+ * B-027 used one key per project around the `g2` stage. B-044: every gate may name a lock
+ * (`lock: <name>`, `full` gates default to `project`), keyed per project via {@link gateLockKey}.
+ * A stage takes each of its lock names once ({@link acquireGateLocks}), in sorted order, so gates of
+ * one stage sharing a lock never wait for each other and two stages never deadlock.
  */
 
 /** Releases a held lock. Idempotent: calling it again is a no-op. */
@@ -120,3 +122,32 @@ export function gateLockKey(projectId: string, name: string = PROJECT_LOCK): str
 
 /** Process-wide gate locks, shared by every ScriptGateRunner unless one is injected. */
 export const gateLocks = new KeyedMutex();
+
+/** One lock held by a stage run. */
+export interface HeldGateLock {
+  release: LockRelease;
+  /** Set only when the stage had to queue for this lock. */
+  waitedMs?: number;
+}
+
+/**
+ * Acquire the named locks of one stage run (deduplicated, in sorted order: two stages that need
+ * overlapping sets can never deadlock). On abort, the locks already held are released and
+ * {@link LockAbortedError} is rethrown.
+ */
+export async function acquireGateLocks(mutex: KeyedMutex, projectId: string, names: Iterable<string>, signal?: AbortSignal): Promise<Map<string, HeldGateLock>> {
+  const held = new Map<string, HeldGateLock>();
+  try {
+    for (const name of [...new Set(names)].sort()) {
+      const key = gateLockKey(projectId, name);
+      const queued = mutex.isHeld(key);
+      const started = Date.now();
+      const release = await mutex.acquire(key, signal);
+      held.set(name, queued ? { release, waitedMs: Date.now() - started } : { release });
+    }
+  } catch (e) {
+    for (const h of held.values()) h.release();
+    throw e;
+  }
+  return held;
+}

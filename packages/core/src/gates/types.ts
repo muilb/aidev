@@ -16,8 +16,12 @@ export interface GateResult {
   durationMs?: number;
   /** Contract v2 (B-038): numeric metrics printed by the gate (`metrics` in stdout), e.g. `{tests: 412}`. */
   metrics?: Record<string, number>;
-  /** Contract v2 (B-038): `cache_key` printed by the gate. Recorded only; not used for caching yet (B-044). */
+  /** Contract v2 (B-038): `cache_key` printed by the gate. Recorded only; never used to skip a gate (D-121f). */
   cacheKey?: string;
+  /** B-044: true when this is a stored `pass` replayed from the gate cache (the gate did not run). */
+  cached?: true;
+  /** B-044: harness-computed cache key (hex) of a gate that declares `cache_inputs`; set on hits and misses. */
+  cacheInputsKey?: string;
 }
 
 /** Gate runtimes. Only `shell` goes through a shell. */
@@ -45,6 +49,18 @@ export interface GateDefinition {
   /** Seconds. */
   timeout?: number;
   retry_on_flaky?: number;
+  /**
+   * B-044: named gate lock (`project + lock`), held against other sessions of the same project.
+   * Default: `project` for `full` gates, none for `quick` / skill gates. Ignored without a project id.
+   */
+  lock?: string;
+  /** B-044: run concurrently with the adjacent `parallel: true` gates of the same stage. */
+  parallel?: boolean;
+  /**
+   * B-044 (D-121f): worktree globs whose content (with the gate's definition and `scriptHash`) forms
+   * the cache key; a stored `pass` with the same key is replayed instead of running the gate.
+   */
+  cache_inputs?: string[];
 }
 
 /**
@@ -91,17 +107,18 @@ export interface GateStageInput {
   /** Aborted when the user stops the task; running gate processes should be killed. */
   signal?: AbortSignal;
   /**
-   * Project of the task (B-027). With it, the `g2` stage (`full` gates) holds the project's gate lock,
-   * so two sessions of one project never run their full gates at the same time. Without it: no lock.
+   * Project of the task (B-027, B-044). With it, gates hold their named lock (`full` gates default to
+   * `project`) so two sessions of one project never run gates of the same lock at once, and gates with
+   * `cache_inputs` use the project's gate cache. Without it: no lock, no cache.
    */
   projectId?: string;
   /** Called once per lock the stage had to queue for (never when the lock was free), after it was granted. */
   onLockWait?: (wait: GateLockWait) => void;
 }
 
-/** A gate lock the stage waited for (B-027). */
+/** A gate lock the stage waited for (B-027, B-044). */
 export interface GateLockWait {
-  /** Lock name within the project (`project` for the `full` gates). */
+  /** Lock name within the project (`project` = default of the `full` gates). */
   lock: string;
   waitedMs: number;
 }

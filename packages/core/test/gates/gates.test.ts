@@ -25,6 +25,9 @@ import {
   LockAbortedError,
   gateLockKey,
   withLock,
+  GateResultCache,
+  gateBatches,
+  type GateDefinition,
   type GateSession,
   type LockedResult,
 } from '../../src/gates/index.js';
@@ -1511,5 +1514,276 @@ describe('KeyedMutex (B-027)', () => {
     await expect(m.acquire('k', AbortSignal.abort())).rejects.toBeInstanceOf(LockAbortedError);
     expect(gateLockKey('a')).not.toBe(gateLockKey('b'));
     expect(gateLockKey('a', 'db')).not.toBe(gateLockKey('a'));
+  });
+});
+
+describe('named gate locks, parallel gates and the gate cache (B-044)', () => {
+  /** Gate that logs `start|end <label> <ms>` to argv[0], sleeps argv[2] ms and exits with argv[3] (default 0). */
+  const TIMED_GATE = `
+import { appendFileSync } from 'node:fs';
+const [log, label, ms, code] = process.argv.slice(2);
+appendFileSync(log, 'start ' + label + ' ' + Date.now() + '\\n');
+await new Promise((r) => setTimeout(r, Number(ms)));
+appendFileSync(log, 'end ' + label + ' ' + Date.now() + '\\n');
+process.exit(Number(code ?? 0));
+`;
+  type Span = { start: number; end: number };
+  const spans = (log: string): Map<string, Span[]> => {
+    const out = new Map<string, Span[]>();
+    if (!existsSync(log)) return out;
+    for (const line of readFileSync(log, 'utf8').trim().split('\n')) {
+      const [kind, label, t] = line.split(' ');
+      const list = out.get(label!) ?? [];
+      if (kind === 'start') list.push({ start: Number(t), end: Infinity });
+      else list.at(-1)!.end = Number(t);
+      out.set(label!, list);
+    }
+    return out;
+  };
+  const one = (log: string, label: string): Span => spans(log).get(label)![0]!;
+  const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
+  /** A YAML gate entry running TIMED_GATE. */
+  const gate = (log: string, label: string, ms: number, extra = '', code = 0) =>
+    `{ name: ${label}, run: .aidev/gates/timed.mjs, runtime: node, args: [${JSON.stringify(log)}, ${label}, "${ms}", "${code}"]${extra ? `, ${extra}` : ''} }`;
+  const list = (gates: string[]) => (gates.length === 0 ? ' []\n' : `\n${gates.map((g) => `    - ${g}\n`).join('')}`);
+  const yaml = (quick: string[], full: string[] = []) => `gates:\n  quick:${list(quick)}  full:${list(full)}`;
+  const timedRepo = (gatesYaml: string, files: Record<string, string> = {}) =>
+    repo({ '.aidev/gates/timed.mjs': TIMED_GATE, '.aidev/gates.yaml': gatesYaml, ...files });
+  const init = (r: FixtureRepo, opts: ConstructorParameters<typeof ScriptGateRunner>[0] = {}) =>
+    new ScriptGateRunner(opts).init({ taskId: 't1', workspace: r.handle, extraGates: [] });
+  const input = (r: FixtureRepo, projectId: string | undefined, extra: Record<string, unknown> = {}) => ({
+    taskId: 't1',
+    iteration: 1,
+    workspace: r.handle,
+    ...(projectId !== undefined ? { projectId } : {}),
+    ...extra,
+  });
+
+  it('config: lock, parallel and cache_inputs are validated', () => {
+    const c = parseGatesConfig(`gates:\n  quick: [{ name: a, run: x, lock: db, parallel: true, cache_inputs: ["src/**"] }]\n`);
+    expect(c.quick[0]).toMatchObject({ lock: 'db', parallel: true, cache_inputs: ['src/**'] });
+    expect(() => parseGatesConfig(`gates:\n  quick: [{ name: a, run: x, lock: "a b" }]\n`)).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig(`gates:\n  quick: [{ name: a, run: x, cache_inputs: [] }]\n`)).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig(`gates:\n  quick: [{ name: a, run: x, parallel: "yes" }]\n`)).toThrow(GatesConfigError);
+  });
+
+  it('gateBatches: adjacent parallel gates form one batch; others run alone, in order', () => {
+    const d = (name: string, parallel?: boolean): GateDefinition => ({ name, run: 'x', ...(parallel ? { parallel } : {}) });
+    expect(gateBatches([d('a'), d('b', true), d('c', true), d('s'), d('e', true), d('f', true), d('g', true), d('h', true)])).toEqual([
+      [0],
+      [1, 2],
+      [3],
+      [4, 5, 6, 7],
+    ]);
+    expect(gateBatches([d('a', true), d('b')])).toEqual([[0], [1]]);
+  });
+
+  it('a named lock queues two sessions of the same project; different lock names overlap', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const locks = new KeyedMutex();
+    const ra = timedRepo(yaml([gate(log, 'a', 400, 'lock: db')]));
+    const rb = timedRepo(yaml([gate(log, 'b', 400, 'lock: db')]));
+    const rc = timedRepo(yaml([gate(log, 'c', 400, 'lock: cache')]));
+    const [a, b, c] = await Promise.all([init(ra, { locks }), init(rb, { locks }), init(rc, { locks })]);
+    const waits: Record<string, { lock: string; waitedMs: number }[]> = { a: [], b: [], c: [] };
+    const run = (s: GateSession, r: FixtureRepo, k: string) =>
+      s.run('g1', input(r, 'p1', { onLockWait: (w: { lock: string; waitedMs: number }) => waits[k]!.push(w) }));
+    const res = await Promise.all([run(a, ra, 'a'), run(b, rb, 'b'), run(c, rc, 'c')]);
+    expect(res.map((rs) => rs.map((x) => x.status))).toEqual([
+      ['pass', 'pass'],
+      ['pass', 'pass'],
+      ['pass', 'pass'],
+    ]);
+    expect(overlaps(one(log, 'a'), one(log, 'b'))).toBe(false);
+    expect(overlaps(one(log, 'a'), one(log, 'c')) || overlaps(one(log, 'b'), one(log, 'c'))).toBe(true);
+    // Whichever of a/b reached the lock second (the integrity gate runs first, so the order varies) queued once.
+    expect(waits.c).toEqual([]);
+    const queued = [...waits.a!, ...waits.b!];
+    expect(queued).toEqual([{ lock: 'db', waitedMs: expect.any(Number) }]);
+    expect(queued[0]!.waitedMs).toBeGreaterThanOrEqual(300);
+    expect(locks.isHeld(gateLockKey('p1', 'db'))).toBe(false);
+    for (const s of [a, b, c]) await s.dispose?.();
+  });
+
+  it('a quick gate takes no lock unless it declares one; a full gate with `lock` replaces the project lock', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const locks = new KeyedMutex();
+    const r = timedRepo(yaml([gate(log, 'q', 10)], [gate(log, 'f', 10, 'lock: db')]));
+    const s = await init(r, { locks });
+    const release = await locks.acquire(gateLockKey('p1')); // the `project` lock is busy
+    expect((await s.run('g1', input(r, 'p1'))).map((x) => x.status)).toEqual(['pass', 'pass']);
+    expect((await s.run('g2', input(r, 'p1'))).map((x) => x.status)).toEqual(['pass']);
+    release();
+    await s.dispose?.();
+  });
+
+  it('parallel gates overlap, keep declaration order and share their stage lock without deadlock; a plain gate runs after the batch', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const locks = new KeyedMutex();
+    // Full gates default to the `project` lock, which the stage takes once.
+    const r = timedRepo(
+      yaml([], [gate(log, 'p1', 500, 'parallel: true'), gate(log, 'p2', 150, 'parallel: true'), gate(log, 'p3', 300, 'parallel: true, lock: project'), gate(log, 's', 10)]),
+    );
+    const s = await init(r, { locks, maxParallel: 4 });
+    const waits: unknown[] = [];
+    const res = await s.run('g2', input(r, 'p1', { onLockWait: (w: unknown) => waits.push(w) }));
+    expect(res.map((x) => [x.gate, x.status])).toEqual([
+      ['p1', 'pass'],
+      ['p2', 'pass'],
+      ['p3', 'pass'],
+      ['s', 'pass'],
+    ]);
+    expect(overlaps(one(log, 'p1'), one(log, 'p2'))).toBe(true);
+    expect(overlaps(one(log, 'p1'), one(log, 'p3'))).toBe(true);
+    const batchEnd = Math.max(one(log, 'p1').end, one(log, 'p2').end, one(log, 'p3').end);
+    expect(one(log, 's').start).toBeGreaterThanOrEqual(batchEnd);
+    expect(waits).toEqual([]);
+    expect(locks.isHeld(gateLockKey('p1'))).toBe(false);
+    await s.dispose?.();
+  });
+
+  it('maxParallel bounds a batch', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const r = timedRepo(yaml([gate(log, 'a', 300, 'parallel: true'), gate(log, 'b', 300, 'parallel: true'), gate(log, 'c', 300, 'parallel: true')]));
+    const s = await init(r, { maxParallel: 2 });
+    await s.run('g1', input(r, undefined));
+    const [a, b, c] = ['a', 'b', 'c'].map((l) => one(log, l));
+    expect(overlaps(a!, b!)).toBe(true);
+    expect(c!.start).toBeGreaterThanOrEqual(Math.min(a!.end, b!.end));
+    await s.dispose?.();
+  });
+
+  it('abort stops every gate of a running parallel batch and the gates after it', async () => {
+    const log = join(tempDir(), 'log.txt');
+    const r = timedRepo(yaml([], [gate(log, 'a', 5000, 'parallel: true'), gate(log, 'b', 5000, 'parallel: true'), gate(log, 'c', 10)]));
+    const s = await init(r, { locks: new KeyedMutex() });
+    const stop = new AbortController();
+    const started = Date.now();
+    const pending = s.run('g2', input(r, 'p1', { signal: stop.signal }));
+    setTimeout(() => stop.abort(), 300);
+    const res = await pending;
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(res.map((x) => [x.gate, x.status, x.summary])).toEqual([
+      ['a', 'env_error', 'aborted'],
+      ['b', 'env_error', 'aborted'],
+      ['c', 'env_error', 'aborted'],
+    ]);
+    expect(spans(log).has('c')).toBe(false);
+    await s.dispose?.();
+  });
+
+  describe('cache (D-121f)', () => {
+    const runs = (log: string, label: string) => spans(log).get(label)?.length ?? 0;
+    const cachedRepo = (log: string, extra = 'cache_inputs: ["src/**"]', code = 0) =>
+      timedRepo(yaml([], [gate(log, 'g', 0, extra, code)]), { 'src/a.txt': 'a\n', 'docs/x.md': 'x\n' });
+
+    it('hit when inputs are unchanged; miss when a matching file changes; other files do not matter', async () => {
+      const log = join(tempDir(), 'log.txt');
+      const cache = new GateResultCache();
+      const r = cachedRepo(log);
+      const s = await init(r, { cache });
+      const first = (await s.run('g2', input(r, 'p1')))[0]!;
+      expect(first).toMatchObject({ gate: 'g', status: 'pass', cacheInputsKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      expect('cached' in first).toBe(false);
+      const second = (await s.run('g2', input(r, 'p1')))[0]!;
+      expect(second).toMatchObject({ status: 'pass', cached: true, cacheInputsKey: first.cacheInputsKey, scriptHash: first.scriptHash });
+      expect(runs(log, 'g')).toBe(1);
+
+      r.write('docs/x.md', 'changed\n');
+      expect((await s.run('g2', input(r, 'p1')))[0]!.cached).toBe(true);
+      expect(runs(log, 'g')).toBe(1);
+
+      r.write('src/a.txt', 'changed\n');
+      const third = (await s.run('g2', input(r, 'p1')))[0]!;
+      expect('cached' in third).toBe(false);
+      expect(third.cacheInputsKey).not.toBe(first.cacheInputsKey);
+      expect(runs(log, 'g')).toBe(2);
+      r.write('src/new.txt', 'n\n'); // a new matching file is an input change too
+      expect((await s.run('g2', input(r, 'p1')))[0]!.cached).toBeUndefined();
+      expect(runs(log, 'g')).toBe(3);
+
+      // Another session of the same project hits; another project or no project id does not.
+      const s2 = await init(r, { cache });
+      expect((await s2.run('g2', input(r, 'p1')))[0]!.cached).toBe(true);
+      expect((await s2.run('g2', input(r, 'p2')))[0]!.cached).toBeUndefined();
+      const noProject = (await s2.run('g2', input(r, undefined)))[0]!;
+      expect(noProject.cached).toBeUndefined();
+      expect(noProject.cacheInputsKey).toBeUndefined();
+      expect(runs(log, 'g')).toBe(5);
+      for (const x of [s, s2]) await x.dispose?.();
+    });
+
+    it('miss when the script or the args change', async () => {
+      const log = join(tempDir(), 'log.txt');
+      const cache = new GateResultCache();
+      const r = cachedRepo(log);
+      const s = await init(r, { cache });
+      await s.run('g2', input(r, 'p1'));
+      r.write('.aidev/gates/timed.mjs', `${TIMED_GATE}\n// edited\n`);
+      const s2 = await init(r, { cache });
+      expect((await s2.run('g2', input(r, 'p1')))[0]!.cached).toBeUndefined();
+      expect(runs(log, 'g')).toBe(2);
+      expect((await s2.run('g2', input(r, 'p1')))[0]!.cached).toBe(true);
+      r.write('.aidev/gates.yaml', yaml([], [gate(log, 'g', 1, 'cache_inputs: ["src/**"]')])); // args changed ("1" ms)
+      const s3 = await init(r, { cache });
+      expect((await s3.run('g2', input(r, 'p1')))[0]!.cached).toBeUndefined();
+      expect(runs(log, 'g')).toBe(3);
+      for (const x of [s, s2, s3]) await x.dispose?.();
+    });
+
+    it('a built-in gate caches when it declares cache_inputs; changing `with` is a miss', async () => {
+      const cache = new GateResultCache();
+      const builtinYaml = (allow: string) =>
+        `gates:\n  full:\n    - { name: scope, use: builtin/scope, with: { allow_write: ["${allow}"] }, cache_inputs: ["src/**"] }\n`;
+      const r = repo({ '.aidev/gates.yaml': builtinYaml('**'), 'src/a.txt': 'a\n' });
+      const s = await init(r, { cache });
+      expect((await s.run('g2', input(r, 'p1')))[0]).toMatchObject({ status: 'pass' });
+      expect((await s.run('g2', input(r, 'p1')))[0]!.cached).toBe(true);
+      r.write('.aidev/gates.yaml', builtinYaml('src/**'));
+      const s2 = await init(r, { cache });
+      const changed = (await s2.run('g2', input(r, 'p1')))[0]!;
+      expect(changed.status).toBe('pass');
+      expect(changed.cached).toBeUndefined();
+      for (const x of [s, s2]) await x.dispose?.();
+    });
+
+    it('fail and env_error are never cached; gates without cache_inputs never are', async () => {
+      const log = join(tempDir(), 'log.txt');
+      const cache = new GateResultCache();
+      for (const [code, status] of [
+        [1, 'fail'],
+        [2, 'env_error'],
+      ] as const) {
+        const r = cachedRepo(log, 'cache_inputs: ["src/**"]', code);
+        const s = await init(r, { cache });
+        const a = (await s.run('g2', input(r, 'p1')))[0]!;
+        const b = (await s.run('g2', input(r, 'p1')))[0]!;
+        expect([a.status, b.status]).toEqual([status, status]);
+        expect(b.cached).toBeUndefined();
+        await s.dispose?.();
+      }
+      expect(runs(log, 'g')).toBe(4);
+      expect(cache.size).toBe(0);
+      const plain = cachedRepo(log, '');
+      const s = await init(plain, { cache });
+      await s.run('g2', input(plain, 'p1'));
+      const again = (await s.run('g2', input(plain, 'p1')))[0]!;
+      expect(again.cached).toBeUndefined();
+      expect('cacheInputsKey' in again).toBe(false);
+      expect(runs(log, 'g')).toBe(6);
+      await s.dispose?.();
+    });
+
+    it('the cache is bounded (LRU)', () => {
+      const cache = new GateResultCache(2);
+      const pass = { gate: 'g', status: 'pass' as const, summary: '', findings: [] };
+      cache.set('p', 'k1', pass);
+      cache.set('p', 'k2', pass);
+      cache.get('p', 'k1');
+      cache.set('p', 'k3', pass);
+      expect(cache.size).toBe(2);
+      expect(cache.get('p', 'k2')).toBeUndefined();
+      expect(cache.get('p', 'k1')).toBeDefined();
+    });
   });
 });

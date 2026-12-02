@@ -213,6 +213,14 @@ describe('Orchestrator — other paths', () => {
     expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: 'usage limit reached' });
   });
 
+  it('model-unavailable error (prefix `model:`) → FAILED model_unavailable, detail keeps the model (B-003)', async () => {
+    const msg = 'model: codex: Project `proj_TEST` does not have access to model `gpt-5.4`';
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: { error: msg } } } });
+    const task = await h.run();
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable', endDetail: msg });
+    expect(task.endDetail).toContain('`gpt-5.4`');
+  });
+
   it('agent turn timeout → FAILED (D-18)', async () => {
     h = createHarness({ provider: { phases: { plan: { hang: true } } }, config: { agentTimeoutMs: 30 } });
     const task = await h.run();

@@ -2,6 +2,7 @@ import type { AuditLog } from '../audit/auditLog.js';
 import type { NewTaskInput, ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, SkillChoice } from '../decider/types.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
+import { MODEL_PREFIX } from '../providers/errors.js';
 import { isBlockedToolCall } from '../providers/g0.js';
 import type { AgentPhase } from '../providers/phase.js';
 import type { AgentEvent, AgentProvider } from '../providers/types.js';
@@ -756,7 +757,7 @@ export class Orchestrator {
           ctx.usage[role].inputTokens += event.inputTokens;
           ctx.usage[role].outputTokens += event.outputTokens;
         } else if (event.type === 'error') {
-          throw new TaskEnd('FAILED', 'agent_error', event.message);
+          throw new TaskEnd('FAILED', event.message.startsWith(MODEL_PREFIX) ? 'model_unavailable' : 'agent_error', event.message);
         } else if (event.type === 'done') {
           done = event;
         }

@@ -1077,3 +1077,130 @@ describe('use: builtin/<name> (B-041)', () => {
     expect(res.cases.map((c) => [c.kind, c.actual])).toEqual([['pass', 'pass'], ['fail', 'fail']]);
   });
 });
+
+describe('builtin/secrets (B-043)', () => {
+  const BASE = { 'src/a.ts': 'export const a = 1;\n', 'docs/readme.md': '# docs\n' };
+  const SECRETS = '{ name: gate, use: builtin/secrets }';
+  const KEY = `sk-${'abcDEF0123'.repeat(3)}`;
+
+  it('fails on an added secret, points at the file and line, and never prints the value', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/a.ts': `export const a = 1;\nexport const k = "${KEY}";\n` });
+    const res = await t.gate(SECRETS);
+    expect(res.status).toBe('fail');
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]).toMatchObject({ file: 'src/a.ts', line: 2, severity: 'critical' });
+    expect(JSON.stringify(res)).not.toContain(KEY);
+    expect(JSON.stringify(res)).not.toContain('abcDEF0123');
+  });
+
+  it('detects a credential assignment with a high-entropy value, without echoing it', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/a.ts': 'const password = "Zx9qLm2Vb7Nk4Tw8";\n' });
+    const res = await t.gate(SECRETS);
+    expect(res.status).toBe('fail');
+    expect(JSON.stringify(res)).not.toContain('Zx9qLm2Vb7Nk4Tw8');
+  });
+
+  it('passes on ordinary code that merely mentions tokens and passwords', async () => {
+    const t = taskRepo(BASE);
+    t.change({
+      'src/a.ts': [
+        'const token: string = readToken();',
+        'const schema = { password: z.string().min(8) };',
+        'const apiKey = process.env.OPENAI_API_KEY_1;',
+        'const secret = "changeme";',
+        '',
+      ].join('\n'),
+    });
+    expect(await t.gate(SECRETS)).toMatchObject({ status: 'pass', findings: [] });
+  });
+
+  it('only looks at added lines: a secret that was already committed is not reported', async () => {
+    const t = taskRepo({ ...BASE, 'src/old.ts': `export const k = "${KEY}";\n` });
+    t.change({ 'src/old.ts': `export const k = "${KEY}";\nexport const n = 1;\n` });
+    expect((await t.gate(SECRETS)).status).toBe('pass');
+  });
+
+  it('`ignore` skips matching files', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'test/fixtures/key.txt': `${KEY}\n` });
+    expect((await t.gate(SECRETS)).status).toBe('fail');
+    expect((await t.gate('{ name: gate, use: builtin/secrets, with: { ignore: ["test/fixtures/**"] } }')).status).toBe('pass');
+  });
+});
+
+describe('builtin/md-links (B-043)', () => {
+  const BASE = { 'docs/a.md': '# a\n', 'docs/dir/b.md': '# b\n', 'src/x.ts': 'x\n' };
+  const LINKS = '{ name: gate, use: builtin/md-links }';
+
+  it('fails on a relative link to a missing file, with file and line', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'docs/new.md': '# new\n\nSee [b](dir/b.md) and [gone](missing.md#top).\n' });
+    const res = await t.gate(LINKS);
+    expect(res.status).toBe('fail');
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]).toMatchObject({ file: 'docs/new.md', line: 3, severity: 'major' });
+    expect(res.findings[0]!.message).toContain('docs/missing.md');
+  });
+
+  it('passes when links resolve (files, directories, anchors, ../), and skips URLs, mailto, code and root links', async () => {
+    const t = taskRepo(BASE);
+    t.change({
+      'docs/new.md': [
+        '[a](a.md) [b](./dir/b.md#sec) [src](../src/x.ts) [dir](dir/) [anchor](#here)',
+        '[web](https://example.com/nope) [mail](mailto:a@b.c) [root](/not/checked.md)',
+        '`[inline](nothing.md)`',
+        '```',
+        '[fenced](nothing.md)',
+        '```',
+        '![img](<dir/b.md> "title")',
+        '[ref]: a.md',
+        '',
+      ].join('\n'),
+    });
+    expect(await t.gate(LINKS)).toMatchObject({ status: 'pass', findings: [] });
+  });
+
+  it('ignores non-Markdown files and deleted Markdown files; a link out of the repository fails', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/y.ts': '// [x](missing.md)\n', 'docs/a.md': null });
+    expect((await t.gate(LINKS)).status).toBe('pass');
+    t.change({ 'docs/up.md': '[x](../../outside.md)\n' });
+    const res = await t.gate(LINKS);
+    expect(res.status).toBe('fail');
+    expect(res.findings[0]!.message).toContain('outside the repository');
+  });
+});
+
+describe('builtin/todo-left (B-043)', () => {
+  const BASE = { 'src/a.ts': '// TODO: old one\nexport const a = 1;\n' };
+  const TODO = '{ name: gate, use: builtin/todo-left }';
+
+  it('fails on a newly added TODO/FIXME with file and line', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/a.ts': '// TODO: old one\nexport const a = 1;\n// FIXME later\n' });
+    const res = await t.gate(TODO);
+    expect(res.status).toBe('fail');
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]).toMatchObject({ file: 'src/a.ts', line: 3, severity: 'major' });
+  });
+
+  it('passes when only pre-existing TODOs remain, or when nothing changed', async () => {
+    const t = taskRepo(BASE);
+    expect((await t.gate(TODO)).status).toBe('pass');
+    t.change({ 'src/a.ts': '// TODO: old one\nexport const a = 2;\n' });
+    expect((await t.gate(TODO)).status).toBe('pass');
+  });
+
+  it('`allow_with_issue` accepts TODO(#12) / TODO(B-041) but not a bare TODO; words like TODOS are ignored', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/a.ts': '// TODO: old one\n// TODO(#12) ok\n// FIXME(B-041): ok\n// TODOS are fine\n' });
+    expect((await t.gate(TODO)).findings.map((f) => f.line)).toEqual([2, 3]);
+    const allow = '{ name: gate, use: builtin/todo-left, with: { allow_with_issue: true } }';
+    expect((await t.gate(allow)).status).toBe('pass');
+    t.change({ 'src/b.ts': '// TODO fix\n' });
+    const res = await t.gate(allow);
+    expect(res.findings.map((f) => f.file)).toEqual(['src/b.ts']);
+  });
+});

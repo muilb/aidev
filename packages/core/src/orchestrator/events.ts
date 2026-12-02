@@ -92,3 +92,20 @@ export type OrchestratorEventBody =
 export type OrchestratorEvent = OrchestratorEventBody & { auditId: number; ts: string };
 
 export type OrchestratorListener = (event: OrchestratorEvent) => void;
+
+/** Scheduler occupancy (B-026): running tasks, the `maxParallel` limit, tasks waiting in the queue. */
+export interface SlotsView {
+  running: number;
+  max: number;
+  queued: number;
+}
+
+/**
+ * Emitted to Orchestrator.subscribeSlots listeners when SlotsView changes (B-026). Not a task event:
+ * never written to the audit log and not sent to `subscribe` listeners.
+ */
+export interface SlotsChangedEvent extends SlotsView {
+  type: 'slots_changed';
+}
+
+export type SlotsListener = (event: SlotsChangedEvent) => void;

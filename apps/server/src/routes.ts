@@ -60,7 +60,7 @@ const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -429,8 +429,17 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
         if (LIST_EVENTS.has(e.type)) sse.send({ data: { type: e.type, taskId: e.taskId } });
       }),
     );
+    // B-026: scheduler occupancy, `{type: 'slots_changed', running, max, queued}` (no taskId).
+    sse.onClose(
+      orchestrator.subscribeSlots((e) => {
+        if (LIST_EVENTS.has(e.type)) sse.send({ data: e });
+      }),
+    );
     sse.send({ data: { type: 'hello' } });
   });
+
+  /** B-026: `{running, max, queued}` — tasks running, the maxParallel setting, tasks waiting in the queue. */
+  app.get('/api/slots', async () => orchestrator.slots());
 
   // ------------------------------------------------------------ audit
 
@@ -497,6 +506,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (r.error) throw new HttpError(400, r.error);
     const next = settings.update(r.value!);
     orchestrator.setDefaultMaxIterations(next.defaultMaxIterations);
+    orchestrator.setLimits({ maxParallel: next.maxParallel, maxPerProject: next.maxPerProject, providerConcurrency: next.providerConcurrency });
     return settingsView();
   });
 

@@ -66,7 +66,8 @@ export interface TaskView extends Task {
 }
 
 export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined }): Promise<TaskView> {
-  const p = orch.pendingApproval();
+  // B-025: several tasks can wait for an approval at the same time.
+  const p = orch.pendingApprovals().find((a) => a.taskId === task.id);
   let effective = task.maxIterations ?? undefined;
   if (effective === undefined) {
     try {
@@ -84,7 +85,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     ...task,
     projectName: project?.name ?? null,
     projectPath: project?.path ?? null,
-    pendingApproval: p && p.taskId === task.id ? p.kind : null,
+    pendingApproval: p ? p.kind : null,
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env),

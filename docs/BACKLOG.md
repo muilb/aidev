@@ -83,7 +83,7 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-045 | Tự kiểm tra gate trên fixture (runner + API) | M5 | M | B-039 | done |
 | B-046 | Thống kê gate từ audit: lịch sử, flaky, chưa từng fail | M5 | M | — | done |
 | B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | done |
-| B-047b | `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy | M5 | S | B-047 | todo |
+| B-047b | `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy | M5 | S | B-047 | done |
 | B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | todo |
 | B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | todo |
 | B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | todo |

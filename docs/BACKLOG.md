@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-98**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-100**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -50,7 +50,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | todo |
 | B-013 | `lib/timeline.ts`: gom event thành turn | M2 | M | — | done |
 | B-014 | Web: turn thu gọn + gate dạng chip | M2 | M | B-013 | done |
-| B-015 | `GET /api/tasks/:id/summary` | M2 | M | — | todo |
+| B-015 | `GET /api/tasks/:id/summary` | M2 | M | — | done |
 | B-016 | Web: stepper + thanh trên của Session detail | M2 | M | B-015 | todo |
 | B-017 | Web: inspector (Diff / Plan / Gates / Review / Logs) | M2 | M | B-014, B-016 | todo |
 | B-018 | Nền cho resume: lưu baseline gate + session id, mở state machine | M2 | M | — | todo |
@@ -81,7 +81,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-043 | Gate có sẵn: `secrets`, `md-links`, `todo-left` | M5 | M | B-041 | todo |
 | B-044 | Gate: `lock:` có tên, `parallel: true`, cache theo `cache_key` | M5 | M | B-038, B-027 | todo |
 | B-045 | Tự kiểm tra gate trên fixture (runner + API) | M5 | M | B-039 | todo |
-| B-046 | Thống kê gate từ audit: lịch sử, flaky, chưa từng fail | M5 | M | — | todo |
+| B-046 | Thống kê gate từ audit: lịch sử, flaky, chưa từng fail | M5 | M | — | done |
 | B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | todo |
 | B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | todo |
 | B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | todo |

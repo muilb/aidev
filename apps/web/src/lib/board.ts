@@ -60,7 +60,7 @@ export interface BoardData {
 }
 
 /** SSE event types after which the board is refetched (locks have no event: the page also polls). */
-export const BOARD_EVENT_TYPES: readonly string[] = ['task_state', 'awaiting_approval', 'approval', 'overlap_detected', 'slots_changed', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided'];
+export const BOARD_EVENT_TYPES: readonly string[] = ['task_state', 'awaiting_approval', 'approval', 'overlap_detected', 'slots_changed', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'handoff_proposed', 'handoff_applied'];
 
 export function isBoardEvent(ev: { type?: unknown } | null | undefined): boolean {
   return typeof ev?.type === 'string' && BOARD_EVENT_TYPES.includes(ev.type);
@@ -134,7 +134,7 @@ export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source.replace(/_/g, ' ').toUpperCase();
 }
 
-export type DecideAction = 'sequence' | 'stack' | 'ignore';
+export type DecideAction = 'sequence' | 'stack' | 'ignore' | 'approve' | 'reject';
 
 export interface EventButton {
   action: DecideAction;
@@ -143,8 +143,17 @@ export interface EventButton {
   choosesFirst: boolean;
 }
 
-/** Decision buttons of an event. Only `overlap` is decidable (D-137); sequence/stack need exactly two sessions. */
+/**
+ * Decision buttons of an event: `overlap` (D-137; sequence/stack need exactly two sessions) and `handoff` (B-060: the
+ * finding goes into the next implement prompt of the receiving session only when approved).
+ */
 export function eventButtons(e: Pick<BoardEvent, 'kind' | 'taskIds'>): EventButton[] {
+  if (e.kind === 'handoff') {
+    return [
+      { action: 'approve', label: 'Approve', choosesFirst: false },
+      { action: 'reject', label: 'Reject', choosesFirst: false },
+    ];
+  }
   if (e.kind !== 'overlap') return [];
   const two = e.taskIds.length === 2;
   return [
@@ -165,7 +174,25 @@ export function overlapFiles(payload: unknown): string[] {
 }
 
 export function eventTitle(e: Pick<BoardEvent, 'kind'>): string {
-  return e.kind === 'overlap' ? 'Overlap' : e.kind;
+  return e.kind === 'overlap' ? 'Overlap' : e.kind === 'handoff' ? 'Handoff' : e.kind;
+}
+
+/** Findings of a handoff payload as `file:line message` lines (empty for other kinds / malformed payloads). */
+export function handoffFindings(payload: unknown): string[] {
+  const f = (payload as { findings?: unknown } | null | undefined)?.findings;
+  if (!Array.isArray(f)) return [];
+  return f.flatMap((x) => {
+    const o = x as { file?: unknown; line?: unknown; message?: unknown } | null;
+    if (!o || typeof o.message !== 'string') return [];
+    const loc = typeof o.file === 'string' && o.file ? `${o.file}${typeof o.line === 'number' && o.line ? `:${o.line}` : ''} ` : '';
+    return [`${loc}${o.message}`];
+  });
+}
+
+/** Who reports to whom: `#from → #to` of a handoff payload, using the board's sessions; null when the payload has no from/to. */
+export function handoffDirection(payload: unknown, sessions: readonly Pick<BoardSession, 'taskId' | 'seq'>[]): string | null {
+  const p = payload as { from?: unknown; to?: unknown } | null | undefined;
+  return typeof p?.from === 'string' && typeof p?.to === 'string' ? `${taskRef(p.from, sessions)} → ${taskRef(p.to, sessions)}` : null;
 }
 
 /** `#seq` of a task id, from the board's sessions; the short id when the session is not on the board any more. */
@@ -181,7 +208,7 @@ export function firstOptions(taskIds: readonly string[], sessions: readonly Pick
 
 /** Body of POST /api/cross-events/:id/decide (`first` only when chosen). */
 export function decideBody(action: DecideAction, first: string): { action: DecideAction; first?: string } {
-  return action !== 'ignore' && first ? { action, first } : { action };
+  return (action === 'sequence' || action === 'stack') && first ? { action, first } : { action };
 }
 
 export interface DecideFailure {

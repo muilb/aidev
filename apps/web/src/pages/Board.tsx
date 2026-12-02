@@ -13,6 +13,8 @@ import {
   logLine,
   lockText,
   overlapFiles,
+  handoffFindings,
+  handoffDirection,
   sessionGroup,
   sessionLabels,
   sortSessions,
@@ -69,6 +71,8 @@ function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions: BoardS
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<DecideFailure>();
   const files = overlapFiles(e.payload);
+  const findings = handoffFindings(e.payload);
+  const direction = handoffDirection(e.payload, sessions);
   const decide = async (action: DecideAction) => {
     setBusy(true);
     setFailure(undefined);
@@ -89,8 +93,15 @@ function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions: BoardS
           {sourceLabel(e.source)}
         </span>
         <strong>{eventTitle(e)}</strong>
-        <span className="muted small">{e.taskIds.map((id) => taskRef(id, sessions)).join(' + ')}</span>
+        <span className="muted small">{direction ?? e.taskIds.map((id) => taskRef(id, sessions)).join(' + ')}</span>
       </div>
+      {findings.length > 0 && (
+        <ul className="board-event-findings small" data-testid="board-event-findings">
+          {findings.map((f, i) => (
+            <li key={i}>{f}</li>
+          ))}
+        </ul>
+      )}
       {files.length > 0 && (
         <ul className="board-event-files mono small" data-testid="board-event-files">
           {files.map((f) => (

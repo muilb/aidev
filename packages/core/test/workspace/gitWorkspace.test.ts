@@ -556,52 +556,74 @@ describe('GitWorkspace lock retry (B-027)', () => {
 describe('GitWorkspace base sync (B-059)', () => {
   /** Commit `files` on the checked-out branch of `repo` (the base moving forward). */
   function advanceMain(repo: string, files: Record<string, string>, msg = 'upstream'): string {
-    for (const [f, c] of Object.entries(files)) writeFileSync(join(repo, f), c);
+    for (const [f, c] of Object.entries(files)) {
+      mkdirSync(join(repo, f, '..'), { recursive: true });
+      writeFileSync(join(repo, f), c);
+    }
     sh(repo, 'add', '-A');
     sh(repo, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', msg);
     return sh(repo, 'rev-parse', 'HEAD');
   }
 
-  it('baseAdvanced: null until the base branch moves forward; only forward moves count', async () => {
-    const { home, repo } = setup();
-    const ws = new GitWorkspace({ home });
-    const h = await ws.create({ taskId: 'b1', repoPath: repo });
-    expect(h.baseBranch).toBe('main');
-    expect(await ws.baseAdvanced(h)).toBeNull();
-    const tip = advanceMain(repo, { 'c.txt': 'c\n' });
-    expect(await ws.baseAdvanced(h)).toEqual({ from: h.baseRef, to: tip, branch: 'main' });
-    // A branch tip that does not contain baseRef is not a forward move.
-    sh(repo, 'checkout', '-q', '--orphan', 'other');
-    sh(repo, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', 'orphan', '--allow-empty');
-    expect(await ws.baseAdvanced(h, { branch: 'other' })).toBeNull();
-    expect(await ws.baseAdvanced(h, { branch: '--upload-pack=x' })).toBeNull();
-    expect(await ws.baseAdvanced(h, { branch: 'missing' })).toBeNull();
-    // No remote: fetch does nothing and does not fail.
-    expect(await ws.fetchBase(h)).toEqual({ fetched: false });
-  });
-
-  it('fetchBase reads the remote base; a broken remote is reported, not thrown', async () => {
-    const { home, repo } = setup();
+  /** `repo` gets a local bare remote `origin` with its main; returns a clone that "someone else" pushes from. */
+  function withRemote(repo: string): { bare: string; other: string } {
     const bare = tempDir('aidev-ws-bare-');
     const other = tempDir('aidev-ws-clone-');
     dirs.push(bare, other);
     sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     sh(repo, 'push', '-q', 'origin', 'main');
-    const ws = new GitWorkspace({ home });
-    const h = await ws.create({ taskId: 'b2', repoPath: repo });
-    // Someone else pushes to the remote's main; the local main does not move.
     rmSync(other, { recursive: true, force: true });
     execFileSync('git', ['clone', '-q', '-b', 'main', bare, other]);
+    return { bare, other };
+  }
+
+  /** What an agent could do with plain git: a hand-made commit (`commit-tree`) whose tree drops `a.txt`, put on `ref`. */
+  function forge(cwd: string, ref: string): string {
+    const tree = execFileSync('git', ['mktree'], { cwd, encoding: 'utf8', input: '' }).trim();
+    const sha = execFileSync('git', ['-c', 'user.name=A', '-c', 'user.email=a@e.com', 'commit-tree', tree, '-p', 'HEAD', '-m', 'forged'], { cwd, encoding: 'utf8', input: '' }).trim();
+    sh(cwd, 'update-ref', ref, sha);
+    return sha;
+  }
+
+  it('never trusts local refs: no remote → no_remote even though the local base branch moved', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b1', repoPath: repo });
+    expect(h.baseBranch).toBe('main');
+    advanceMain(repo, { 'c.txt': 'c\n' });
+    forge(h.cwd, 'refs/heads/main');
+    expect(await ws.baseAdvanced(h)).toMatchObject({ advanced: false, reason: 'no_remote' });
+    expect(await ws.baseAdvanced(h, { branch: '--upload-pack=x' })).toMatchObject({ advanced: false, reason: 'unknown_branch' });
+  });
+
+  it('baseAdvanced takes only the tip it just fetched: forged local / remote-tracking refs are ignored, the harness ref is removed', async () => {
+    const { home, repo } = setup();
+    const { bare, other } = withRemote(repo);
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b2', repoPath: repo });
+    // The agent forges a "new base" that deletes a.txt and points the base refs at it.
+    const forged = forge(h.cwd, 'refs/heads/main');
+    sh(h.cwd, 'update-ref', 'refs/remotes/origin/main', forged);
+    expect(await ws.baseAdvanced(h)).toEqual({ advanced: false, reason: 'up_to_date' });
+    // Someone else pushes to the remote's main: that tip, and only that, is the new base.
     const tip = advanceMain(other, { 'r.txt': 'remote\n' });
     sh(other, 'push', '-q', 'origin', 'main');
-    expect(await ws.baseAdvanced(h)).toBeNull();
-    expect(await ws.fetchBase(h)).toEqual({ fetched: true });
-    expect(await ws.baseAdvanced(h)).toEqual({ from: h.baseRef, to: tip, branch: 'main' });
+    sh(h.cwd, 'update-ref', 'refs/remotes/origin/main', forged);
+    expect(await ws.baseAdvanced(h)).toEqual({ advanced: true, from: h.baseRef, to: tip, branch: 'main' });
+    expect(execFileSync('git', ['for-each-ref', 'refs/aidev/'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('');
+    expect(await ws.filesBetween(h, h.baseRef, tip)).toEqual(['r.txt']);
+    expect(await ws.checkForward(h, tip)).toBe('ok');
+    // A branch on the remote that does not contain the base is not a forward move; a missing one is unknown.
+    sh(other, 'checkout', '-q', '--orphan', 'other');
+    sh(other, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', 'orphan', '--allow-empty');
+    sh(other, 'push', '-q', 'origin', 'other');
+    expect(await ws.baseAdvanced(h, { branch: 'other' })).toEqual({ advanced: false, reason: 'diverged' });
+    expect(await ws.baseAdvanced(h, { branch: 'missing' })).toMatchObject({ advanced: false, reason: 'unknown_branch' });
     sh(repo, 'remote', 'set-url', 'origin', join(bare, 'gone'));
-    const r = await ws.fetchBase(h);
-    expect(r.fetched).toBe(false);
-    expect(r.error).toBeTruthy();
+    const r = await ws.baseAdvanced(h);
+    expect(r).toMatchObject({ advanced: false, reason: 'fetch_failed' });
+    expect((r as { detail?: string }).detail).toBeTruthy();
   });
 
   it('rebase (clean): the task commits move onto the new base; D-88 holds for the new base', async () => {
@@ -611,8 +633,9 @@ describe('GitWorkspace base sync (B-059)', () => {
     writeFileSync(join(h.cwd, 'mine.txt'), 'task\n');
     await ws.commit(h, 'task work');
     const tip = advanceMain(repo, { 'c.txt': 'upstream\n' });
-    const adv = await ws.baseAdvanced(h);
-    const r = await ws.rebase(h, adv!.to);
+    expect(await ws.checkForward(h, tip)).toBe('ok');
+    expect(await ws.containsCommit(h, tip)).toBe(false);
+    const r = await ws.rebase(h, tip);
     expect(r).toEqual({ ok: true, newBaseRef: tip, head: sh(h.cwd, 'rev-parse', 'HEAD') });
     expect(readFileSync(join(h.cwd, 'c.txt'), 'utf8')).toBe('upstream\n');
     expect(readFileSync(join(h.cwd, 'mine.txt'), 'utf8')).toBe('task\n');
@@ -623,7 +646,8 @@ describe('GitWorkspace base sync (B-059)', () => {
     await expect(ws.open(moved)).resolves.toBeTruthy();
     writeFileSync(join(h.cwd, 'more.txt'), 'x\n');
     expect((await ws.commit(moved, 'more')).sha).toBeTruthy();
-    expect(await ws.baseAdvanced(moved)).toBeNull();
+    expect(await ws.containsCommit(moved, tip)).toBe(true);
+    expect(await ws.checkForward(moved, tip)).toBe('up_to_date');
   });
 
   it('rebase (conflict): aborted, worktree and HEAD unchanged, conflicting files reported', async () => {
@@ -643,6 +667,25 @@ describe('GitWorkspace base sync (B-059)', () => {
     await expect(ws.open(h)).resolves.toBeTruthy(); // D-88 still holds for the old base
   });
 
+  it('rebase refused without a conflict (a stale index.lock): git message returned, nothing changed, no rebase left', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b6', repoPath: repo });
+    writeFileSync(join(h.cwd, 'mine.txt'), 'task\n');
+    await ws.commit(h, 'task work');
+    const tip = advanceMain(repo, { 'c.txt': 'upstream\n' });
+    const head = sh(h.cwd, 'rev-parse', 'HEAD');
+    const lock = resolve(h.cwd, sh(h.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    writeFileSync(lock, '');
+    const r = await ws.rebase(h, tip);
+    rmSync(lock);
+    expect(r).toMatchObject({ ok: false, conflict: false, files: [] });
+    expect((r as { error: string }).error).toMatch(/index\.lock/);
+    expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(head);
+    expect(sh(h.cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/aidev/b6');
+    expect(sh(h.cwd, 'status', '--porcelain')).toBe('');
+  });
+
   it('rebase refuses a dirty tree; withCheckout gives a temporary checkout of a commit and removes it', async () => {
     const { home, repo } = setup();
     const ws = new GitWorkspace({ home });
@@ -658,5 +701,19 @@ describe('GitWorkspace base sync (B-059)', () => {
     expect(out).toBe('new\n');
     expect(existsSync(seen)).toBe(false);
     expect(sh(repo, 'worktree', 'list').includes(seen)).toBe(false);
+  });
+
+  it('withCheckout removes checkouts orphaned by a crash (first use after start)', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b7', repoPath: repo });
+    const orphan = join(home, 'worktrees', '.checkout-b7-crashed');
+    sh(repo, 'worktree', 'add', '-q', '--detach', orphan, 'HEAD');
+    expect(sh(repo, 'worktree', 'list')).toContain('.checkout-b7-crashed');
+    const fresh = new GitWorkspace({ home }); // a restarted server
+    expect(await fresh.withCheckout(h, 'HEAD', async (cwd) => existsSync(join(cwd, 'a.txt')))).toBe(true);
+    expect(existsSync(orphan)).toBe(false);
+    expect(sh(repo, 'worktree', 'list')).not.toContain('.checkout-');
+    expect(existsSync(h.cwd)).toBe(true); // task worktrees are untouched
   });
 });

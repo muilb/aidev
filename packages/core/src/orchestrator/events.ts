@@ -124,19 +124,42 @@ export type OrchestratorEventBody =
   /** B-058: the user decided an open cross-session event (recorded on each task it involves). */
   | { type: 'cross_event_decided'; taskId: string; crossEventId: number; kind: string; action: CrossEventAction; taskIds: string[]; first?: string }
   /**
+   * B-060: a review finding of task `from` (session #`fromSeq`) is in a file that this task also changed; proposed to the
+   * user as a `handoff` cross event (`crossEventId`), nothing is sent to this task until it is approved.
+   */
+  | { type: 'handoff_proposed'; taskId: string; from: string; fromSeq: number | null; crossEventId: number; files: string[]; findingCount: number }
+  /** B-060: an approved handoff was put into this task's implement prompt (once; `findingCount` findings from session #`fromSeq`). */
+  | { type: 'handoff_applied'; taskId: string; from: string; fromSeq: number | null; crossEventId: number; findingCount: number; iteration?: number }
+  /**
    * B-063: the user decided a coordinator proposal (actor `user`; recorded on the coordinator task and on every task
    * it created or changed). `fail` = the stored payload was invalid / could not be applied; `reason` then says why.
    */
   | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string }
-  /** B-059: the user asked to sync the task onto its advanced base (`POST /api/tasks/:id/sync-base`); applied at the next eligible step boundary. */
-  | { type: 'base_sync_requested'; taskId: string; from: string; to: string; branch: string }
+  /**
+   * B-059: the user asked to sync the task onto its advanced base (`POST /api/tasks/:id/sync-base`); applied at the next
+   * eligible step boundary. `to` is the tip the harness just fetched (or, stacked on A, A's last audited commit).
+   * `confirmedFiles`: test files / `.aidev/**` changed in `from..to` that the user confirmed (`{confirm: true}`).
+   */
+  | { type: 'base_sync_requested'; taskId: string; from: string; to: string; branch: string; confirmedFiles?: string[] }
+  /**
+   * B-059: recorded right before the harness rebase. Until a `base_rebased`, `base_rebase_conflict` or
+   * `base_rebase_failed` follows, the sync is open: a resume finishes it (or is blocked `base_sync_incomplete`).
+   */
+  | { type: 'base_sync_pending'; taskId: string; from: string; to: string; branch: string; iteration: number; confirmedFiles?: string[] }
   /**
    * B-059: the harness rebased the task branch from base `from` onto `to` (new HEAD `head`); `tasks.base_ref` and the
-   * gate baseline (captured on `to`) were replaced. `iteration` = the current round (not incremented).
+   * gate baseline (captured on `to`) were replaced. `iteration` = the current round (not incremented). `recovered`: the
+   * rebase happened in an earlier run that ended before this was stored; the resume finished it.
    */
-  | { type: 'base_rebased'; taskId: string; from: string; to: string; head: string; branch: string; iteration: number }
+  | { type: 'base_rebased'; taskId: string; from: string; to: string; head: string; branch: string; iteration: number; confirmedFiles?: string[]; recovered?: true }
   /** B-059: the rebase onto `to` conflicted in `files`; it was aborted (worktree unchanged) and the round failed with them as findings. */
   | { type: 'base_rebase_conflict'; taskId: string; from: string; to: string; files: string[]; branch: string; iteration: number }
+  /**
+   * B-059: the sync onto `to` was not applied, nothing changed: git refused the rebase without conflicts (`error` = its
+   * message; the round failed with it as finding), the base was no longer ahead, or a resume found the earlier run
+   * ended before the rebase (`recovered`).
+   */
+  | { type: 'base_rebase_failed'; taskId: string; from: string; to: string; branch: string; iteration: number; error: string; recovered?: true }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }
@@ -157,7 +180,8 @@ export interface WaitingOn {
 }
 
 /** How the user handles a cross-session event (B-058). */
-export type CrossEventAction = 'sequence' | 'stack' | 'ignore';
+/** `approve` / `reject` are for `handoff` events (B-060); the others for `overlap`. */
+export type CrossEventAction = 'sequence' | 'stack' | 'ignore' | 'approve' | 'reject';
 
 export type OrchestratorEvent = OrchestratorEventBody & { auditId: number; ts: string };
 

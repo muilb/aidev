@@ -7,6 +7,8 @@ import {
   describeDecideError,
   eventButtons,
   firstOptions,
+  handoffDirection,
+  handoffFindings,
   isBoardEvent,
   lockText,
   logLine,
@@ -85,6 +87,19 @@ describe('events', () => {
     expect(eventButtons({ kind: 'overlap', taskIds: ['a', 'b'] }).map((b) => b.action)).toEqual(['sequence', 'stack', 'ignore']);
     expect(eventButtons({ kind: 'overlap', taskIds: ['a', 'b', 'c'] }).map((b) => b.action)).toEqual(['ignore']);
     expect(eventButtons({ kind: 'base_moved', taskIds: ['a'] })).toEqual([]);
+  });
+  it('handoff: approve / reject buttons, findings, direction, decide body without `first`', () => {
+    expect(eventButtons({ kind: 'handoff', taskIds: ['a', 'b'] }).map((b) => [b.action, b.choosesFirst])).toEqual([
+      ['approve', false],
+      ['reject', false],
+    ]);
+    const payload = { from: 'ta', to: 'tb', findings: [{ file: 'api.ts', line: 3, message: 'null check' }, { file: '', line: 0, message: 'general' }, { nope: 1 }] };
+    expect(handoffFindings(payload)).toEqual(['api.ts:3 null check', 'general']);
+    expect(handoffFindings(null)).toEqual([]);
+    expect(handoffDirection(payload, [{ taskId: 'ta', seq: 1 }, { taskId: 'tb', seq: 2 }])).toBe('#1 → #2');
+    expect(handoffDirection({}, [])).toBeNull();
+    expect(decideBody('approve', 'ta')).toEqual({ action: 'approve' });
+    expect(sourceLabel('harness_detected')).toBe('HARNESS DETECTED');
   });
   it('overlap files, refs, first options, decide body', () => {
     expect(overlapFiles({ files: ['a.ts', 3, 'b.ts'] })).toEqual(['a.ts', 'b.ts']);

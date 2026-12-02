@@ -48,12 +48,32 @@ export interface PullRequestResult {
 export interface BaseAdvance {
   from: string;
   to: string;
-  /** The branch whose tip `to` is (`refs/heads/<branch>`, or its remote-tracking ref when that is further ahead). */
+  /** The branch whose freshly fetched tip `to` is. */
   branch: string;
 }
 
-/** B-059: outcome of a harness rebase. A conflict leaves the worktree exactly as it was (the rebase was aborted). */
-export type RebaseResult = { ok: true; newBaseRef: string; head: string } | { ok: false; conflict: true; files: string[] };
+/**
+ * B-059: why a base is not synced. `no_remote`: the repo has no remote (local refs are writable by the agent, so they
+ * are never trusted); `fetch_failed`: the fetch of the base branch failed (`detail`); `unknown_branch`: no / unsafe /
+ * missing branch on the remote; `up_to_date`: the tip is the base or already in the task branch; `diverged`: the tip
+ * does not contain the task's base (not a forward move); `fetch_disabled`: the caller asked not to fetch;
+ * `stack_base_running`: the task this one is stacked on is still running or queued; `no_commit`: it has no audited
+ * commit yet.
+ */
+export type BaseSyncReason = 'no_remote' | 'fetch_failed' | 'unknown_branch' | 'up_to_date' | 'diverged' | 'fetch_disabled' | 'stack_base_running' | 'no_commit';
+
+/** B-059: outcome of Workspace.baseAdvanced. */
+export type BaseProbe = ({ advanced: true } & BaseAdvance) | { advanced: false; reason: BaseSyncReason; detail?: string };
+
+/**
+ * B-059: outcome of a harness rebase. A conflict leaves the worktree exactly as it was (the rebase was aborted);
+ * `conflict: false` = the rebase failed without conflicting paths and never started (no rebase in progress, HEAD
+ * unchanged); `error` is git's own message.
+ */
+export type RebaseResult =
+  | { ok: true; newBaseRef: string; head: string }
+  | { ok: false; conflict: true; files: string[] }
+  | { ok: false; conflict: false; files: []; error: string };
 
 /** Optional per-call options; `signal` is aborted when the user stops the task. */
 export interface WorkspaceCallOptions {
@@ -77,14 +97,22 @@ export interface Workspace {
    */
   readBaseFile?(handle: WorkspaceHandle, path: string, opts?: WorkspaceCallOptions): Promise<string | null>;
   /**
-   * B-059: has the base moved forward? Compares `handle.baseRef` with the tip of `branch` (default `handle.baseBranch`;
-   * a stacked task passes `aidev/<A>`) and of its remote-tracking ref, whichever is further ahead. Only a forward move
-   * counts: the tip must contain baseRef and must not already be contained in the task's HEAD. Null otherwise, and
-   * when the branch is unknown. Never fetches.
+   * B-059: has the base moved forward? Fetches `branch` (default `handle.baseBranch`) from the repo's remote into a
+   * ref only the harness writes (`refs/aidev/sync/<taskId>`, removed again) and compares that freshly fetched tip
+   * with `handle.baseRef` (`checkForward`). Existing local and remote-tracking refs are never read: the agent's
+   * worktree shares them. No remote or a failed fetch → `{advanced: false, reason}`. Errors are returned, not thrown.
    */
-  baseAdvanced?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseAdvance | null>;
-  /** B-059: `git fetch` the base branch from the remote (if any) into its remote-tracking ref. Errors are returned, not thrown. */
-  fetchBase?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<{ fetched: boolean; error?: string }>;
+  baseAdvanced?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseProbe>;
+  /**
+   * B-059: is commit `to` a forward move of the task's base? `ok` = it contains `handle.baseRef` and is not already
+   * contained in HEAD; `up_to_date` = it is the base or in HEAD; `diverged` = it does not contain the base;
+   * `unknown_commit` = no such commit.
+   */
+  checkForward?(handle: WorkspaceHandle, to: string, opts?: WorkspaceCallOptions): Promise<'ok' | 'up_to_date' | 'diverged' | 'unknown_commit'>;
+  /** B-059: commit `sha` is HEAD or an ancestor of it (false for an unknown commit). */
+  containsCommit?(handle: WorkspaceHandle, sha: string, opts?: WorkspaceCallOptions): Promise<boolean>;
+  /** B-059: paths changed between two commits (`git diff --name-only --no-renames from to`), sorted. */
+  filesBetween?(handle: WorkspaceHandle, from: string, to: string, opts?: WorkspaceCallOptions): Promise<string[]>;
   /**
    * B-059: harness rebase (never the agent) of the task branch from `handle.baseRef` onto `onto`
    * (`git rebase --onto <onto> <baseRef>`). The tree must be clean. A conflict aborts the rebase and reports the

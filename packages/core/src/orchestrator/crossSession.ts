@@ -1,6 +1,7 @@
 import type { AuditLog } from '../audit/auditLog.js';
 import type { CrossEvent, CrossEventStore, TaskStore } from '../db/stores.js';
-import type { Actor } from '../types.js';
+import type { Actor, Finding } from '../types.js';
+import { findingKey, normalizeFile } from './findings.js';
 import type { OrchestratorEventBody } from './events.js';
 
 /** `cross_events.payload` of kind `overlap` (B-057). */
@@ -93,6 +94,104 @@ export class OverlapDetector {
   }
 }
 
+// ---------------------------------------------------------------- handoff (B-060)
+
+/**
+ * `cross_events.payload` of kind `handoff` (B-060). `from` = the task whose review found `findings`; `to` = the task that
+ * also changed `files` (the files of the findings that are in `to`'s latest diff). Status `open` = proposed (the BACKLOG
+ * says `proposed`; the stored status type is `open | resolved | dismissed`). Approved → `resolved`, `decision.action
+ * 'approve'`, `decision.applied` set when the findings were put into a prompt of `to`; rejected → `dismissed`.
+ */
+export interface HandoffEventPayload {
+  projectId: string;
+  from: string;
+  to: string;
+  findings: Finding[];
+  files: string[];
+  /** One line for the board / swimlane (D-148 `latestHandoff` reads `summary`). */
+  summary: string;
+}
+
+/**
+ * Review findings of one session in files another running session of the project also changed (B-060).
+ * Fed every recorded event (`observe`); it only stores a `handoff` row (status `open`) and records `handoff_proposed`
+ * on the receiving task. Nothing reaches that task's prompts before the user approves (`decideCrossEvent`).
+ *
+ * - **When:** a `review` event (or `review_merged`, B-067, when it exists) of task A with findings.
+ * - **Against:** every other task of A's project that is running or waiting for an approval (`activeTaskIds`) and whose
+ *   latest `diff.files` (cumulative `baseRef..HEAD`) contains the file of a finding (paths normalised like D-09).
+ *   Findings without a file never match.
+ * - **Once per (A, B, finding):** a finding whose D-09 key (`findingKey`) is already in any `handoff` row A → B
+ *   (whatever its status) is not proposed again; new ones make a new row.
+ */
+export class HandoffDetector {
+  private readonly files = new Map<string, string[]>();
+
+  constructor(private readonly deps: OverlapDetectorDeps) {}
+
+  observe(e: OrchestratorEventBody): void {
+    const t = e.type as string;
+    if (e.type === 'diff') this.files.set(e.taskId, [...e.diff.files]);
+    else if (e.type === 'task_finished') this.files.delete(e.taskId);
+    else if (t === 'review' || t === 'review_merged') {
+      const findings = (e as unknown as { review?: { findings?: Finding[] } }).review?.findings;
+      if (findings && findings.length > 0) this.check(e.taskId, findings);
+    }
+  }
+
+  private filesOf(taskId: string): string[] {
+    const known = this.files.get(taskId);
+    if (known) return known;
+    const last = this.deps.audit
+      .list({ taskId })
+      .filter((a) => a.type === 'diff')
+      .at(-1)?.payload as { diff?: { files?: string[] } } | undefined;
+    return last?.diff?.files ?? [];
+  }
+
+  private check(fromId: string, findings: Finding[]): void {
+    const from = this.deps.tasks.get(fromId);
+    if (!from) return;
+    for (const toId of this.deps.activeTaskIds()) {
+      if (toId === fromId || this.deps.tasks.get(toId)?.projectId !== from.projectId) continue;
+      const theirs = new Set(this.filesOf(toId).map(normalizeFile));
+      const relevant = findings.filter((f) => f.file.trim() !== '' && theirs.has(normalizeFile(f.file)));
+      if (relevant.length === 0) continue;
+      const seen = new Set<string>();
+      for (const row of this.deps.crossEvents.list({ kind: 'handoff', taskIds: [fromId, toId] })) {
+        const p = row.payload as HandoffEventPayload;
+        if (p.from !== fromId || p.to !== toId) continue;
+        for (const f of p.findings ?? []) seen.add(findingKey(f));
+      }
+      const fresh: Finding[] = [];
+      for (const f of relevant) {
+        const k = findingKey(f);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        fresh.push(f);
+      }
+      if (fresh.length === 0) continue;
+      const files = [...new Set(fresh.map((f) => normalizeFile(f.file)))].sort();
+      const row = this.deps.crossEvents.create<HandoffEventPayload>({
+        kind: 'handoff',
+        taskIds: [fromId, toId],
+        payload: {
+          projectId: from.projectId,
+          from: fromId,
+          to: toId,
+          findings: fresh,
+          files,
+          summary: `${fresh.length} finding${fresh.length === 1 ? '' : 's'} from session #${from.seq ?? '?'} in ${files.join(', ')}`,
+        },
+      });
+      this.deps.record(
+        { type: 'handoff_proposed', taskId: toId, from: fromId, fromSeq: from.seq ?? null, crossEventId: row.id, files, findingCount: fresh.length },
+        'system',
+      );
+    }
+  }
+}
+
 // ---------------------------------------------------------------- dependencies (B-058)
 
 /**
@@ -127,6 +226,28 @@ export function startOrder(audit: Pick<AuditLog, 'list'>, tasks: Pick<TaskStore,
   const sb = startedAt(b);
   if (sa !== sb) return sa < sb ? [a, b] : [b, a];
   return (tasks.get(a)?.seq ?? 0) <= (tasks.get(b)?.seq ?? 0) ? [a, b] : [b, a];
+}
+
+/** B-059: payload of a `base_sync_pending` event. */
+export interface BaseSyncPending {
+  from: string;
+  to: string;
+  branch: string;
+  iteration: number;
+  confirmedFiles?: string[];
+}
+
+/**
+ * B-059: the last `base_sync_pending` of a task that no `base_rebased`, `base_rebase_conflict` or `base_rebase_failed`
+ * followed — a harness rebase whose run ended before its outcome was stored — or undefined.
+ */
+export function openBaseSync(audit: Pick<AuditLog, 'list'>, taskId: string): BaseSyncPending | undefined {
+  let open: BaseSyncPending | undefined;
+  for (const e of audit.list({ taskId })) {
+    if (e.type === 'base_sync_pending') open = e.payload as BaseSyncPending;
+    else if (e.type === 'base_rebased' || e.type === 'base_rebase_conflict' || e.type === 'base_rebase_failed') open = undefined;
+  }
+  return open;
 }
 
 /**

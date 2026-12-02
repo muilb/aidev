@@ -1,7 +1,10 @@
 import { existsSync } from 'node:fs';
 import type { CrossEvent, CrossEventStore, NewTaskInput, Proposal, ProposalStore, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
 import { parseProposalPayload, splitOrder } from './proposals.js';
-import { OverlapDetector, closesCycle, lastCommitSha, startOrder } from './crossSession.js';
+import type { HandoffEventPayload } from './crossSession.js';
+import { HandoffDetector, OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
+import { isTestFile } from '../gates/integrity.js';
+import type { BaseSyncReason } from '../workspace/types.js';
 import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
@@ -9,10 +12,11 @@ import type { CrossEventAction, OrchestratorEvent, OrchestratorEventBody, Orches
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import type { Skill } from '../skills/types.js';
 import { KeyedSemaphores } from './semaphore.js';
-import { DEFAULT_MAX_PATCH_CHARS } from './prompts.js';
+import { DEFAULT_MAX_PATCH_CHARS, type HandoffSection } from './prompts.js';
 import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
 import {
   TaskRunner,
+  baseSyncRecovery,
   errorMessage,
   lastReviewerProvider,
   reviewTargetBlocker,
@@ -20,6 +24,7 @@ import {
   taskResumeFlowShape,
   type ApprovalDecision,
   type ApprovalKind,
+  type BaseSyncRequest,
   type ResumeOptions,
   type TaskRunnerDeps,
   type TaskRunnerHost,
@@ -120,20 +125,32 @@ export class DependencyError extends Error {
  * Thrown by Orchestrator.requestBaseSync (B-059); `code` maps to HTTP: `not_found` 404, every other code 409.
  * `terminal`: a finished task is never rebased (fork it instead, B-023); `not_running`: queued, not started, or no
  * worktree yet; `too_late`: waiting for the PR approval or creating the PR (no step boundary left to apply it at);
- * `unsupported`: the workspace cannot rebase.
+ * `unsupported`: the workspace cannot rebase; `needs_confirmation`: the new base changes test files or `.aidev/**`
+ * (`sync.files`) — nothing is queued until the request is repeated with `confirm: true`.
  */
 export class BaseSyncError extends Error {
   constructor(
-    readonly code: 'not_found' | 'terminal' | 'not_running' | 'too_late' | 'unsupported',
+    readonly code: 'not_found' | 'terminal' | 'not_running' | 'too_late' | 'unsupported' | 'needs_confirmation',
     message: string,
+    readonly sync?: { from: string; to: string; branch: string; files: string[] },
   ) {
     super(message);
     this.name = 'BaseSyncError';
   }
 }
 
-/** Result of Orchestrator.requestBaseSync (B-059). `fetchError`: the fetch failed; the local refs were compared. */
-export type BaseSyncResult = ({ advanced: false } | { advanced: true; from: string; to: string; branch: string }) & { fetchError?: string };
+/**
+ * Result of Orchestrator.requestBaseSync (B-059). Not advanced: `reason` (BaseSyncReason) and `detail` say why —
+ * notably `no_remote` / `fetch_failed`: the base is only ever taken from a fresh fetch, never from local refs.
+ */
+export type BaseSyncResult =
+  | { advanced: false; reason: BaseSyncReason; detail?: string }
+  | { advanced: true; from: string; to: string; branch: string; confirmedFiles?: string[] };
+
+/** B-059: a path whose change in a new base needs the user's confirmation: a test file (integrity heuristic) or `.aidev/**`. */
+export function baseSyncSensitive(path: string): boolean {
+  return isTestFile(path) || path === '.aidev' || path.startsWith('.aidev/');
+}
 
 /** Body of Orchestrator.decideCrossEvent (B-058). `first`: the task that goes first (default: the one that started first). */
 export interface CrossEventDecision {
@@ -214,8 +231,9 @@ export class Orchestrator {
   private kickHold = 0;
   /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
   private readonly overlaps?: OverlapDetector;
+  private readonly handoffs?: HandoffDetector;
   /** B-059: base syncs requested for running tasks, taken by the runner at its next eligible step boundary. */
-  private readonly baseSyncs = new Map<string, { branch?: string }>();
+  private readonly baseSyncs = new Map<string, BaseSyncRequest>();
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -246,16 +264,19 @@ export class Orchestrator {
         this.baseSyncs.delete(taskId);
         return req;
       },
+      takeHandoffs: (taskId, iteration) => this.takeHandoffs(taskId, iteration),
     };
     if (deps.crossEvents) {
-      this.overlaps = new OverlapDetector({
+      const detectorDeps = {
         tasks: deps.tasks,
         audit: deps.audit,
         crossEvents: deps.crossEvents,
         // Running or waiting for an approval: both hold a runner (D-124).
         activeTaskIds: () => this.runningTaskIds(),
-        record: (body, actor) => this.record(body, actor),
-      });
+        record: (body: OrchestratorEventBody, actor: Actor) => this.record(body, actor),
+      };
+      this.overlaps = new OverlapDetector(detectorDeps);
+      this.handoffs = new HandoffDetector(detectorDeps);
     }
   }
 
@@ -401,6 +422,12 @@ export class Orchestrator {
     const { action } = decision;
     let stored: Record<string, unknown> = { action };
     let first: string | undefined;
+    if (row.kind === 'handoff') {
+      // B-060: approve → the findings go into the receiver's next implement prompt (takeHandoffs); reject → nothing is sent.
+      if (action !== 'approve' && action !== 'reject' && action !== 'ignore') throw new DependencyError('invalid_decision', `a handoff is approved or rejected (ignore = reject), not "${String(action)}"`);
+    } else if (action === 'approve' || action === 'reject') {
+      throw new DependencyError('invalid_decision', `${action} is only for handoff events`);
+    }
     if (action === 'sequence' || action === 'stack') {
       if (row.taskIds.length !== 2) throw new DependencyError('invalid_decision', `${action} needs exactly two tasks; this event has ${row.taskIds.length}`);
       if (decision.first !== undefined && !row.taskIds.includes(decision.first)) throw new DependencyError('invalid_decision', `first must be one of ${row.taskIds.join(', ')}`);
@@ -410,14 +437,35 @@ export class Orchestrator {
       this.addDependency(second, { taskId: f, kind }, { crossEventId: id });
       first = f;
       stored = { action, first: f, second, kind };
-    } else if (action !== 'ignore') {
+    } else if (action !== 'ignore' && action !== 'approve' && action !== 'reject') {
       throw new DependencyError('invalid_decision', `unknown action: ${String(action)}`);
     }
-    const updated = store.update(id, { status: action === 'ignore' ? 'dismissed' : 'resolved', decision: stored });
+    const updated = store.update(id, { status: action === 'ignore' || action === 'reject' ? 'dismissed' : 'resolved', decision: stored });
     for (const taskId of row.taskIds) {
       this.record({ type: 'cross_event_decided', taskId, crossEventId: id, kind: row.kind, action, taskIds: row.taskIds, ...(first ? { first } : {}) }, 'user');
     }
     return updated;
+  }
+
+  /**
+   * B-060: the approved handoffs addressed to `taskId` that no prompt has carried yet. Each is marked applied (once only)
+   * and recorded as `handoff_applied`; the findings are redacted (`redactSecrets`). Unapproved / rejected ones are never returned.
+   */
+  private takeHandoffs(taskId: string, iteration: number): HandoffSection[] {
+    const store = this.deps.crossEvents;
+    if (!store) return [];
+    const out: HandoffSection[] = [];
+    for (const row of store.list({ kind: 'handoff', status: 'resolved', taskId })) {
+      const p = row.payload as HandoffEventPayload;
+      const d = (row.decision ?? {}) as { action?: string; applied?: boolean };
+      if (p.to !== taskId || d.action !== 'approve' || d.applied) continue;
+      store.update(row.id, { decision: { ...d, applied: true, appliedIteration: iteration } });
+      const fromSeq = this.deps.tasks.get(p.from)?.seq ?? null;
+      const findings = p.findings.map((f) => ({ ...f, message: redactSecrets(f.message) }));
+      out.push({ fromSeq, findings });
+      this.record({ type: 'handoff_applied', taskId, from: p.from, fromSeq, crossEventId: row.id, findingCount: findings.length, iteration }, 'system');
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- coordinator proposals (B-063)
@@ -709,14 +757,17 @@ export class Orchestrator {
   }
 
   /**
-   * B-059: the user asks to sync a running task onto its base (`POST /api/tasks/:id/sync-base`). The base followed is
-   * the task's PR base branch, or `aidev/<A>` for a task stacked on A (D-137). With `fetch` (default) the branch is
-   * fetched from the remote first, if there is one; a fetch error is reported in the result and the local refs are
-   * compared anyway. Base not moved forward → `{advanced: false}` (nothing queued). Moved → the request is queued
-   * (`base_sync_requested`) and the runner rebases at its next eligible step boundary (never now, never by the agent).
-   * Never fetches on its own (Q13).
+   * B-059: the user asks to sync a running task onto its base (`POST /api/tasks/:id/sync-base`). The new base is only
+   * ever a value the harness just obtained itself, never a ref the agent's worktree can write: the tip of the task's PR
+   * base branch fetched from the remote in this call (`Workspace.baseAdvanced`; no remote / fetch error / `fetch:
+   * false` → `{advanced: false, reason}`), or — for a task stacked on A (D-137) — A's last commit with a sha in A's
+   * audit (`lastCommitSha`), and only while A is neither running nor queued. Not a forward move → `{advanced: false}`.
+   * When `from..to` changes test files or `.aidev/**`, nothing is queued unless `confirm` (BaseSyncError
+   * `needs_confirmation` with the files). Otherwise the request is queued (`base_sync_requested`) and the runner
+   * rebases onto exactly that `to` at its next eligible step boundary (never now, never by the agent). Never fetches on
+   * its own (Q13).
    */
-  async requestBaseSync(taskId: string, opts: { fetch?: boolean } = {}): Promise<BaseSyncResult> {
+  async requestBaseSync(taskId: string, opts: { fetch?: boolean; confirm?: boolean } = {}): Promise<BaseSyncResult> {
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new BaseSyncError('not_found', `task not found: ${taskId}`);
     if (isTerminalState(task.state)) throw new BaseSyncError('terminal', `task is ${task.state}; a finished task is not rebased — fork it instead (POST /api/tasks/${taskId}/fork)`);
@@ -725,24 +776,37 @@ export class Orchestrator {
     if (!runner?.started || !handle) throw new BaseSyncError('not_running', 'the task is not running (a queued task starts from the current base anyway)');
     if (task.state === 'AWAITING_PR_APPROVAL' || runner.prStarted) throw new BaseSyncError('too_late', 'the task is at its PR step; there is no step boundary left to rebase at — fork it instead');
     const ws = this.deps.workspace;
-    if (!ws.baseAdvanced || !ws.rebase) throw new BaseSyncError('unsupported', 'this workspace cannot rebase');
+    if (!ws.baseAdvanced || !ws.rebase || !ws.checkForward || !ws.filesBetween) throw new BaseSyncError('unsupported', 'this workspace cannot rebase');
     const stack = this.deps.taskDeps?.list({ taskId }).find((d) => d.kind === 'stack');
-    const branch = stack ? `aidev/${stack.dependsOn}` : handle.baseBranch;
-    let fetchError: string | undefined;
-    if (opts.fetch !== false && ws.fetchBase) {
-      try {
-        fetchError = (await ws.fetchBase(handle, branch ? { branch } : {})).error;
-      } catch (e) {
-        fetchError = errorMessage(e);
-      }
+    let adv: { from: string; to: string; branch: string };
+    if (stack) {
+      const on = stack.dependsOn;
+      const branch = `aidev/${on}`;
+      if (this.runners.has(on) || this.queue.includes(on)) return { advanced: false, reason: 'stack_base_running', detail: `task ${on} is still running; sync once it has stopped` };
+      const to = lastCommitSha(this.deps.audit, on);
+      if (!to) return { advanced: false, reason: 'no_commit', detail: `task ${on} has no commit yet` };
+      const fwd = await ws.checkForward(handle, to);
+      if (fwd !== 'ok') return { advanced: false, reason: fwd === 'diverged' ? 'diverged' : 'up_to_date', ...(fwd === 'unknown_commit' ? { detail: `commit ${to} of task ${on} is not in the repository` } : {}) };
+      adv = { from: handle.baseRef, to, branch };
+    } else {
+      if (opts.fetch === false) return { advanced: false, reason: 'fetch_disabled', detail: 'the new base is only taken from a fresh fetch of the remote' };
+      const probe = await ws.baseAdvanced(handle, handle.baseBranch ? { branch: handle.baseBranch } : {});
+      if (!probe.advanced) return { advanced: false, reason: probe.reason, ...(probe.detail ? { detail: probe.detail } : {}) };
+      adv = { from: probe.from, to: probe.to, branch: probe.branch };
     }
-    const err = fetchError ? { fetchError } : {};
-    const adv = await ws.baseAdvanced(handle, branch ? { branch } : {});
-    if (!adv) return { advanced: false, ...err };
+    const files = (await ws.filesBetween(handle, adv.from, adv.to)).filter(baseSyncSensitive);
+    if (files.length > 0 && !opts.confirm) {
+      throw new BaseSyncError(
+        'needs_confirmation',
+        `the new base ${adv.to.slice(0, 12)} changes test files or .aidev/** (${files.join(', ')}); its gate baseline would replace the task's — repeat with confirm: true to sync anyway`,
+        { ...adv, files },
+      );
+    }
     if (!this.runners.has(taskId)) throw new BaseSyncError('not_running', 'the task finished while its base was checked');
-    this.baseSyncs.set(taskId, branch ? { branch } : {});
-    this.record({ type: 'base_sync_requested', taskId, from: adv.from, to: adv.to, branch: adv.branch }, 'user');
-    return { advanced: true, from: adv.from, to: adv.to, branch: adv.branch, ...err };
+    const confirmed = files.length > 0 ? { confirmedFiles: files } : {};
+    this.baseSyncs.set(taskId, { ...adv, ...confirmed });
+    this.record({ type: 'base_sync_requested', taskId, ...adv, ...confirmed }, 'user');
+    return { advanced: true, ...adv, ...confirmed };
   }
 
   /**
@@ -786,6 +850,12 @@ export class Orchestrator {
     // B-052: a flow other than `standard` is judged by its own gate steps.
     const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to, () => taskResumeFlowShape(this.deps, task));
     if (blocker) return blocker;
+    // B-059: the review must not continue on a branch whose rebase is unfinished, or whose G1 has not run since.
+    if (to === 'REVIEWING') {
+      if (openBaseSync(this.deps.audit, taskId)) return 'base_sync_incomplete';
+      const rebased = history.findLastIndex((e) => e.type === 'base_rebased');
+      if (rebased >= 0 && !history.slice(rebased + 1).some((e) => e.type === 'gate_results' && (e.payload as RecordedGateStage).stage === 'g1')) return 'gates_not_passed';
+    }
     return existsSync(task.worktreePath!) ? null : 'no_worktree';
   }
 
@@ -813,6 +883,9 @@ export class Orchestrator {
     try {
       const handle = storedHandle(this.deps, task);
       if (!handle) throw new ResumeError('no_worktree', `task ${taskId} has no stored worktree, branch or base ref`);
+      // B-059: an interrupted harness rebase that cannot be matched to "before" or "after" blocks the resume.
+      const sync = await baseSyncRecovery(this.deps, task, handle);
+      if (sync?.kind === 'unknown') throw new ResumeError('base_sync_incomplete', `task ${taskId} cannot be resumed: ${sync.why}`);
       if (opts.from === 'REVIEWING') {
         let target: 'head_changed' | 'empty_diff' | null;
         try {
@@ -1090,6 +1163,13 @@ export class Orchestrator {
         this.overlaps.observe(body);
       } catch {
         // detection is advisory (B-057): it must never break the run
+      }
+    }
+    if (this.handoffs) {
+      try {
+        this.handoffs.observe(body);
+      } catch {
+        // advisory too (B-060)
       }
     }
   }

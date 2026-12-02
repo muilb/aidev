@@ -7,7 +7,7 @@ import type { AppContext } from './app.js';
 export const DependsOnBody = z.array(z.object({ taskId: z.string().min(1), kind: z.enum(['after', 'stack']) })).max(20);
 
 const AddDepBody = z.object({ dependsOn: z.string().min(1), kind: z.enum(['after', 'stack']).default('after') });
-const DecideBody = z.object({ action: z.enum(['sequence', 'stack', 'ignore']), first: z.string().min(1).optional() });
+const DecideBody = z.object({ action: z.enum(['sequence', 'stack', 'ignore', 'approve', 'reject']), first: z.string().min(1).optional() });
 const STATUSES = new Set<CrossEventStatus>(['open', 'resolved', 'dismissed']);
 
 /** A DependencyError as an HTTP error (the app's error handler sends `{error, code, hint?}`). */
@@ -39,7 +39,7 @@ function call<T>(fn: () => T): T {
  * - `POST /api/tasks/:id/deps {dependsOn, kind?: after|stack}` → `{deps, waitingOn}`;
  * - `DELETE /api/tasks/:id/deps/:dependsOn` → `{deps, waitingOn}`;
  * - `GET /api/cross-events?status=&kind=&taskId=` → `{crossEvents}` (oldest first);
- * - `POST /api/cross-events/:id/decide {action: sequence|stack|ignore, first?}` → `{crossEvent}`.
+ * - `POST /api/cross-events/:id/decide {action: sequence|stack|ignore|approve|reject, first?}` → `{crossEvent}`.
  * Errors `{error, code}`: 404 not_found / not_a_dependency; 409 stack_started (+ `hint: 'fork'`), already_finished,
  * not_open; 400 cycle, unknown_dependency, multiple_stack, stack_cross_project, invalid_decision, bad body.
  */

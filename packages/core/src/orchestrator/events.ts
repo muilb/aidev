@@ -86,6 +86,12 @@ export type OrchestratorEventBody =
   | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
   | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; review?: ReviewResult; parseError?: string }
+  /**
+   * B-057: after this task's commit, its changed files (`diff.files`, cumulative vs base) share `files` with
+   * another running / approval-waiting task of the same project. `taskIds` = both tasks (sorted);
+   * `crossEventId` = the `cross_events` row (kind `overlap`). Only recorded when there is an overlap.
+   */
+  | { type: 'overlap_detected'; taskId: string; taskIds: string[]; files: string[]; crossEventId: number }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import type { NewTaskInput, Task } from '../db/stores.js';
+import type { CrossEventStore, NewTaskInput, Task } from '../db/stores.js';
+import { OverlapDetector } from './crossSession.js';
 import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
@@ -25,7 +26,10 @@ export { agentActor } from './taskRunner.js';
 export type { ApprovalDecision, ApprovalKind, ResumeOptions } from './taskRunner.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6); see TaskRunnerDeps. */
-export interface OrchestratorDeps extends TaskRunnerDeps {}
+export interface OrchestratorDeps extends TaskRunnerDeps {
+  /** `cross_events` (B-057). Absent → no cross-session detection (overlap). */
+  crossEvents?: CrossEventStore;
+}
 
 export interface OrchestratorConfig {
   /** Used when neither the task nor gates.yaml sets max_iterations. Default 5. */
@@ -121,6 +125,8 @@ export class Orchestrator {
   private shuttingDown = false;
   /** What every TaskRunner gets from this orchestrator. */
   private readonly host: TaskRunnerHost;
+  /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
+  private readonly overlaps?: OverlapDetector;
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -144,6 +150,16 @@ export class Orchestrator {
       isShuttingDown: () => this.shuttingDown,
       acquireAgentSlot: (providerId, signal) => this.agentSlots.acquire(providerId, signal),
     };
+    if (deps.crossEvents) {
+      this.overlaps = new OverlapDetector({
+        tasks: deps.tasks,
+        audit: deps.audit,
+        crossEvents: deps.crossEvents,
+        // Running or waiting for an approval: both hold a runner (D-124).
+        activeTaskIds: () => this.runningTaskIds(),
+        record: (body, actor) => this.record(body, actor),
+      });
+    }
   }
 
   // ---------------------------------------------------------------- public API
@@ -564,6 +580,14 @@ export class Orchestrator {
         l(event);
       } catch {
         // a faulty listener must not break the run
+      }
+    }
+    // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
+    if (this.overlaps) {
+      try {
+        this.overlaps.observe(body);
+      } catch {
+        // detection is advisory (B-057): it must never break the run
       }
     }
   }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   AuditLog,
+  CrossEventStore,
   FakeDecider,
   FakeGateRunner,
   FakeProvider,
@@ -47,6 +48,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const audit = new AuditLog(db);
   const tasks = new TaskStore(db);
   const projects = new ProjectStore(db);
+  const crossEvents = new CrossEventStore(db);
   const implementer = new FakeProvider(opts.provider);
   const reviewer = opts.reviewer ? new FakeProvider({ id: 'fake', ...opts.reviewer }) : implementer;
   const gates = new FakeGateRunner(opts.gates);
@@ -54,7 +56,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const decider = new FakeDecider(opts.decider);
   const skills = new InMemorySkillRegistry(opts.skills ?? []);
   const orchestrator = new Orchestrator(
-    { tasks, projects, audit, implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}) },
+    { tasks, projects, audit, crossEvents, implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}) },
     { agentTimeoutMs: 5_000, ...opts.config },
   );
   const events: OrchestratorEvent[] = [];
@@ -67,6 +69,7 @@ export function createHarness(opts: HarnessOptions = {}) {
     audit,
     tasks,
     projects,
+    crossEvents,
     implementer,
     reviewer,
     gates,

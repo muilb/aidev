@@ -65,7 +65,7 @@ const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {

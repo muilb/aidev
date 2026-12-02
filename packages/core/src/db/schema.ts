@@ -89,6 +89,23 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN flow_def TEXT;
   `,
+  // 8: cross-session events (B-057): one row per thing that concerns several tasks at once (kind
+  // `overlap` now; decisions B-058, handoffs B-060 later). task_ids = JSON array of task ids, sorted;
+  // payload = JSON (kind-specific); status open | resolved | dismissed; decision = JSON or NULL.
+  `
+  CREATE TABLE cross_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    task_ids    TEXT NOT NULL,
+    payload     TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open',
+    decision    TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+  );
+  CREATE INDEX cross_events_kind_status ON cross_events(kind, status, id);
+  CREATE INDEX cross_events_status ON cross_events(status, id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

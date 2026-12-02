@@ -1,5 +1,6 @@
 import {
   AuditLog,
+  CrossEventStore,
   FallbackDecider,
   FileSkillRegistry,
   GitWorkspace,
@@ -116,6 +117,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
       allowFlowsWithoutReview: () => settings.get().allowFlowsWithoutReview,
+      // B-057: overlap detection between sessions of one project.
+      crossEvents: new CrossEventStore(db),
   };
   const saved = settings.get();
   const orchestrator = new Orchestrator(deps, {

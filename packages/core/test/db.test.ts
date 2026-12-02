@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ProjectStore, SCHEMA_VERSION, TaskStore, aidevHome, defaultDbPath, openDatabase, type Db } from '../src/index.js';
+import { CrossEventStore, ProjectStore, SCHEMA_VERSION, TaskStore, aidevHome, defaultDbPath, openDatabase, type Db } from '../src/index.js';
 import { tempDir } from './helpers.js';
 
 let db: Db | undefined;
@@ -299,5 +299,71 @@ describe('migration 7 (B-054)', () => {
     const t = tasks.create({ projectId: 'p1', description: 'override', flowDef: def });
     expect(tasks.get(t.id)).toMatchObject({ flow: null, flowDef: def });
     expect(tasks.update(t.id, { flow: 'quick' }).flow).toBe('quick');
+  });
+});
+
+describe('migration 8 (B-057)', () => {
+  it('upgrades a v7 database with data; cross_events is created empty and CrossEventStore round-trips', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN gate_baseline TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
+      ALTER TABLE tasks ADD COLUMN base_ref TEXT;
+      ALTER TABLE tasks ADD COLUMN forked_from TEXT;
+      ALTER TABLE tasks ADD COLUMN fork_point TEXT;
+      ALTER TABLE tasks ADD COLUMN flow TEXT;
+      ALTER TABLE tasks ADD COLUMN flow_def TEXT;
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, flow, created_at, updated_at)
+        VALUES ('t1', 1, 'p1', 'old task', 'PR_CREATED', 'quick', 't', 't');
+      INSERT INTO audit_events (task_id, ts, actor, type, payload, hash_prev, hash) VALUES ('t1', 't', 'user', 'task_created', '{}', '', 'h');
+    `);
+    old.pragma('user_version = 7');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(8);
+    expect(new TaskStore(db).get('t1')).toMatchObject({ description: 'old task', flow: 'quick', state: 'PR_CREATED' });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM audit_events').get() as { n: number }).n).toBe(1);
+    const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cross_events'").all() as { name: string }[]).map((r) => r.name);
+    expect(indexes).toEqual(expect.arrayContaining(['cross_events_kind_status', 'cross_events_status']));
+
+    const store = new CrossEventStore(db);
+    expect(store.list()).toEqual([]);
+    const o = store.create({ kind: 'overlap', taskIds: ['t2', 't1', 't2'], payload: { projectId: 'p1', files: ['api.ts'] } });
+    expect(o).toMatchObject({ kind: 'overlap', taskIds: ['t1', 't2'], status: 'open', decision: null, payload: { projectId: 'p1', files: ['api.ts'] } });
+    const h = store.create({ kind: 'handoff', taskIds: ['t3', 't1'], payload: { finding: 'F1' } });
+    expect(store.get(o.id)).toEqual(o);
+    expect(store.get(999)).toBeUndefined();
+    expect(store.list({ taskId: 't1' }).map((e) => e.id)).toEqual([o.id, h.id]);
+    expect(store.list({ taskId: 't2' }).map((e) => e.id)).toEqual([o.id]);
+    expect(store.list({ taskIds: ['t2', 't1'] }).map((e) => e.id)).toEqual([o.id]);
+    expect(store.list({ kind: 'handoff' }).map((e) => e.id)).toEqual([h.id]);
+
+    const decided = store.update(o.id, { status: 'resolved', decision: { action: 'sequence', by: 'user' } });
+    expect(decided).toMatchObject({ status: 'resolved', decision: { action: 'sequence', by: 'user' }, payload: { files: ['api.ts'] } });
+    expect(store.list({ status: 'open' }).map((e) => e.id)).toEqual([h.id]);
+    expect(store.list({ status: ['open', 'resolved'] }).map((e) => e.id)).toEqual([o.id, h.id]);
+    expect(store.list({ kind: 'overlap', status: 'open' })).toEqual([]);
+    expect(store.update(o.id, { payload: { projectId: 'p1', files: ['a', 'b'] }, decision: null })).toMatchObject({ decision: null, status: 'resolved', payload: { files: ['a', 'b'] } });
+    expect(() => store.update(999, { status: 'dismissed' })).toThrow(/not found/);
   });
 });

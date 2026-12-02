@@ -323,3 +323,121 @@ export class TaskStore {
     return r.changes > 0;
   }
 }
+
+/** Lifecycle of a cross-session event (B-057): `open` until a decision resolves it or the user dismisses it. */
+export type CrossEventStatus = 'open' | 'resolved' | 'dismissed';
+
+/**
+ * Something that concerns several tasks at once (B-057): kind `overlap` (sessions changed the same files);
+ * later kinds (B-058 decisions, B-060 `handoff`) reuse the table. `payload` and `decision` are JSON owned
+ * by the kind.
+ */
+export interface CrossEvent<P = unknown, D = unknown> {
+  id: number;
+  kind: string;
+  /** Task ids involved, deduplicated and sorted (stable key for "the same tasks"). */
+  taskIds: string[];
+  payload: P;
+  status: CrossEventStatus;
+  decision: D | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface CrossEventRow {
+  id: number;
+  kind: string;
+  task_ids: string;
+  payload: string;
+  status: string;
+  decision: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function toCrossEvent(r: CrossEventRow): CrossEvent {
+  return {
+    id: r.id,
+    kind: r.kind,
+    taskIds: JSON.parse(r.task_ids) as string[],
+    payload: JSON.parse(r.payload) as unknown,
+    status: r.status as CrossEventStatus,
+    decision: r.decision === null ? null : (JSON.parse(r.decision) as unknown),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+const sortedIds = (ids: string[]) => JSON.stringify([...new Set(ids)].sort());
+
+/** `cross_events` (migration 8, B-057). */
+export class CrossEventStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  create<P>(input: { kind: string; taskIds: string[]; payload: P; status?: CrossEventStatus }): CrossEvent<P> {
+    const now = this.clock.now().toISOString();
+    const r = this.db
+      .prepare('INSERT INTO cross_events (kind, task_ids, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(input.kind, sortedIds(input.taskIds), JSON.stringify(input.payload), input.status ?? 'open', now, now);
+    return this.get(Number(r.lastInsertRowid)) as CrossEvent<P>;
+  }
+
+  get(id: number): CrossEvent | undefined {
+    const r = this.db.prepare('SELECT * FROM cross_events WHERE id = ?').get(id) as CrossEventRow | undefined;
+    return r && toCrossEvent(r);
+  }
+
+  /**
+   * Oldest first. `taskId`: events that involve this task; `taskIds`: events over exactly this set of tasks
+   * (order and duplicates ignored); `status`: one or several.
+   */
+  list(filter: { kind?: string; status?: CrossEventStatus | CrossEventStatus[]; taskId?: string; taskIds?: string[] } = {}): CrossEvent[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.kind !== undefined) {
+      where.push('kind = ?');
+      params.push(filter.kind);
+    }
+    const statuses = filter.status === undefined ? [] : Array.isArray(filter.status) ? filter.status : [filter.status];
+    if (statuses.length) {
+      where.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    if (filter.taskId !== undefined) {
+      where.push('EXISTS (SELECT 1 FROM json_each(cross_events.task_ids) WHERE value = ?)');
+      params.push(filter.taskId);
+    }
+    if (filter.taskIds !== undefined) {
+      where.push('task_ids = ?');
+      params.push(sortedIds(filter.taskIds));
+    }
+    const sql = `SELECT * FROM cross_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`;
+    return (this.db.prepare(sql).all(...params) as CrossEventRow[]).map(toCrossEvent);
+  }
+
+  /** Change status, decision (null clears it) and/or payload; a field left out keeps its value. */
+  update(id: number, patch: { status?: CrossEventStatus; decision?: unknown; payload?: unknown }): CrossEvent {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (patch.status !== undefined) {
+      sets.push('status = ?');
+      params.push(patch.status);
+    }
+    if (patch.decision !== undefined) {
+      sets.push('decision = ?');
+      params.push(patch.decision === null ? null : JSON.stringify(patch.decision));
+    }
+    if (patch.payload !== undefined) {
+      sets.push('payload = ?');
+      params.push(JSON.stringify(patch.payload));
+    }
+    sets.push('updated_at = ?');
+    params.push(this.clock.now().toISOString(), id);
+    const r = this.db.prepare(`UPDATE cross_events SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    if (r.changes === 0) throw new Error(`cross event not found: ${id}`);
+    return this.get(id)!;
+  }
+}

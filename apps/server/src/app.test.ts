@@ -325,6 +325,47 @@ describe('server (fake mode)', () => {
     expect((await post(url('g'))).json()).toMatchObject({ status: 'failed' });
   });
 
+  it('B-047b: GET /api/projects/:id/gates lists gates.yaml (kind, stage, fixtures, hash); 404 / empty / 422', async () => {
+    const projectId = await registerProject();
+    const url = `/api/projects/${projectId}/gates`;
+    expect((await app.inject({ method: 'GET', url: '/api/projects/nope/gates' })).statusCode).toBe(404);
+    expect(await getJson(url)).toEqual({ gates: [] }); // no gates.yaml
+    mkdirSync(join(repo, '.aidev/gates/fixtures/lint/pass'), { recursive: true });
+    writeFileSync(
+      join(repo, '.aidev/gates.yaml'),
+      [
+        'gates:',
+        '  quick:',
+        '    - name: lint',
+        '      run: .aidev/gates/lint.cjs',
+        '      runtime: node',
+        '    - name: scope',
+        '      use: builtin/scope',
+        '      with: { allow_write: ["src/**"] }',
+        '  full:',
+        '    - name: lint',
+        '      run: node somewhere-else.cjs',
+        '    - name: slow',
+        '      run: echo hi',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(join(repo, '.aidev/gates/lint.cjs'), 'process.exit(0)');
+    const r = await getJson(url);
+    expect(r.gates.map((g: { name: string }) => g.name)).toEqual(['lint', 'scope', 'slow']); // `lint` in quick and full: listed once
+    expect(r.gates[0]).toMatchObject({ name: 'lint', stage: 'g1', kind: 'script', run: '.aidev/gates/lint.cjs', runtime: 'node', hasFixtures: { pass: true, fail: false } });
+    expect(r.gates[1]).toMatchObject({ name: 'scope', stage: 'g1', kind: 'builtin', use: 'builtin/scope', hasFixtures: { pass: false, fail: false } });
+    expect(r.gates[1].run).toBeUndefined();
+    expect(r.gates[2]).toMatchObject({ name: 'slow', stage: 'g2', kind: 'script', runtime: 'shell', hasFixtures: { pass: false, fail: false } });
+    for (const g of r.gates) expect(g.scriptHash).toMatch(/^[0-9a-f]{64}$/);
+    writeFileSync(join(repo, '.aidev/gates/lint.cjs'), 'process.exit(1)');
+    expect((await getJson(url)).gates[0].scriptHash).not.toBe(r.gates[0].scriptHash); // hash covers the script content
+    writeFileSync(join(repo, '.aidev/gates.yaml'), 'gates: [');
+    const bad = await app.inject({ method: 'GET', url, headers: LOCAL });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().error).toContain('.aidev/gates.yaml');
+  });
+
   it('validates task input', async () => {
     const projectId = await registerProject();
     expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);

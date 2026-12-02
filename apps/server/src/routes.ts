@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
 import { listModels, type ModelRef } from './models.js';
@@ -315,6 +316,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { projectId } = req.query;
     if (projectId && !projects.get(projectId)) throw new HttpError(404, 'project not found');
     return queryGateStats(db, { projectId: projectId || undefined, minRuns: intParam(req.query.minRuns, DEFAULT_NEVER_FAILED_MIN_RUNS, 1, 100000) });
+  });
+
+  /** B-047b: gates defined in gates.yaml (working directory); no file → empty list, invalid file → 422. */
+  app.get<{ Params: { id: string } }>('/api/projects/:id/gates', async (req) => {
+    const p = projects.get(req.params.id);
+    if (!p) throw new HttpError(404, 'project not found');
+    try {
+      return { gates: await listConfiguredGates(p.path) };
+    } catch (e) {
+      if (e instanceof GatesConfigError) throw new HttpError(422, e.message);
+      throw e;
+    }
   });
 
   /** B-045: run a gate on its fixtures (<repo>/.aidev/gates/fixtures/<name>/{pass,fail}); gates.yaml read from the working directory. */

@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-137**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-139**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -94,10 +94,10 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-055 | Web: chọn flow và xem các bước ở New session | M6 | M | B-054 | done |
 | B-056 | Web: sửa flow (thêm, xóa, đổi thứ tự, `on_fail`) | M6 | M | B-055 | done |
 | B-057 | Phát hiện hai session cùng sửa một file | M7 | M | B-028 | done |
-| B-058 | `task_deps` (after/stack) + scheduler tôn trọng phụ thuộc + API quyết định | M7 | M | B-057, B-023 | todo |
+| B-058 | `task_deps` (after/stack) + scheduler tôn trọng phụ thuộc + API quyết định | M7 | M | B-057, B-023 | done |
 | B-059 | Base bị dịch: phát hiện, rebase, chạy lại G1/G2 | M7 | M | B-058 | todo |
 | B-060 | Handoff finding giữa các session (người dùng duyệt) | M7 | M | B-057, B-020 | todo |
-| B-061 | `GET /api/board` | M7 | S | B-057 | todo |
+| B-061 | `GET /api/board` | M7 | S | B-057 | done |
 | B-062 | Web: Live board v1 | M7 | M | B-061 | todo |
 | B-063 | Coordinator: `parent_task_id`, bảng đề xuất, API duyệt | M7 | M | B-058 | todo |
 | B-064 | Coordinator: lượt chạy chỉ đọc sinh đề xuất `split`/`depends_on`/`brief` | M7 | M | B-063, B-006 | todo |

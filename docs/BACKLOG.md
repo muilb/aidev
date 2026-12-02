@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-118**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-119**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -58,7 +58,7 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-020 | Resume từ IMPLEMENTING + `note` chèn vào prompt | M2 | S | B-019 | done |
 | B-021 | Server: `POST /api/tasks/:id/resume`, SSE sau resume, `resumable` | M2 | S | B-019 | done |
 | B-022 | Web: nút Resume trên thẻ lỗi + ô nhập hướng dẫn | M2 | M | B-004, B-020, B-021 | done |
-| B-023 | Fork session (core + API + nút) | M2 | M | B-007 | todo |
+| B-023 | Fork session (core + API + nút) | M2 | M | B-007 | done |
 | B-024 | Tách `TaskRunner` khỏi `Orchestrator` (không đổi hành vi) | M3 | M | B-019 | todo |
 | B-025 | Scheduler: `maxParallel`, nhiều approval cùng lúc, recover/shutdown | M3 | M | B-024 | todo |
 | B-026 | Giới hạn `maxPerProject`, semaphore theo provider, `slots_changed` | M3 | M | B-025 | todo |

@@ -37,6 +37,13 @@ export interface Task {
   effectiveMaxIterations: number;
   /** B-007 */
   effectiveAgents: EffectiveAgents;
+  /** Raw per-task agent choice (D-108); null = not set. */
+  implementerProvider: string | null;
+  implementerModel: string | null;
+  implementerEffort: string | null;
+  reviewerProvider: string | null;
+  reviewerModel: string | null;
+  reviewerEffort: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -99,6 +106,8 @@ export interface SettingsData {
   defaultImplementerSaved?: boolean;
   defaultReviewerSaved?: boolean;
   defaultMaxIterations: number;
+  /** D-104: models the user switched on (replaced as a whole on PUT). */
+  enabledModels?: { provider: 'claude' | 'codex'; model: string }[];
   denylist: string[];
   apiKeys: { name: string; present: boolean }[];
 }
@@ -132,4 +141,24 @@ export interface TaskSummary {
     total: { inputTokens: number; outputTokens: number };
   };
   diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
+}
+
+/** GET /api/models row (D-104, D-110). */
+export interface ModelView {
+  provider: 'claude' | 'codex';
+  model: string;
+  enabled: boolean;
+  source: 'catalog' | 'custom' | 'default';
+  status: 'unchecked' | 'available' | 'unavailable';
+  checkedAt: string | null;
+  error?: string;
+}
+
+/** 422 body of POST /api/tasks when a role's model is cached unavailable (D-110). */
+export interface ModelBlock {
+  error: string;
+  role: 'implementer' | 'reviewer';
+  provider: string;
+  model: string;
+  suggestions: string[];
 }

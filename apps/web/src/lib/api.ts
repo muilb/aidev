@@ -1,5 +1,5 @@
 import type { AgentChoicePayload } from './models';
-import type { AuditRow, AuthStatus, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
+import type { AuditRow, AuthStatus, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -76,5 +76,7 @@ export const api = {
   models: () => request<ModelView[]>('/api/models'),
   checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
   summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),
+  gateStats: (projectId?: string) => request<GateStatsResult>(`/api/harness/gates${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  testGate: (projectId: string, gate: string) => post<GateSelfTestResult>(`/api/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/test`),
   authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
 };

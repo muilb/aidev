@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
 import { useMeta } from './hooks';
 import { AuditPage } from './pages/Audit';
+import { HarnessPage } from './pages/Harness';
 import { NewTaskPage } from './pages/NewTask';
 import { ProjectsPage } from './pages/Projects';
 import { SettingsPage } from './pages/Settings';
@@ -13,6 +14,7 @@ const NAV = [
   { to: '/new', label: 'New task', id: 'nav-new-task', end: false },
   { to: '/projects', label: 'Projects', id: 'nav-projects', end: false },
   { to: '/audit', label: 'Audit', id: 'nav-audit', end: false },
+  { to: '/harness', label: 'Harness', id: 'nav-harness', end: false },
   { to: '/settings', label: 'Settings', id: 'nav-settings', end: false },
 ];
 
@@ -61,6 +63,7 @@ export function App() {
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/tasks/:id" element={<TaskDetailPage />} />
           <Route path="/audit" element={<AuditPage />} />
+          <Route path="/harness" element={<HarnessPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<p className="empty">Page not found.</p>} />
         </Routes>

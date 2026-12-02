@@ -162,3 +162,43 @@ export interface ModelBlock {
   model: string;
   suggestions: string[];
 }
+
+/** B-047: GET /api/harness/gates (D-99). */
+export type GateRunStatus = 'pass' | 'fail' | 'env_error';
+export interface GateStat {
+  projectId: string;
+  gate: string;
+  runs: number;
+  pass: number;
+  fail: number;
+  envError: number;
+  avgDurationMs: number | null;
+  flaky: boolean;
+  flakyCount: number;
+  neverFailed: boolean;
+  lastStatus: GateRunStatus;
+  lastRunAt: string;
+  recent: GateRunStatus[];
+}
+export interface GateStatsResult {
+  minRuns: number;
+  gates: GateStat[];
+}
+
+/** B-047: POST /api/projects/:id/gates/:name/test (D-102). */
+export interface GateFixtureCase {
+  kind: 'pass' | 'fail';
+  expected: 'pass' | 'fail';
+  actual: GateRunStatus | null;
+  ok: boolean;
+  summary: string;
+  findings: unknown[];
+  durationMs: number;
+}
+export interface GateSelfTestResult {
+  gate: string;
+  status: 'ok' | 'failed' | 'no_fixtures';
+  cases: GateFixtureCase[];
+  missing: ('pass' | 'fail')[];
+  fixturesDir: string;
+}

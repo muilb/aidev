@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ErrorNote, Page } from '../components';
 import { useLoad } from '../hooks';
 import { api } from '../lib/api';
+import { fromParam, taskToFormValues } from '../lib/cloneTask';
 
 export function NewTaskPage() {
   const nav = useNavigate();
@@ -17,6 +18,32 @@ export function NewTaskPage() {
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+
+  const from = fromParam(params);
+  const [fromNote, setFromNote] = useState<string>();
+  useEffect(() => {
+    if (!from) return;
+    let cancelled = false;
+    api
+      .task(from)
+      .then((t) => {
+        if (cancelled) return;
+        const v = taskToFormValues(t);
+        setProjectId(v.projectId);
+        setSkill(v.skill);
+        setDescription(v.description);
+        setApprovePlan(v.approvePlan);
+        setApprovePR(v.approvePR);
+        setMaxIterations(v.maxIterations);
+        setFromNote(`Copied from task #${t.seq}. Change anything you like, then create the task.`);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(`Could not load task ${from} to copy: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [from]);
 
   const list = projects.data ?? [];
   const selected = projectId || list[0]?.id || '';
@@ -51,6 +78,11 @@ export function NewTaskPage() {
         </div>
       ) : (
         <form className="card stack" onSubmit={submit} data-testid="task-form">
+          {fromNote && (
+            <div className="alert alert-wait" data-testid="task-from-note">
+              {fromNote}
+            </div>
+          )}
           <div className="form-row">
             <label className="grow">
               <span>Repository</span>

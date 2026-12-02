@@ -315,3 +315,6 @@ details[open] > summary::before { content: '▼'; }
 .gate-chip.is-selected { outline: 2px solid var(--accent, currentColor); outline-offset: 1px; }
 .gate-chip-count { margin-left: 6px; font-weight: 700; opacity: 0.8; }
 .gate-detail { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+
+.hint-card { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--border, #d0d5dd); border-radius: 8px; background: var(--surface, #fff); color: var(--text, inherit); }
+.hint-actions { margin-top: 8px; gap: 8px; flex-wrap: wrap; }

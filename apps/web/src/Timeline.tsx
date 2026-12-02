@@ -28,6 +28,26 @@ export function HintLine({ message }: { message: string }) {
   );
 }
 
+/** Error card at the end of a failed task: explanation plus action buttons. */
+export function ErrorCard({ message, endReason, taskId }: { message: string; endReason?: string | null; taskId: string }) {
+  const hint = errorHint(message, { endReason, taskId });
+  if (!hint) return null;
+  return (
+    <div className="hint-card" data-testid="error-hint" data-kind={hint.kind}>
+      <div className="small">{hint.text}</div>
+      {hint.actions.length > 0 && (
+        <div className="row hint-actions">
+          {hint.actions.map((a) => (
+            <Link key={a.kind} to={a.to} className={`btn${a.kind === 'clone' ? ' primary' : ''}`} data-testid={`error-action-${a.kind}`}>
+              {a.label}
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Findings({ findings }: { findings: FindingView[] }) {
   if (findings.length === 0) return <p className="muted small">No findings.</p>;
   return (

@@ -72,18 +72,56 @@ const REASONS: Record<string, string> = {
 
 export const KNOWN_REASONS = Object.keys(REASONS);
 
+export interface HintAction {
+  kind: 'settings' | 'clone';
+  label: string;
+  /** Route to open. */
+  to: string;
+}
+
 export interface ErrorHint {
-  kind: 'quota' | 'auth';
+  kind: 'quota' | 'auth' | 'model';
   text: string;
   /** Route to link to, if any. */
   link?: string;
+  /** Buttons for the error card (in order). `clone` only when the task id is known. */
+  actions: HintAction[];
+  /** Model name quoted in the error (kind `model`), if any. */
+  model?: string;
 }
 
-/** D-55: agent errors start with `quota:` or `auth:`. */
-export function errorHint(message: string | null | undefined): ErrorHint | undefined {
-  const m = message?.trimStart().toLowerCase() ?? '';
-  if (m.startsWith('quota:')) return { kind: 'quota', text: 'Usage limit reached. Wait for the limit to reset, or switch to an API key.' };
-  if (m.startsWith('auth:')) return { kind: 'auth', text: 'Not logged in. Check the sign-in status in Settings.', link: '/settings' };
+/** Same logic as `extractModelName` in core (providers/errors.ts): the model quoted in a model error. */
+export function extractModelName(message: string): string | undefined {
+  return /\bmodel\s+`([^`\n]+)`/i.exec(message)?.[1] ?? /`([^`\n]+)`\s+model\b/i.exec(message)?.[1];
+}
+
+export const cloneRoute = (taskId: string) => `/new?from=${encodeURIComponent(taskId)}`;
+
+/**
+ * D-55/D-97: agent errors start with `quota:`, `auth:` or `model:`; a task that ended with
+ * `model_unavailable` is a model error whatever its detail says.
+ */
+export function errorHint(message: string | null | undefined, ctx: { endReason?: string | null; taskId?: string } = {}): ErrorHint | undefined {
+  const raw = message ?? '';
+  const m = raw.trimStart().toLowerCase();
+  const clone: HintAction[] = ctx.taskId ? [{ kind: 'clone', label: 'New session with same settings', to: cloneRoute(ctx.taskId) }] : [];
+  const settings: HintAction = { kind: 'settings', label: 'Open Settings', to: '/settings' };
+  if (m.startsWith('quota:')) {
+    return { kind: 'quota', text: 'Usage limit reached. Wait for the limit to reset, or switch to an API key.', actions: clone };
+  }
+  if (m.startsWith('auth:')) {
+    return { kind: 'auth', text: 'Not logged in. Check the sign-in status in Settings.', link: '/settings', actions: [settings, ...clone] };
+  }
+  if (m.startsWith('model:') || ctx.endReason === 'model_unavailable') {
+    const model = extractModelName(raw);
+    return {
+      kind: 'model',
+      text: `${model ? `The model "${model}"` : 'The configured model'} is not available to this account. Choose another model in Settings, then start a new session.`,
+      link: '/settings',
+      actions: [settings, ...clone],
+      ...(model ? { model } : {}),
+    };
+  }
   return undefined;
 }
 

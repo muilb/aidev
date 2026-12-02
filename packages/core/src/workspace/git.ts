@@ -108,7 +108,7 @@ export interface GitLockRetryPolicy {
 
 export const DEFAULT_GIT_LOCK_RETRY: GitLockRetryPolicy = { attempts: 6, baseDelayMs: 50, maxDelayMs: 1_000, totalMs: 5_000 };
 
-const LOCK_ERROR = /Unable to create '[^'\n]*\.lock'|\.lock': File exists|could not lock config file|index\.lock/i;
+const LOCK_ERROR = /Unable to create '[^'\n]*\.lock'|\.lock': File exists|could not lock config file/i;
 
 /** True for a {@link GitError} caused by a lock file held by another git process (transient). */
 export function isGitLockError(e: unknown): boolean {

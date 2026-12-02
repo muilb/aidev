@@ -5,6 +5,7 @@ import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
+import { listModels } from './models.js';
 import { validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { buildSummary } from './summary.js';
@@ -302,6 +303,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { ...settings.get(), apiKeys: [key('ANTHROPIC_API_KEY'), key('OPENAI_API_KEY'), key('TYPESAFE_API_KEY')] };
   };
   app.get('/api/settings', async () => settingsView());
+  app.get('/api/models', async () => listModels(settings.get()));
   app.put('/api/settings', async (req) => {
     const r = validateSettingsPatch(req.body);
     if (r.error) throw new HttpError(400, r.error);

@@ -26,6 +26,8 @@ export interface AppSettings {
   defaultReviewer: AgentDefault;
   /** App-wide default for `max_iterations` (D-23: task > gates.yaml > this). */
   defaultMaxIterations: number;
+  /** Models the user turned on or added by hand (B-008). The catalog in models.ts is only a suggestion list. */
+  enabledModels: { provider: AgentProviderId; model: string }[];
   /** Extra G0 denylist entries: case-insensitive regular expression sources. */
   denylist: string[];
 }
@@ -33,6 +35,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultMaxIterations: 5,
   denylist: [],
+  enabledModels: [],
   defaultImplementer: { provider: 'claude' },
   defaultReviewer: { provider: 'codex' },
 };
@@ -64,6 +67,26 @@ export function parseAgentDefault(v: unknown, field: string): { value?: AgentDef
   return { value: out };
 }
 
+export const MAX_ENABLED_MODELS = 200;
+
+/** Validates `enabledModels`: `{provider, model}[]`, trimmed, de-duplicated, model required (same rules as a default's model). */
+export function parseEnabledModels(v: unknown): { value?: AppSettings['enabledModels']; error?: string } {
+  if (!Array.isArray(v)) return { error: 'enabledModels must be an array' };
+  if (v.length > MAX_ENABLED_MODELS) return { error: `enabledModels has too many entries (max ${MAX_ENABLED_MODELS})` };
+  const out: AppSettings['enabledModels'] = [];
+  const seen = new Set<string>();
+  for (const [i, item] of v.entries()) {
+    const r = parseAgentDefault(item, `enabledModels[${i}]`);
+    if (r.error) return { error: r.error };
+    if (!r.value!.model) return { error: `enabledModels[${i}].model is required` };
+    const k = `${r.value!.provider}\u0000${r.value!.model}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ provider: r.value!.provider, model: r.value!.model! });
+  }
+  return { value: out };
+}
+
 export const MAX_ITERATIONS_LIMIT = 50;
 
 /** Returns an error message, or undefined when valid. */
@@ -83,6 +106,11 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     const r = parseAgentDefault(p[key], key);
     if (r.error) return { error: r.error };
     out[key] = r.value!;
+  }
+  if (p.enabledModels !== undefined) {
+    const r = parseEnabledModels(p.enabledModels);
+    if (r.error) return { error: r.error };
+    out.enabledModels = r.value!;
   }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
@@ -109,7 +137,7 @@ export class SettingsStore {
 
   get(): AppSettings {
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { ...DEFAULT_SETTINGS.defaultReviewer } };
+    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { ...DEFAULT_SETTINGS.defaultReviewer } };
     for (const r of rows) {
       try {
         const v: unknown = JSON.parse(r.value);
@@ -117,6 +145,10 @@ export class SettingsStore {
         if (r.key === 'defaultImplementer' || r.key === 'defaultReviewer') {
           const parsed = parseAgentDefault(v, r.key);
           if (parsed.value) s[r.key] = parsed.value;
+        }
+        if (r.key === 'enabledModels') {
+          const parsed = parseEnabledModels(v);
+          if (parsed.value) s.enabledModels = parsed.value;
         }
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {

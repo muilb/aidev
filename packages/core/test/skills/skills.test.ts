@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FileSkillRegistry, loadSkills, seedBuiltinSkills, skillsDir } from '../../src/skills/index.js';
+import { FileSkillRegistry, isValidSkillName, loadSkills, seedBuiltinSkills, serializeSkill, skillsDir, validateSkillInput, validateSkillYaml } from '../../src/skills/index.js';
 
 let home: string;
 beforeEach(async () => {
@@ -223,5 +223,67 @@ describe('two sources, source and kind (B-032)', () => {
     expect((await reg.get('a', repo))!.description).toBe('three');
     await rm(join(repo, '.aidev'), { recursive: true });
     expect((await reg.get('a', repo))!.description).toBe('two');
+  });
+
+  it('B-033: serializeSkill round-trips through the loader (draft, agents, gates, multi-line text)', async () => {
+    const input = {
+      description: 'd',
+      whenToUse: 'when x',
+      draft: true,
+      implementPrompt: 'line1\nline2: with colon\n  indented',
+      reviewCriteria: 'r',
+      outputFormat: 'o',
+      extraGates: [{ name: 'lint', run: 'npm run lint', timeout: 30 }],
+      maxIterations: 3,
+      approvals: { plan: true },
+      agents: { reviewer: { provider: 'codex', model: 'm1', effort: 'high' }, implementer: { model: 'opus' } },
+      tools: { bash: false, writeAllow: ['docs/**'] },
+    };
+    const v = validateSkillInput(input);
+    if (!v.ok) throw new Error(JSON.stringify(v.issues));
+    expect(v.skill.kind).toBe('draft');
+    const text = serializeSkill(v.skill);
+    expect(text).toContain('draft: true');
+    const again = validateSkillYaml(text);
+    expect(again).toEqual(v);
+    // and what the loader reads from disk is the same definition, with the draft flag as kind
+    const dir = join(home, 'skills');
+    await mkdir(join(dir, 'rt'), { recursive: true });
+    await writeFile(join(dir, 'rt', 'skill.yaml'), text);
+    const { skills, warnings } = await loadSkills(dir);
+    expect(warnings).toEqual([]);
+    expect(skills[0]).toEqual({ name: 'rt', source: 'global', ...v.skill });
+    // a non-draft skill does not write `draft`
+    const plain = validateSkillInput({ description: 'd', implementPrompt: 'i', reviewCriteria: 'r' });
+    if (!plain.ok) throw new Error('plain');
+    expect(serializeSkill(plain.skill)).not.toContain('draft');
+  });
+
+  it('B-033: validateSkillInput reports dotted paths, unknown keys and YAML syntax errors', () => {
+    const bad = validateSkillInput({ description: 'd', implementPrompt: 'i', reviewCriteria: 'r', agents: { reviewer: { effort: 'nope' } }, extra: 1 });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.issues.map((i) => i.path).sort()).toEqual(['agents.reviewer.effort', 'extra']);
+    }
+    const missing = validateSkillInput({ description: 'd' });
+    expect(!missing.ok && missing.issues.map((i) => i.path).sort()).toEqual(['implementPrompt', 'reviewCriteria']);
+    const syntax = validateSkillYaml('description: [unclosed\n');
+    expect(!syntax.ok && syntax.issues[0]!.path).toBe('');
+    expect(validateSkillInput(null).ok).toBe(false);
+  });
+
+  it('B-033: skill names are [a-z0-9-]{1,64}', () => {
+    for (const ok of ['a', 'fix-bug', 'x9', '-']) expect(isValidSkillName(ok)).toBe(true);
+    for (const bad of ['', '../x', 'a/b', 'A', 'a.b', 'a b', 'x'.repeat(65), '..']) expect(isValidSkillName(bad)).toBe(false);
+  });
+
+  it('B-033: listWithWarnings returns the warnings with the call', async () => {
+    const dir = join(home, 'skills');
+    await mkdir(join(dir, 'bad'), { recursive: true });
+    await writeFile(join(dir, 'bad', 'skill.yaml'), 'description: only\n');
+    const reg = new FileSkillRegistry(dir);
+    const r = await reg.listWithWarnings();
+    expect(r.skills).toEqual([]);
+    expect(r.warnings.map((w) => w.name)).toEqual(['bad']);
   });
 });

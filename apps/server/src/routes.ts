@@ -11,6 +11,7 @@ import { listModels, type ModelRef } from './models.js';
 import { defaultReviewerProvider } from './providers.js';
 import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
+import { registerSkillRoutes } from './skills.js';
 import { buildSummary } from './summary.js';
 import { effectiveAgents, toTaskView } from './taskView.js';
 
@@ -165,31 +166,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   // ------------------------------------------------------------ skills
 
-  /**
-   * `?projectId=` merges the project's `<repo>/.aidev/skills` (read from the repo's working directory, like D-102/D-119;
-   * running tasks read the committed copy in the worktree, like gates.yaml, D-46/D-82). Unknown project → 404.
-   */
-  app.get<{ Querystring: { projectId?: string } }>('/api/skills', async (req) => {
-    const projectId = req.query.projectId || undefined;
-    const project = projectId ? projects.get(projectId) : undefined;
-    if (projectId && !project) throw new HttpError(404, 'project not found');
-    const list = await skills.list(project?.path);
-    return {
-      skills: list.map((s) => ({
-        name: s.name,
-        source: s.source,
-        kind: s.kind,
-        description: s.description,
-        extraGates: s.extraGates.map((g) => g.name),
-        ...(s.whenToUse ? { whenToUse: s.whenToUse } : {}),
-        ...(s.agents ? { agents: s.agents } : {}),
-        ...(s.maxIterations !== undefined ? { maxIterations: s.maxIterations } : {}),
-        ...(s.approvals ? { approvals: s.approvals } : {}),
-        ...(s.tools ? { tools: s.tools } : {}),
-      })),
-      warnings: skills.lastWarnings,
-    };
-  });
+  registerSkillRoutes(app, ctx); // GET/POST/PUT/DELETE /api/skills* (B-033), skills.ts
 
   // ------------------------------------------------------------ tasks
 

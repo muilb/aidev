@@ -1,7 +1,7 @@
 import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { z } from 'zod';
 import { gateHarnessFields, refineGateDefinition } from '../gates/config.js';
 import { AGENT_EFFORTS, AGENT_PROVIDER_IDS } from '../agents/types.js';
@@ -40,7 +40,8 @@ const skillAgentSchema = (role: 'implementer' | 'reviewer') =>
       if (!allowed.includes(a.effort)) ctx.addIssue({ code: 'custom', message: `effort${provider ? ` for ${provider}` : ''} must be one of: ${allowed.join(', ')}`, path: ['effort'] });
     });
 
-const SkillFileSchema = z.object({
+/** Schema of `<skills>/<name>/skill.yaml` (B-033: exported so the API validates with exactly the loader's rules). */
+export const SkillFileSchema = z.object({
   description: z.string().min(1),
   implementPrompt: z.string().min(1),
   reviewCriteria: z.string().min(1),
@@ -76,6 +77,68 @@ const SkillFileSchema = z.object({
   ),
 });
 const KNOWN_KEYS = new Set(Object.keys(SkillFileSchema.shape));
+
+/** Skill name = directory name (D-34, B-033): lowercase letters, digits, hyphen; 1-64 chars. No dots or slashes, so no path traversal. */
+export const SKILL_NAME_RE = /^[a-z0-9-]{1,64}$/;
+export const isValidSkillName = (name: string): boolean => SKILL_NAME_RE.test(name);
+
+export interface SkillIssue {
+  /** Dotted path, e.g. `agents.reviewer.effort` or `extraGates.0.name`; '' = the whole document. */
+  path: string;
+  message: string;
+}
+/** The definition part of a skill (everything a skill.yaml holds); `kind: 'draft'` stands for `draft: true`. */
+export type SkillBody = Omit<Skill, 'name' | 'source'>;
+
+export type SkillValidation = { ok: true; skill: SkillBody } | { ok: false; issues: SkillIssue[] };
+
+/**
+ * B-033: validate a parsed skill document with the loader's schema. Stricter than the loader in one way: unknown
+ * top-level keys are issues (the loader only warns), because a save would silently drop them.
+ * `kind` of the result is 'draft' or 'custom' (built-in/source are derived from disk, not stored).
+ */
+export function validateSkillInput(raw: unknown): SkillValidation {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, issues: [{ path: '', message: 'skill must be an object' }] };
+  const parsed = SkillFileSchema.safeParse(raw);
+  const issues: SkillIssue[] = parsed.success ? [] : parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message }));
+  for (const k of Object.keys(raw)) if (!KNOWN_KEYS.has(k)) issues.push({ path: k, message: 'unknown key' });
+  if (!parsed.success || issues.length > 0) return { ok: false, issues };
+  const { draft, ...def } = parsed.data;
+  return { ok: true, skill: { ...def, kind: draft ? 'draft' : 'custom' } };
+}
+
+/** B-033: validate YAML text (`{yaml}` mode). A syntax error is one issue with path ''. */
+export function validateSkillYaml(text: string): SkillValidation {
+  let raw: unknown;
+  try {
+    raw = parse(text);
+  } catch (err) {
+    return { ok: false, issues: [{ path: '', message: `invalid YAML: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}` }] };
+  }
+  return validateSkillInput(raw);
+}
+
+/**
+ * B-033: skill -> skill.yaml text, in a stable key order. `name`/`source` are not stored (name = directory);
+ * `draft: true` is written back from `kind === 'draft'` (loadSkills strips it off the object); a built-in label is not written.
+ * Round-trip: `validateSkillYaml(serializeSkill(s))` gives back the same definition.
+ */
+export function serializeSkill(skill: SkillBody): string {
+  const doc: Record<string, unknown> = {
+    description: skill.description,
+    ...(skill.whenToUse !== undefined ? { whenToUse: skill.whenToUse } : {}),
+    ...(skill.kind === 'draft' ? { draft: true } : {}),
+    implementPrompt: skill.implementPrompt,
+    reviewCriteria: skill.reviewCriteria,
+    ...(skill.outputFormat !== undefined ? { outputFormat: skill.outputFormat } : {}),
+    ...(skill.extraGates.length > 0 ? { extraGates: skill.extraGates } : {}),
+    ...(skill.maxIterations !== undefined ? { maxIterations: skill.maxIterations } : {}),
+    ...(skill.approvals ? { approvals: skill.approvals } : {}),
+    ...(skill.agents ? { agents: skill.agents } : {}),
+    ...(skill.tools ? { tools: skill.tools } : {}),
+  };
+  return stringify(doc, { lineWidth: 0 });
+}
 
 export interface SkillWarning {
   name: string;
@@ -194,7 +257,7 @@ export class FileSkillRegistry implements SkillRegistry {
   lastWarnings: SkillWarning[] = [];
 
   constructor(
-    private readonly dir: string = skillsDir(),
+    readonly dir: string = skillsDir(),
     private readonly builtinDir: string = builtinSkillsDir(),
   ) {}
 
@@ -210,6 +273,13 @@ export class FileSkillRegistry implements SkillRegistry {
   }
 
   async list(projectPath?: string): Promise<Skill[]> {
+    const r = await this.listWithWarnings(projectPath);
+    this.lastWarnings = r.warnings;
+    return r.skills;
+  }
+
+  /** Same as `list`, but the warnings come back with the call (B-033: `lastWarnings` is per-instance state, shared between requests). */
+  async listWithWarnings(projectPath?: string): Promise<SkillLoadResult> {
     const seeded = await this.seededNames();
     const isBuiltin = async (name: string, text: string) => {
       if (!seeded.has(name)) return false;
@@ -221,10 +291,12 @@ export class FileSkillRegistry implements SkillRegistry {
     };
     const global = await loadSkills(this.dir, { source: 'global', isBuiltin });
     const project = projectPath ? await loadSkills(projectSkillsDir(projectPath), { source: 'project' }) : { skills: [], warnings: [] };
-    this.lastWarnings = [...global.warnings, ...project.warnings];
     const byName = new Map<string, Skill>();
     for (const s of [...global.skills, ...project.skills]) byName.set(s.name, s);
-    return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return {
+      skills: [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+      warnings: [...global.warnings, ...project.warnings],
+    };
   }
 
   async get(name: string, projectPath?: string): Promise<Skill | undefined> {

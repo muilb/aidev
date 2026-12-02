@@ -174,7 +174,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     if (status >= 500) app.log.error(err);
-    void reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message });
+    // `extra` (HttpError of skills.ts): e.g. `issues` of a 400.
+    const extra = status < 500 ? (err as { extra?: Record<string, unknown> }).extra : undefined;
+    void reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message, ...extra });
   });
 
   registerRoutes(app, ctx);

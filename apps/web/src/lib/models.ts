@@ -131,7 +131,7 @@ export function previewAgent(role: Role, c: AgentChoice, input: PreviewInput): E
   return { provider: { value: provider, source: ps }, model: pick(c.model.trim(), def?.model), effort: pick(c.effort, def?.effort) };
 }
 
-export const SOURCE_LABEL: Record<AgentSource, string> = { task: 'this task', settings: 'Settings', env: 'AIDEV_REVIEWER', default: 'default' };
+export const SOURCE_LABEL: Record<AgentSource, string> = { task: 'this task', skill: 'skill', settings: 'Settings', env: 'AIDEV_REVIEWER', default: 'default' };
 
 /** One line: "Codex (Settings) · gpt-5.4 (this task) · effort SDK default". */
 export function describePreview(p: EffectivePreview): string {

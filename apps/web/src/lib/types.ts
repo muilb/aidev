@@ -57,7 +57,7 @@ export interface Task {
   updatedAt: string;
 }
 
-export type AgentSource = 'task' | 'settings' | 'env' | 'default';
+export type AgentSource = 'task' | 'skill' | 'settings' | 'env' | 'default';
 export interface EffectiveAgent {
   provider: string;
   model: string | null;
@@ -69,10 +69,88 @@ export interface EffectiveAgents {
   reviewer: EffectiveAgent;
 }
 
+/** B-031/B-032: one role's agent in a skill; every field optional. */
+export interface SkillAgentWire {
+  provider?: 'claude' | 'codex';
+  model?: string;
+  effort?: string;
+}
+export interface SkillAgentsWire {
+  implementer?: SkillAgentWire;
+  reviewer?: SkillAgentWire;
+}
+export type SkillSource = 'global' | 'project';
+export type SkillKind = 'built-in' | 'custom' | 'draft';
+
+/** B-034: GET /api/skills `stats` (usage over the sessions that resolved to the skill). */
+export interface SkillStatsWire {
+  sessions: number;
+  finished: number;
+  prCreated: number;
+  prRate: number | null;
+  avgIterations: number | null;
+  avgTokens: { input: number; output: number; total: number; tasks: number } | null;
+}
+
+/** GET /api/skills list entry (D-128, D-129). */
 export interface SkillInfo {
   name: string;
+  source: SkillSource;
+  kind: SkillKind;
   description: string;
   extraGates: string[];
+  whenToUse?: string;
+  agents?: SkillAgentsWire;
+  maxIterations?: number;
+  approvals?: { plan?: boolean; pr?: boolean };
+  tools?: { bash?: boolean; writeAllow?: string[] };
+  stats: SkillStatsWire;
+}
+
+/** A gate of `extraGates` as stored in skill.yaml (only the keys the form edits are typed; others pass through). */
+export interface SkillGateWire {
+  name: string;
+  run?: string;
+  runtime?: 'shell' | 'python' | 'node' | 'binary';
+  timeout?: number;
+  [key: string]: unknown;
+}
+
+/** GET /api/skills/:name `skill`. */
+export interface SkillDetail {
+  name: string;
+  source: SkillSource;
+  kind: SkillKind;
+  description: string;
+  whenToUse?: string;
+  implementPrompt: string;
+  reviewCriteria: string;
+  outputFormat?: string;
+  extraGates: SkillGateWire[];
+  maxIterations?: number;
+  approvals?: { plan?: boolean; pr?: boolean };
+  agents?: SkillAgentsWire;
+  tools?: { bash?: boolean; writeAllow?: string[] };
+}
+
+/** GET/POST/PUT of one skill. */
+export interface SkillResult {
+  skill: SkillDetail;
+  yaml: string;
+  warnings: { name: string; message: string }[];
+}
+
+export interface SkillIssueWire {
+  field: string;
+  message: string;
+}
+
+/** POST /api/skills/:name/dry-run */
+export interface DryRunResult {
+  skill: { name: string; source: SkillSource; kind: SkillKind };
+  taskDescription: string;
+  prompts: { plan: string; implement: string; review: string };
+  placeholders: { plan: string; diff: string };
 }
 
 export interface WireEvent {

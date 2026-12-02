@@ -1,7 +1,7 @@
 import type { AgentChoicePayload } from './models';
 import type { ResumeBody } from './resume';
 import type { Slots } from './sessions';
-import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
+import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -51,7 +51,13 @@ export const api = {
   projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),
   addProject: (path: string, name?: string) => post<{ project: Project }>('/api/projects', { path, ...(name ? { name } : {}) }).then((r) => r.project),
   removeProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
-  skills: () => request<{ skills: SkillInfo[]; warnings: { name: string; message: string }[] }>('/api/skills'),
+  skills: (projectId?: string) => request<{ skills: SkillInfo[]; warnings: { name: string; message: string }[] }>(`/api/skills${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  skill: (name: string, projectId?: string) => request<SkillResult>(`/api/skills/${encodeURIComponent(name)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  /** Body: the skill fields plus `name`, or `{name, yaml}`. */
+  createSkill: (body: Record<string, unknown>) => post<SkillResult>('/api/skills', body),
+  /** Body: the skill fields, or `{yaml}`. */
+  saveSkill: (name: string, body: Record<string, unknown>) => request<SkillResult>(`/api/skills/${encodeURIComponent(name)}`, { method: 'PUT', json: body }),
+  deleteSkill: (name: string) => request<void>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
   task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),
   createTask: (body: {

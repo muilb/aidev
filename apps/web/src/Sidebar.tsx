@@ -11,6 +11,7 @@ const NAV = [
   { to: '/', label: 'Sessions', id: 'nav-tasks', end: true },
   { to: '/projects', label: 'Projects', id: 'nav-projects', end: false },
   { to: '/audit', label: 'Audit', id: 'nav-audit', end: false },
+  { to: '/skills', label: 'Skills', id: 'nav-skills', end: false },
   { to: '/harness', label: 'Harness', id: 'nav-harness', end: false },
   { to: '/settings', label: 'Settings', id: 'nav-settings', end: false },
 ];

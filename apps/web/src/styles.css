@@ -371,3 +371,16 @@ details[open] > summary::before { content: '▼'; }
 .model-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .btn.small { padding: 3px 10px; font-size: 0.8rem; }
 @media (max-width: 720px) { .models-table { display: block; overflow-x: auto; } }
+
+/* harness (B-047) */
+.harness-layers { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.harness-layer { display: flex; gap: 10px; align-items: flex-start; }
+.harness-layer-id { font-weight: 700; color: var(--muted); min-width: 1.6rem; }
+.harness-layer .badge { margin-left: 6px; }
+.th-sort { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+.gate-recent { font-family: ui-monospace, monospace; letter-spacing: 1px; white-space: nowrap; }
+.gate-recent .recent-pass { color: var(--ok); }
+.gate-recent .recent-fail { color: var(--bad); }
+.gate-recent .recent-env_error { color: var(--muted); }
+.harness-cases { margin: 4px 0 0; padding-left: 16px; font-size: 0.8rem; }
+.table-wrap { overflow-x: auto; }

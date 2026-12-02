@@ -56,10 +56,10 @@ async function collect(it: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
   return out;
 }
 
-function run(opts: { prompt?: string; sessionId?: string; signal?: AbortSignal; provider?: ClaudeProvider } = {}) {
+function run(opts: { prompt?: string; sessionId?: string; signal?: AbortSignal; provider?: ClaudeProvider; model?: string; effort?: string } = {}) {
   const provider = opts.provider ?? new ClaudeProvider();
   return collect(
-    provider.run({ cwd: wt, prompt: opts.prompt ?? `${phaseMarker('implement', 1)}\nDo it`, sessionId: opts.sessionId, signal: opts.signal ?? new AbortController().signal }),
+    provider.run({ cwd: wt, prompt: opts.prompt ?? `${phaseMarker('implement', 1)}\nDo it`, sessionId: opts.sessionId, signal: opts.signal ?? new AbortController().signal, model: opts.model, effort: opts.effort }),
   );
 }
 
@@ -268,6 +268,22 @@ describe('ClaudeProvider options', () => {
     expect(sdk.calls[0]!.options.model).toBe('claude-x');
     expect(sdk.calls[0]!.options.maxTurns).toBe(7);
     expect(events).toContainEqual({ type: 'message', text: 'deny' });
+  });
+
+  it('input.model / input.effort override the constructor model (B-001)', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', 'ok');
+    };
+    await run({ provider: new ClaudeProvider({ model: 'y' }), model: 'x', effort: 'high' });
+    expect(sdk.calls[0]!.options.model).toBe('x');
+    expect(sdk.calls[0]!.options.effort).toBe('high');
+    // no input → constructor model, no effort; unknown effort is not forwarded
+    await run({ provider: new ClaudeProvider({ model: 'y' }) });
+    expect(sdk.calls[1]!.options.model).toBe('y');
+    expect(sdk.calls[1]!.options.effort).toBeUndefined();
+    await run({ provider: new ClaudeProvider(), effort: 'turbo' });
+    expect(sdk.calls[2]!.options.model).toBeUndefined();
+    expect(sdk.calls[2]!.options.effort).toBeUndefined();
   });
 });
 

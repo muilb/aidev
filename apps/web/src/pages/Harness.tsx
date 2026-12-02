@@ -4,20 +4,31 @@ import { useLoad } from '../hooks';
 import { api } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import {
+  fixtureLabel,
   formatAvgDuration,
+  formatGateSource,
   formatRunSummary,
   gateLabels,
   groupByProject,
+  type HarnessGate,
   layerStatus,
+  mergeHarnessGates,
   passRate,
   recentGlyph,
   selfTestHeadline,
   sortGates,
   type GateSortKey,
 } from '../lib/harness';
-import type { GateSelfTestResult, GateStat } from '../lib/types';
+import type { GateDef, GateSelfTestResult } from '../lib/types';
 
 type TestState = { busy: true } | { busy?: false; result?: GateSelfTestResult; error?: string };
+
+/** Gates.yaml of one project; `error` when the file is invalid (422) or unreadable. */
+interface ProjectDefs {
+  projectId: string;
+  gates: GateDef[];
+  error?: string;
+}
 
 const COLUMNS: { key: GateSortKey; label: string }[] = [
   { key: 'gate', label: 'Gate' },
@@ -31,14 +42,29 @@ export function HarnessPage() {
   const stats = useLoad(() => api.gateStats());
   const projects = useLoad(() => api.projects());
   const settings = useLoad(() => api.settings());
+  const defs = useLoad(async (): Promise<ProjectDefs[]> => {
+    const list = await api.projects();
+    return Promise.all(
+      list.map(async (p): Promise<ProjectDefs> => {
+        try {
+          return { projectId: p.id, gates: (await api.gateDefs(p.id)).gates };
+        } catch (e) {
+          return { projectId: p.id, gates: [], error: e instanceof Error ? e.message : String(e) };
+        }
+      }),
+    );
+  });
   const [sortKey, setSortKey] = useState<GateSortKey>('runs');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
   const [tests, setTests] = useState<Record<string, TestState>>({});
 
-  const gates = stats.data?.gates ?? [];
-  const layers = layerStatus({ denylistCount: settings.data?.denylist.length ?? 0, gateCount: gates.length, gatesLoaded: !!stats.data });
+  const rows = mergeHarnessGates(defs.data ?? [], stats.data?.gates ?? []);
+  const layers = layerStatus({ denylistCount: settings.data?.denylist.length ?? 0, gateCount: stats.data?.gates.length ?? 0, gatesLoaded: !!stats.data });
   const nameOf = (id: string) => projects.data?.find((p) => p.id === id)?.name ?? id;
-  const byProject = groupByProject(gates);
+  const byProject = groupByProject(rows);
+  const defErrors = new Map((defs.data ?? []).filter((d) => d.error).map((d) => [d.projectId, d.error!]));
+  const projectIds = [...new Set([...byProject.keys(), ...defErrors.keys()])];
+  const loaded = !!stats.data && !!defs.data;
 
   function sortBy(key: GateSortKey) {
     if (key === sortKey) setDir(dir === 'asc' ? 'desc' : 'asc');
@@ -48,7 +74,7 @@ export function HarnessPage() {
     }
   }
 
-  async function test(g: GateStat) {
+  async function test(g: Pick<HarnessGate, 'projectId' | 'gate'>) {
     const k = `${g.projectId}/${g.gate}`;
     setTests((t) => ({ ...t, [k]: { busy: true } }));
     try {
@@ -82,95 +108,129 @@ export function HarnessPage() {
 
       <h2>Gate library</h2>
       <p className="muted">
-        Statistics come from the audit log, so a gate appears after its first run. Test gate runs the fixtures in <code>.aidev/gates/fixtures/&lt;gate&gt;/</code> (pass/ and fail/).
+        Gates come from <code>.aidev/gates.yaml</code> (working copy), statistics from the audit log. A defined gate shows with 0 runs until it runs. Test gate runs the fixtures in{' '}
+        <code>.aidev/gates/fixtures/&lt;gate&gt;/</code> (pass/ and fail/).
       </p>
       <ErrorNote error={stats.error} />
+      <ErrorNote error={defs.error} />
       {stats.loading && !stats.data && <p className="muted">Loading...</p>}
-      {stats.data && gates.length === 0 && <Empty>No gate has run yet. Run a task and its gates will show up here.</Empty>}
-      {[...byProject.entries()].map(([pid, list]) => (
-        <section key={pid} className="card" data-testid={`harness-project-${pid}`}>
-          <h3 data-testid="harness-project-name">{nameOf(pid)}</h3>
-          <div className="table-wrap">
-            <table className="table" data-testid="harness-gates-table">
-              <thead>
-                <tr>
-                  {COLUMNS.map((c) => (
-                    <th key={c.key}>
-                      <button type="button" className="th-sort" onClick={() => sortBy(c.key)} data-testid={`harness-sort-${c.key}`}>
-                        {c.label}
-                        {sortKey === c.key ? (dir === 'asc' ? ' ^' : ' v') : ''}
-                      </button>
-                    </th>
-                  ))}
-                  <th>History</th>
-                  <th>Labels</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {sortGates(list, sortKey, dir).map((g) => {
-                  const k = `${g.projectId}/${g.gate}`;
-                  const t = tests[k];
-                  const head = t && !t.busy && t.result ? selfTestHeadline(t.result) : undefined;
-                  return (
-                    <tr key={k} data-testid={`harness-gate-${g.gate}`}>
-                      <td>
-                        <code>{g.gate}</code>
-                      </td>
-                      <td data-testid={`harness-gate-runs-${g.gate}`} title={formatRunSummary(g)}>
-                        {g.runs}
-                      </td>
-                      <td data-testid={`harness-gate-fail-${g.gate}`} title={`pass rate ${passRate(g)}`}>
-                        {g.fail}
-                      </td>
-                      <td>{formatAvgDuration(g.avgDurationMs)}</td>
-                      <td>{formatDateTime(g.lastRunAt)}</td>
-                      <td>
-                        <span className="gate-recent" data-testid={`harness-gate-recent-${g.gate}`}>
-                          {g.recent.map((s, i) => (
-                            <span key={i} className={`recent-${s}`} title={s}>
-                              {recentGlyph(s)}
-                            </span>
-                          ))}
-                        </span>
-                      </td>
-                      <td>
-                        {gateLabels(g).map((l) => (
-                          <span key={l} className={`badge tone-${l === 'flaky' ? 'wait' : 'ok'}`} data-testid={`harness-label-${l}-${g.gate}`}>
-                            {l}
-                          </span>
-                        ))}
-                      </td>
-                      <td>
-                        <button type="button" className="btn small" disabled={t?.busy} onClick={() => test(g)} data-testid={`harness-test-${g.gate}`}>
-                          {t?.busy ? 'Testing...' : 'Test gate'}
-                        </button>
-                        {t && !t.busy && t.error && (
-                          <div className="alert alert-bad" data-testid={`harness-test-error-${g.gate}`}>
-                            {t.error}
-                          </div>
-                        )}
-                        {head && t && !t.busy && t.result && (
-                          <div data-testid={`harness-test-result-${g.gate}`} data-status={t.result.status}>
-                            <span className={`badge tone-${head.tone}`}>{head.text}</span>
-                            <ul className="harness-cases">
-                              {t.result.cases.map((c) => (
-                                <li key={c.kind} data-testid={`harness-test-case-${g.gate}-${c.kind}`} data-ok={c.ok}>
-                                  {c.kind}/: expected {c.expected}, got {c.actual ?? 'not run'} - {c.summary}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </td>
+      {loaded && rows.length === 0 && <Empty>No gate is configured or has run yet. Add gates to .aidev/gates.yaml and run a task.</Empty>}
+      {projectIds.map((pid) => {
+        const list = byProject.get(pid) ?? [];
+        const defError = defErrors.get(pid);
+        return (
+          <section key={pid} className="card" data-testid={`harness-project-${pid}`}>
+            <h3 data-testid="harness-project-name">{nameOf(pid)}</h3>
+            {defError && (
+              <div className="alert alert-bad" data-testid={`harness-defs-error-${pid}`}>
+                {defError}
+              </div>
+            )}
+            {!defError && list.length === 0 && <p className="muted">No gates.</p>}
+            {list.length > 0 && (
+              <div className="table-wrap">
+                <table className="table" data-testid="harness-gates-table">
+                  <thead>
+                    <tr>
+                      {COLUMNS.map((c) => (
+                        <th key={c.key}>
+                          <button type="button" className="th-sort" onClick={() => sortBy(c.key)} data-testid={`harness-sort-${c.key}`}>
+                            {c.label}
+                            {sortKey === c.key ? (dir === 'asc' ? ' ^' : ' v') : ''}
+                          </button>
+                        </th>
+                      ))}
+                      <th>Stage</th>
+                      <th>Source</th>
+                      <th>History</th>
+                      <th>Labels</th>
+                      <th />
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ))}
+                  </thead>
+                  <tbody>
+                    {sortGates(list, sortKey, dir).map((g) => {
+                      const k = `${g.projectId}/${g.gate}`;
+                      const t = tests[k];
+                      const head = t && !t.busy && t.result ? selfTestHeadline(t.result) : undefined;
+                      const def = g.def ?? null;
+                      return (
+                        <tr key={k} data-testid={`harness-gate-${g.gate}`}>
+                          <td>
+                            <code>{g.gate}</code>
+                          </td>
+                          <td data-testid={`harness-gate-runs-${g.gate}`} title={formatRunSummary(g)}>
+                            {g.runs}
+                          </td>
+                          <td data-testid={`harness-gate-fail-${g.gate}`} title={`pass rate ${passRate(g)}`}>
+                            {g.fail}
+                          </td>
+                          <td>{formatAvgDuration(g.avgDurationMs)}</td>
+                          <td>{g.lastRunAt ? formatDateTime(g.lastRunAt) : '-'}</td>
+                          <td data-testid={`harness-gate-stage-${g.gate}`}>{def ? def.stage : <span className="muted">-</span>}</td>
+                          <td>
+                            {def ? (
+                              <>
+                                <code data-testid={`harness-gate-source-${g.gate}`}>{formatGateSource(def)}</code>
+                                <div className="muted" data-testid={`harness-gate-fixtures-${g.gate}`}>
+                                  {fixtureLabel(def.hasFixtures)}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="muted" data-testid={`harness-gate-internal-${g.gate}`}>
+                                not in gates.yaml
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <span className="gate-recent" data-testid={`harness-gate-recent-${g.gate}`}>
+                              {g.recent.map((s, i) => (
+                                <span key={i} className={`recent-${s}`} title={s}>
+                                  {recentGlyph(s)}
+                                </span>
+                              ))}
+                            </span>
+                          </td>
+                          <td>
+                            {gateLabels(g).map((l) => (
+                              <span key={l} className={`badge tone-${l === 'flaky' ? 'wait' : 'ok'}`} data-testid={`harness-label-${l}-${g.gate}`}>
+                                {l}
+                              </span>
+                            ))}
+                          </td>
+                          <td>
+                            {def && (
+                              <button type="button" className="btn small" disabled={t?.busy} onClick={() => test(g)} data-testid={`harness-test-${g.gate}`}>
+                                {t?.busy ? 'Testing...' : 'Test gate'}
+                              </button>
+                            )}
+                            {t && !t.busy && t.error && (
+                              <div className="alert alert-bad" data-testid={`harness-test-error-${g.gate}`}>
+                                {t.error}
+                              </div>
+                            )}
+                            {head && t && !t.busy && t.result && (
+                              <div data-testid={`harness-test-result-${g.gate}`} data-status={t.result.status}>
+                                <span className={`badge tone-${head.tone}`}>{head.text}</span>
+                                <ul className="harness-cases">
+                                  {t.result.cases.map((c) => (
+                                    <li key={c.kind} data-testid={`harness-test-case-${g.gate}-${c.kind}`} data-ok={c.ok}>
+                                      {c.kind}/: expected {c.expected}, got {c.actual ?? 'not run'} - {c.summary}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })}
     </Page>
   );
 }

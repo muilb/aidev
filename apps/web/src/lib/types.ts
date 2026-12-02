@@ -202,3 +202,18 @@ export interface GateSelfTestResult {
   missing: ('pass' | 'fail')[];
   fixturesDir: string;
 }
+
+/** B-047b: GET /api/projects/:id/gates (gates.yaml of the working directory). */
+export interface GateDef {
+  name: string;
+  stage: 'g1' | 'g2';
+  kind: 'builtin' | 'script';
+  use?: string;
+  run?: string;
+  runtime?: 'shell' | 'python' | 'node' | 'binary';
+  hasFixtures: { pass: boolean; fail: boolean };
+  scriptHash: string;
+}
+export interface GateDefsResult {
+  gates: GateDef[];
+}

@@ -1,4 +1,4 @@
-import type { GateRunStatus, GateSelfTestResult, GateStat } from './types';
+import type { GateDef, GateRunStatus, GateSelfTestResult, GateStat } from './types';
 
 /** B-047: pure helpers for the Harness screen. */
 
@@ -62,15 +62,74 @@ export function gateLabels(g: Pick<GateStat, 'flaky' | 'neverFailed'>): GateLabe
   return out;
 }
 
+/**
+ * One row of the Harness table (B-047b): a gate from gates.yaml merged with its audit stats.
+ * A gate that is defined but has never run has zero stats and null last-run fields.
+ * `def` is null for a gate seen only in the audit (e.g. internal `plan`, `integrity`), which gets no Test button.
+ */
+export interface HarnessGate extends Omit<GateStat, 'lastStatus' | 'lastRunAt' | 'recent'> {
+  lastStatus: GateRunStatus | null;
+  lastRunAt: string | null;
+  recent: GateRunStatus[];
+  def?: GateDef | null;
+}
+
+/** Defined gates (per project) merged with audit stats (per project and gate); stats win for the numbers, the definition is kept. */
+export function mergeHarnessGates(defs: { projectId: string; gates: GateDef[] }[], stats: GateStat[]): HarnessGate[] {
+  const byKey = new Map<string, HarnessGate>();
+  for (const { projectId, gates } of defs) {
+    for (const def of gates) {
+      const key = `${projectId}\u0000${def.name}`;
+      if (byKey.has(key)) continue;
+      byKey.set(key, {
+        projectId,
+        gate: def.name,
+        runs: 0,
+        pass: 0,
+        fail: 0,
+        envError: 0,
+        avgDurationMs: null,
+        flaky: false,
+        flakyCount: 0,
+        neverFailed: false,
+        lastStatus: null,
+        lastRunAt: null,
+        recent: [],
+        def,
+      });
+    }
+  }
+  for (const s of stats) {
+    const key = `${s.projectId}\u0000${s.gate}`;
+    const def = byKey.get(key)?.def ?? null;
+    byKey.set(key, { ...s, def });
+  }
+  return [...byKey.values()];
+}
+
+/** "builtin/scope" or "node: .aidev/gates/check.mjs" (the runtime is shown only for a script gate). */
+export function formatGateSource(def: Pick<GateDef, 'kind' | 'use' | 'run' | 'runtime'>): string {
+  if (def.kind === 'builtin') return def.use ?? 'builtin';
+  return `${def.runtime ?? 'shell'}: ${def.run ?? ''}`;
+}
+
+/** "pass + fail fixtures", "pass fixture only", "no fixtures". */
+export function fixtureLabel(f: GateDef['hasFixtures']): string {
+  if (f.pass && f.fail) return 'pass + fail fixtures';
+  if (f.pass) return 'pass fixture only';
+  if (f.fail) return 'fail fixture only';
+  return 'no fixtures';
+}
+
 export type GateSortKey = 'gate' | 'runs' | 'fail' | 'avgDuration' | 'lastRun';
-export function sortGates(gates: GateStat[], key: GateSortKey, dir: 'asc' | 'desc' = 'desc'): GateStat[] {
-  const val = (g: GateStat): number | string => {
+export function sortGates<T extends Pick<GateStat, 'gate' | 'runs' | 'fail' | 'avgDurationMs'> & { lastRunAt: string | null }>(gates: T[], key: GateSortKey, dir: 'asc' | 'desc' = 'desc'): T[] {
+  const val = (g: T): number | string => {
     switch (key) {
       case 'gate': return g.gate.toLowerCase();
       case 'runs': return g.runs;
       case 'fail': return g.fail;
       case 'avgDuration': return g.avgDurationMs ?? -1;
-      case 'lastRun': return g.lastRunAt;
+      case 'lastRun': return g.lastRunAt ?? '';
     }
   };
   const sign = dir === 'asc' ? 1 : -1;
@@ -82,8 +141,8 @@ export function sortGates(gates: GateStat[], key: GateSortKey, dir: 'asc' | 'des
   });
 }
 
-export function groupByProject(gates: GateStat[]): Map<string, GateStat[]> {
-  const m = new Map<string, GateStat[]>();
+export function groupByProject<T extends { projectId: string }>(gates: T[]): Map<string, T[]> {
+  const m = new Map<string, T[]>();
   for (const g of gates) {
     const list = m.get(g.projectId);
     if (list) list.push(g);

@@ -75,7 +75,8 @@ export type OrchestratorEventBody =
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
   /** B-054: the Decider chose the flow (only recorded when it was really asked, or chose something other than `standard`). */
   | { type: 'flow_selected'; taskId: string; flow: string; choice: FlowChoice }
-  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string; writeScopes?: string[][]; bash?: false }
+  /** `agent` (B-066): the roster agent of the flow step, only when the step names one. */
+  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string; writeScopes?: string[][]; bash?: false; agent?: string }
   | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
@@ -87,8 +88,16 @@ export type OrchestratorEventBody =
    */
   | { type: 'fast_feedback'; taskId: string; iteration: number; file: string; results: { gate: string; status: string; findings: number }[]; durationMs: number }
   | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
+  /**
+   * B-066: a writing step broke a guard of its agent and failed; the turn's uncommitted changes were discarded. `read_only`: an
+   * `access: read` agent changed files; `agent_scope`: files outside the agent's `allow_write`; `repro_lock`: a `fix` step changed a
+   * file the `repro` step wrote (hash differs from `repro_files_locked`). Only recorded when a guard fails.
+   */
+  | { type: 'step_guard_failed'; taskId: string; iteration: number; step: string; agent?: string; guard: 'read_only' | 'agent_scope' | 'repro_lock'; findings: Finding[] }
+  /** B-066: hashes of the files the `repro` steps wrote (null = the file is absent), after each passing `repro` step; a resume reads the last one. */
+  | { type: 'repro_files_locked'; taskId: string; iteration: number; files: string[]; hashes: Record<string, string | null> }
   /** Uncommitted files (gate artifacts) discarded after a gate stage or before the PR (D-85). Only recorded when non-empty. */
-  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr' | 'resume' | 'rebase'; discarded: string[] }
+  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr' | 'resume' | 'rebase' | 'step_guard'; discarded: string[] }
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */

@@ -11,7 +11,8 @@
  *  - Plan and review phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
  *    Review prompts also ask for structured output with the SPEC §4 schema (`outputFormat`).
  *  - Skill/flow scope (B-035): `input.writeScopes` goes to G0 (`write_scope`); `input.bash === false` removes the
- *    shell tools (as in the plan phase) and G0 denies them too.
+ *    shell tools (as in the plan phase) and G0 denies them too. Both together with an empty scope (`[[]]`, an `access: read`
+ *    agent, B-066) give the plan phase's read-only tool set.
  *  - Fast feedback (B-048): with `input.onEdit`, a `PostToolUse` hook on Write/Edit/MultiEdit/NotebookEdit runs it
  *    for the written file and returns a short, redacted summary of the failing gates as
  *    `hookSpecificOutput.additionalContext` (sdk.d.ts `PostToolUseHookSpecificOutput`). It never blocks the tool;
@@ -205,8 +206,9 @@ export class ClaudeProvider implements AgentProvider {
     const o = this.options;
     const phase = parsePhaseMarker(input.prompt)?.phase;
     const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
-    const readOnly = phase === 'plan' || phase === 'review';
     const noShell = input.bash === false;
+    // B-066: nothing writable (`writeScopes` with an empty list) and no shell = a read-only agent: the plan-phase tool set.
+    const readOnly = phase === 'plan' || phase === 'review' || (noShell && (input.writeScopes ?? []).some((l) => l.length === 0));
     const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : noShell ? configured.filter((t) => !CLAUDE_SHELL_TOOLS.includes(t)) : configured;
     const disallowed = readOnly ? [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] : noShell ? [...CLAUDE_SHELL_TOOLS] : undefined;
     const guard = createG0Guard({

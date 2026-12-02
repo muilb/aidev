@@ -50,7 +50,10 @@ interface StepBase {
   /** Optional display name. */
   title?: string;
 }
-/** Agent steps may name an agent from agents.yaml (B-066 resolves and checks it; not checked here). */
+/**
+ * Agent steps may name an agent of the roster (agents.yaml, D-119): a slug here; whether it exists is checked when a task is
+ * created and when it runs (B-066), never by the flow validator (the roster depends on the project and Settings).
+ */
 interface AgentStepBase extends StepBase {
   agent?: string;
 }
@@ -127,7 +130,7 @@ const slug = (what: string) =>
   z.string({ message: `${what} is required` }).regex(FLOW_SLUG_RE, `${what} must be a slug: lowercase letters, digits, "-" or "_", starting with a letter or digit`);
 
 const base = { id: slug('id'), title: opt(z.string().trim().min(1).max(200)) };
-const agentBase = { ...base, agent: opt(z.string().trim().min(1).max(64)) };
+const agentBase = { ...base, agent: opt(slug('agent')) };
 const onFail = opt(z.string().trim().min(1));
 
 const gateRefSchema = z.union(

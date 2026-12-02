@@ -1,4 +1,4 @@
-import { AgentsConfigError, FlowsConfigError, loadAgents, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -242,6 +242,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       throw e;
     }
     if (unknown.length > 0) return { ...none, reply: { error: 'the flow uses gates that are not defined', issues: unknown } };
+    // B-066: every agent a step names must be in the roster (Settings defaults, built-in flow agents, agents.yaml of the working directory).
+    if (flowUsesAgents(def)) {
+      let roster;
+      try {
+        roster = await loadRoster({ env: ctx.env, repoPath, defaults: defaultAgents(settings) });
+      } catch (e) {
+        if (e instanceof AgentsConfigError) return { ...none, reply: { error: 'agents.yaml is invalid', issues: e.issues } };
+        throw e;
+      }
+      const bad = flowAgentIssues(def, roster, def.name);
+      if (bad.length > 0) return { ...none, reply: { error: 'the flow uses agents that are not defined', issues: bad } };
+    }
     return body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) };
   };
 

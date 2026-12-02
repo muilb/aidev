@@ -332,6 +332,10 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
       if (s.stage !== undefined && s.stage !== 'g1' && s.stage !== 'g2') add(at(i, 'stage'), 'stage must be "g1" or "g2"');
     }
     if (s.kind === 'approval' && s.point !== 'plan' && s.point !== 'pr') add(at(i, 'point'), 'point must be "plan" or "pr"');
+    // B-066: an agent is a roster name (slug); whether it exists is checked by the server when the task is created.
+    if ((s.kind === 'plan' || isWriteKind(s.kind) || s.kind === 'review') && s.agent !== undefined && !FLOW_SLUG_RE.test(s.agent)) {
+      add(at(i, 'agent'), 'agent must be a slug: lowercase letters, digits, "-" or "_", starting with a letter or digit');
+    }
     if (isWriteKind(s.kind) && s.allow_write !== undefined) {
       if (s.allow_write.length === 0) add(at(i, 'allow_write'), 'allow_write needs at least one glob');
       s.allow_write.forEach((g, j) => {

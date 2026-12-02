@@ -1,15 +1,20 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { flowAgentIssues, flowUsesAgents, loadRoster } from '../agents/flowAgents.js';
+import type { AgentConfig, ResolvedAgent } from '../agents/types.js';
 import type { AuditLog } from '../audit/auditLog.js';
 import type { ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
-import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepResult } from '../flows/interpreter.js';
+import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepFail, type StepResult } from '../flows/interpreter.js';
 import { DEFAULT_FLOW, loadFlow, loadFlowAt, loadFlowAtSync, loadFlows } from '../flows/loader.js';
 import type { FlowDefinition, FlowStep } from '../flows/schema.js';
 import { FlowsConfigError, ON_FAIL_FAIL } from '../flows/schema.js';
 import { gateStepStage, internalGateOf, isWriteStep, onFailTarget, parseFlow } from '../flows/validate.js';
 import { cleanEnv } from '../workspace/git.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
+import { matchesAny } from '../gates/glob.js';
+import { diffSnapshots, hashFile, snapshotWorktree, type Snapshot } from '../gates/snapshot.js';
 import { MODEL_PREFIX } from '../providers/errors.js';
 import { isBlockedToolCall } from '../providers/g0.js';
 import type { AgentPhase } from '../providers/phase.js';
@@ -53,6 +58,11 @@ export interface TaskRunnerDeps {
   loadFlow?: (name: string | null, worktree: string) => Promise<FlowDefinition>;
   /** Settings switch (D-121c), read when a flow is loaded: only then is `review: none` accepted (B-054). Default off. */
   allowFlowsWithoutReview?: () => boolean;
+  /**
+   * B-066: the roster defaults from Settings (`implementer`, `reviewer`, D-119), read when a flow names an agent. The roster is
+   * then defaults ∪ `~/.aidev/agents.yaml` ∪ the `.aidev/agents.yaml` committed in the worktree (at `baseRef` on a resume).
+   */
+  agentDefaults?: () => Record<string, AgentConfig>;
 }
 
 /** The part of the orchestrator config a run reads (all defaults already applied). */
@@ -173,6 +183,13 @@ interface RunContext {
   setupState?: TaskState;
   /** B-059: the round's diff recomputed after a harness rebase; replaces the interpreter's stale one until the next round. */
   rebasedRound?: RoundDiff;
+  /** B-066: the roster, loaded only when the flow names an agent (by name). */
+  roster?: Map<string, ResolvedAgent>;
+  /** B-066: provider and (writing/plan steps) session of each roster agent used in this run. */
+  agentProviders?: Record<string, AgentProvider>;
+  agentSessions?: Record<string, string>;
+  /** B-066: hashes of the repro files (null = absent); a `fix` step must leave them as they are. */
+  reproLock?: { files: string[]; hashes: Record<string, string | null> };
 }
 
 /**
@@ -229,9 +246,25 @@ export interface TurnScope {
  * lists, so G0 checks each write target against both (= the intersection, without intersecting globs). The skill's
  * `tools.bash: false` removes the shell tools. Plan/review turns get no scope (they are read-only anyway).
  */
-export function implementScope(skill: Pick<Skill, 'tools'> | undefined, stepAllowWrite: string[] | undefined): TurnScope {
-  const lists = [skill?.tools?.writeAllow, stepAllowWrite].filter((l): l is string[] => l !== undefined).map((l) => [...l]);
+export function implementScope(
+  skill: Pick<Skill, 'tools'> | undefined,
+  stepAllowWrite: string[] | undefined,
+  /** B-066: the step's roster agent: its `allow_write` is a third list; `access: read` = nothing writable and no shell. */
+  agent?: Pick<AgentConfig, 'access' | 'allow_write'>,
+): TurnScope {
+  if (agent?.access === 'read') return { writeScopes: [[]], bash: false };
+  const lists = [skill?.tools?.writeAllow, stepAllowWrite, agent?.allow_write].filter((l): l is string[] => l !== undefined).map((l) => [...l]);
   return { ...(lists.length ? { writeScopes: lists } : {}), ...(skill?.tools?.bash === false ? { bash: false as const } : {}) };
+}
+
+/** B-066: a roster agent's instructions at the end of the prompt (the phase marker stays the first line, D-26). */
+export function agentPrompt(prompt: string, phase: AgentPhase, agent: Pick<ResolvedAgent, 'name' | 'access' | 'prompt'>): string {
+  const parts = [prompt];
+  if (agent.access === 'read' && phase === 'implement') {
+    parts.push(`## Read-only agent\nYou are agent "${agent.name}" with read-only access: do not create, modify or delete any file. Any change fails this step.`);
+  }
+  if (agent.prompt?.trim()) parts.push(`## Agent "${agent.name}"\n${agent.prompt.trim()}`);
+  return parts.join('\n\n');
 }
 
 const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 'codex' };
@@ -579,6 +612,28 @@ export class TaskRunner {
   }
 
   /**
+   * B-066: when the flow names agents, load the roster (the project's `.aidev/agents.yaml` as committed in the worktree; at
+   * `baseRef` on a resume, like the flow) and check that every named agent exists and may write where it writes. A problem
+   * ends the task FAILED `config_error` before any agent turn. A flow without agents never reads the roster.
+   */
+  private async loadStepAgents(ctx: RunContext, flow: FlowDefinition, atBase: boolean): Promise<void> {
+    if (!flowUsesAgents(flow)) return;
+    const handle = ctx.handle!;
+    const ws = this.deps.workspace;
+    const defaults = this.deps.agentDefaults?.();
+    const signal = ctx.stop.signal;
+    const roster = await this.collab(ctx, 'config_error', () =>
+      loadRoster({
+        ...(defaults ? { defaults } : {}),
+        ...(atBase && ws.readBaseFile ? { readProjectFile: () => ws.readBaseFile!(handle, '.aidev/agents.yaml', { signal }) } : { repoPath: handle.cwd }),
+      }),
+    );
+    const issues = flowAgentIssues(flow, roster, flow.name);
+    if (issues.length > 0) throw new TaskEnd('FAILED', 'config_error', `flow "${flow.name}": ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`);
+    ctx.roster = new Map(roster.map((a) => [a.name, a]));
+  }
+
+  /**
    * State of the flow's first step for the setup of a fresh run (B-052): IMPLEMENTING when the flow is known before
    * the worktree exists (`flow_def`, or `tasks.flow` loaded with the project's own checkout as the project source)
    * and starts with an implement step; PLANNING otherwise (`standard`, a flow the Decider picks later, a load error —
@@ -643,11 +698,13 @@ export class TaskRunner {
     const hasPlan = flow.steps.some((s) => s.kind === 'plan');
     const planOf = (plan: string) => (hasPlan ? plan : undefined);
     const restoreAfter = restorePoints(flow);
+    // B-066: the step's roster agent (checked when the flow was loaded).
+    const agentOf = (step: FlowStep): ResolvedAgent | undefined => ('agent' in step && step.agent !== undefined ? ctx.roster?.get(step.agent) : undefined);
     return {
       iteration: () => ctx.iteration,
       findingSetKey,
       end: (end) => this.endWith(end),
-      plan: (_step, input) => this.stepPlan({ ...input, forkedFrom }),
+      plan: (step, input) => this.stepPlan({ ...input, forkedFrom, agent: agentOf(step) }),
       approval: (step) => this.stepApproval(step.point),
       implement: (step, input) =>
         this.stepImplement({
@@ -659,6 +716,8 @@ export class TaskRunner {
           stepPrompt: step.prompt,
           kind: step.kind,
           reproFiles: input.reproFiles,
+          stepId: step.id,
+          agent: agentOf(step),
         }),
       roundDiff: (reviewOnly) => this.roundDiff(reviewOnly),
       // Each stage gets exactly the inputs it always got (the gate context and the fakes see them).
@@ -669,9 +728,21 @@ export class TaskRunner {
           { flow: flow.name, step: step.id, ...(gates ? { gates } : {}), ...(reproFiles ? { reproFiles } : {}) },
           restoreAfter.has(step.id),
         ),
-      review: (_step, input) => this.stepReview({ ...input, plan: planOf(input.plan) }),
+      review: (step, input) => this.stepReview({ ...input, plan: planOf(input.plan), agent: agentOf(step), stepId: step.id }),
       pr: (_step, input) => this.stepPr({ plan: planOf(input.plan) }),
+      lockReproFiles: (files) => this.lockReproFiles(files),
     };
+  }
+
+  /** B-066: hash the repro files as the `repro` step left them (committed); a `fix` step must not change them. */
+  private async lockReproFiles(files: string[]): Promise<void> {
+    const ctx = this.rc;
+    if (files.length === 0) return;
+    const cwd = ctx.handle!.cwd;
+    const hashes: Record<string, string | null> = {};
+    for (const f of files) hashes[f] = (await hashFile(join(cwd, f))) ?? null;
+    ctx.reproLock = { files, hashes };
+    this.record({ type: 'repro_files_locked', taskId: ctx.task.id, iteration: ctx.iteration, files, hashes }, 'system');
   }
 
   /** B-058: every step first passes the host's pause gate (step boundary); not held → no extra tick, same events. */
@@ -857,6 +928,7 @@ export class TaskRunner {
     const baseline = gates.exportBaseline?.();
     if (baseline !== undefined) deps.tasks.setGateBaseline(task.id, baseline);
     const flow = await this.loadTaskFlow(ctx, await this.chooseFlowName(ctx));
+    await this.loadStepAgents(ctx, flow, false);
     // Cap for the whole task (D-121a): task → skill → flow → gates.yaml → settings.
     const maxIterations = task.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
@@ -943,6 +1015,10 @@ export class TaskRunner {
       );
       if (blocker) throw new TaskEnd('FAILED', 'config_error', `cannot resume into ${opts.from}: ${blocker} (flow "${flow.name}")`);
     }
+    await this.loadStepAgents(ctx, flow, true);
+    // B-066: the repro lock of the earlier run (its last `repro_files_locked`), for the `fix` guard and `{{changed_tests}}`.
+    const locked = deps.audit.list({ taskId: stored.id }).findLast((e) => e.type === 'repro_files_locked')?.payload as { files: string[]; hashes: Record<string, string | null> } | undefined;
+    if (locked) ctx.reproLock = { files: locked.files, hashes: locked.hashes };
     let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
     // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
     if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
@@ -956,7 +1032,13 @@ export class TaskRunner {
       const last = lastRoundFindings(deps.audit.list({ taskId: stored.id }), ctx.iteration);
       resume = { at: 'IMPLEMENTING', findings: last.findings, openReviewFindings: last.open, ...(opts.note ? { note: opts.note } : {}) };
     }
-    await runFlow(this.pausable(this.baseSyncable(this.flowHost(flow), flow)), { flow, maxIterations, plan: stored.plan ?? '', resume });
+    await runFlow(this.pausable(this.baseSyncable(this.flowHost(flow), flow)), {
+      flow,
+      maxIterations,
+      plan: stored.plan ?? '',
+      resume,
+      ...(locked ? { reproFiles: locked.files } : {}),
+    });
   }
 
 
@@ -966,13 +1048,13 @@ export class TaskRunner {
    * `plan` step: PLANNING → planner turn → stored plan. Its G_PLAN is the flow's next step (a gate step running
    * `plan`, D-123). `forkedFrom`: seq of the fork source (B-023).
    */
-  private async stepPlan(input: { feedback?: string; forkedFrom?: number }): Promise<StepResult<{ plan: string }>> {
+  private async stepPlan(input: { feedback?: string; forkedFrom?: number; agent?: ResolvedAgent }): Promise<StepResult<{ plan: string }>> {
     const ctx = this.rc;
     const { task } = ctx;
     // B-052: the move into PLANNING belongs to the plan step (not recorded again right after a PLANNING setup).
     this.transition(ctx, 'PLANNING');
     const description = input.forkedFrom !== undefined ? `${forkNote(input.forkedFrom, task.forkPoint!)}\n\n${task.description}` : task.description;
-    const plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: description, skill: ctx.skill, feedback: input.feedback }))).finalText.trim();
+    const plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: description, skill: ctx.skill, feedback: input.feedback }), undefined, undefined, input.agent)).finalText.trim();
     this.deps.tasks.update(task.id, { plan });
     return { ok: true, plan };
   }
@@ -1010,6 +1092,9 @@ export class TaskRunner {
     kind?: 'implement' | 'repro' | 'fix';
     /** Test files the flow's `repro` steps wrote, named in the `fix` prompt. */
     reproFiles?: string[];
+    /** B-066: id of the flow step (for `step_guard_failed`) and its roster agent. */
+    stepId?: string;
+    agent?: ResolvedAgent;
   }): Promise<StepResult<RoundDiff>> {
     const ctx = this.rc;
     const { deps } = this;
@@ -1019,6 +1104,9 @@ export class TaskRunner {
     if (ctx.iteration > 0) this.checkBudget(ctx);
     ctx.iteration++;
     if (!input.alreadyImplementing) this.transition(ctx, 'IMPLEMENTING');
+    const { agent } = input;
+    // B-066: the turn's changes are compared only when a guard of the agent needs them (read-only, its own allow_write).
+    const before = agent && (agent.access === 'read' || agent.allow_write) ? await this.snapshot(ctx) : undefined;
     await this.runAgent(
       ctx,
       'implementer',
@@ -1035,8 +1123,11 @@ export class TaskRunner {
         ...(input.reproFiles ? { reproFiles: input.reproFiles } : {}),
       }),
       undefined,
-      implementScope(ctx.skill, input.allowWrite),
+      implementScope(ctx.skill, input.allowWrite, agent),
+      agent,
     );
+    const blocked = await this.stepGuard(ctx, input.stepId ?? input.kind ?? 'implement', input.kind === 'fix', agent, before);
+    if (blocked) return blocked;
     const { sha } = await this.collab(ctx, 'workspace_error', () =>
       deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal: ctx.stop.signal }),
     );
@@ -1063,6 +1154,51 @@ export class TaskRunner {
       return { ok: false, findings: [{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }], next: 'on_fail' };
     }
     return { ok: true, diff, patch: capped.text };
+  }
+
+  private snapshot(ctx: RunContext): Promise<Snapshot> {
+    return this.collab(ctx, 'workspace_error', () => snapshotWorktree(ctx.handle!.cwd, { signal: ctx.stop.signal }));
+  }
+
+  /**
+   * B-066: the guards of an agent step, after the turn and before anything is committed. `before` (a snapshot taken before the
+   * turn) is set only for an agent that is read-only or has its own `allow_write`: a read agent must change nothing, a writing
+   * one nothing outside `allow_write` (G0 already blocks Claude's own writes; this also catches shell writes and other providers).
+   * `reproLocked` (a `fix` step): every file of the repro lock must still have its locked hash. A broken guard is recorded
+   * (`step_guard_failed`), the turn's uncommitted changes are discarded and the step fails with one finding per file.
+   */
+  private async stepGuard(ctx: RunContext, step: string, reproLocked: boolean, agent: ResolvedAgent | undefined, before: Snapshot | undefined): Promise<StepFail | undefined> {
+    const finding = (file: string, message: string): Finding => ({ file, line: 0, severity: 'major', message, source: 'aidev' });
+    let guard: 'read_only' | 'agent_scope' | 'repro_lock' | undefined;
+    let findings: Finding[] = [];
+    if (agent && before) {
+      const d = diffSnapshots(before, await this.snapshot(ctx));
+      const changed = [...d.added, ...d.modified, ...d.removed].sort();
+      const allow = agent.allow_write;
+      if (agent.access === 'read' && changed.length > 0) {
+        guard = 'read_only';
+        findings = changed.map((f) => finding(f, `${f} was changed by agent "${agent.name}", which has read-only access (access: read); this step must not modify files.`));
+      } else if (allow) {
+        const outside = changed.filter((f) => !matchesAny(allow, f));
+        if (outside.length > 0) {
+          guard = 'agent_scope';
+          findings = outside.map((f) => finding(f, `${f} is outside the paths agent "${agent.name}" may write (allow_write: ${allow.join(', ') || '(nothing)'}). Leave this file unchanged.`));
+        }
+      }
+    }
+    const lock = ctx.reproLock;
+    if (!guard && reproLocked && lock) {
+      const changed: string[] = [];
+      for (const f of lock.files) if (((await hashFile(join(ctx.handle!.cwd, f))) ?? null) !== (lock.hashes[f] ?? null)) changed.push(f);
+      if (changed.length > 0) {
+        guard = 'repro_lock';
+        findings = changed.map((f) => finding(f, `${f} is a reproducing test written by the repro step and is locked; the fix step must not modify, move or delete it. Leave it as it was and fix the product code instead.`));
+      }
+    }
+    if (!guard) return undefined;
+    this.record({ type: 'step_guard_failed', taskId: ctx.task.id, iteration: ctx.iteration, step, ...(agent ? { agent: agent.name } : {}), guard, findings }, 'system');
+    await this.restoreWorktree(ctx, 'step_guard');
+    return { ok: false, findings, next: 'on_fail' };
   }
 
   /**
@@ -1103,7 +1239,7 @@ export class TaskRunner {
    * once then FAILED (SPEC §4), and a "fail" verdict without findings gets a synthetic major finding (D-36).
    * Passing means "reviewed": the verdict itself is judged by the following G3 (`verdict`) gate.
    */
-  private async stepReview(input: { plan: string | undefined; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>> {
+  private async stepReview(input: { plan: string | undefined; patch: string; openReviewFindings: Finding[]; agent?: ResolvedAgent; stepId?: string }): Promise<StepResult<{ review: ReviewResult }>> {
     const ctx = this.rc;
     if (input.openReviewFindings.length > 0) {
       this.transition(ctx, 'VERIFYING_FINDINGS');
@@ -1122,7 +1258,11 @@ export class TaskRunner {
     }
 
     if (ctx.state !== 'REVIEWING') this.transition(ctx, 'REVIEWING');
-    const review = await this.runReview(ctx, input.plan, input.patch);
+    // B-066: a read-only agent's review must leave the worktree as it was (the providers' review phase is read-only already).
+    const before = input.agent?.access === 'read' ? await this.snapshot(ctx) : undefined;
+    const review = await this.runReview(ctx, input.plan, input.patch, input.agent);
+    const blocked = await this.stepGuard(ctx, input.stepId ?? 'review', false, input.agent, before);
+    if (blocked) return blocked;
     // D-36: a "fail" verdict without findings must not slip through the threshold-based G3.
     if (review.verdict === 'fail' && review.findings.length === 0) {
       review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
@@ -1157,25 +1297,29 @@ export class TaskRunner {
   }
 
   /** REVIEWING: ask the reviewer; on unparsable JSON retry once, then FAILED (SPEC §4). */
-  private async runReview(ctx: RunContext, plan: string | undefined, patch: string): Promise<ReviewResult> {
+  private async runReview(ctx: RunContext, plan: string | undefined, patch: string, agent?: ResolvedAgent): Promise<ReviewResult> {
     const first = await this.runAgent(
       ctx,
       'reviewer',
       'review',
       reviewPrompt({ task: ctx.task.description, plan, iteration: ctx.iteration, diff: patch, skill: ctx.skill }),
+      undefined,
+      undefined,
+      agent,
     );
+    const provider = agent ? this.agentProvider(ctx, 'reviewer', agent) : this.providerFor(ctx, 'reviewer');
     let parsed = parseReview(first.finalText);
-    this.recordReview(ctx, 1, parsed);
+    this.recordReview(ctx, 1, parsed, provider);
     if (parsed.ok) return parsed.review;
 
-    const second = await this.runAgent(ctx, 'reviewer', 'review', reviewRetryPrompt({ iteration: ctx.iteration, error: parsed.error }), first.sessionId);
+    const second = await this.runAgent(ctx, 'reviewer', 'review', reviewRetryPrompt({ iteration: ctx.iteration, error: parsed.error }), first.sessionId, undefined, agent);
     parsed = parseReview(second.finalText);
-    this.recordReview(ctx, 2, parsed);
+    this.recordReview(ctx, 2, parsed, provider);
     if (parsed.ok) return parsed.review;
     throw new TaskEnd('FAILED', 'review_parse_error', parsed.error);
   }
 
-  private recordReview(ctx: RunContext, attempt: number, parsed: ReturnType<typeof parseReview>): void {
+  private recordReview(ctx: RunContext, attempt: number, parsed: ReturnType<typeof parseReview>, provider: AgentProvider): void {
     this.record(
       {
         type: 'review',
@@ -1183,10 +1327,10 @@ export class TaskRunner {
         iteration: ctx.iteration,
         attempt,
         role: 'reviewer',
-        providerId: this.providerFor(ctx, 'reviewer').id,
+        providerId: provider.id,
         ...(parsed.ok ? { review: parsed.review } : { parseError: parsed.error }),
       },
-      agentActor('reviewer', this.providerFor(ctx, 'reviewer')),
+      agentActor('reviewer', provider),
     );
   }
 
@@ -1214,6 +1358,47 @@ export class TaskRunner {
     }
     ctx.providers = { ...ctx.providers, [role]: provider };
     return provider;
+  }
+
+  /**
+   * B-066: the provider of a roster agent (cached by name for the run). Resolved by the agent's own provider id: in the step's role,
+   * except that a read-only non-Claude agent on a plan/writing step is looked up among the reviewers (the read-only providers; only
+   * Claude implements, Q15). Without a resolver (tests, fake mode) the step role's provider runs it.
+   */
+  private agentProvider(ctx: RunContext, role: AgentRole, agent: ResolvedAgent): AgentProvider {
+    const cached = ctx.agentProviders?.[agent.name];
+    if (cached) return cached;
+    let provider: AgentProvider;
+    if (this.deps.resolveProvider) {
+      const lookup: AgentRole = role === 'implementer' && agent.access === 'read' && agent.provider !== 'claude' ? 'reviewer' : role;
+      try {
+        provider = this.deps.resolveProvider(lookup, agent.provider);
+      } catch (e) {
+        throw new TaskEnd('FAILED', 'agent_error', `agent "${agent.name}": ${errorMessage(e)}`);
+      }
+    } else {
+      provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
+    }
+    ctx.agentProviders = { ...ctx.agentProviders, [agent.name]: provider };
+    return provider;
+  }
+
+  /**
+   * B-066: model/effort of a roster agent's turn. The agent's own `model`/`effort` win over everything (task, skill, Settings); what
+   * it leaves unset comes from the step role's usual chain (task > skill, D-128; Settings in the provider) only when the agent runs
+   * the provider that chain is for — a model name never crosses vendors (D-101).
+   */
+  private agentModel(ctx: RunContext, role: AgentRole, provider: AgentProvider, agent: ResolvedAgent): { model?: string; effort?: string } {
+    let same = false;
+    try {
+      same = this.providerFor(ctx, role).id === provider.id;
+    } catch {
+      /* the role's own provider cannot be resolved: nothing to inherit */
+    }
+    const chain = same ? skillAwareAgent(ctx, role, provider.id) : {};
+    const model = agent.model ?? chain.model;
+    const effort = agent.effort ?? chain.effort;
+    return { ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
   }
 
   private async resolveSkill(ctx: RunContext): Promise<Skill | undefined> {
@@ -1314,7 +1499,7 @@ export class TaskRunner {
   }
 
   /** Workspace.restore (optional in the contract); records what was discarded when non-empty. */
-  private async restoreWorktree(ctx: RunContext, stage: 'g1' | 'g2' | 'pr' | 'resume' | 'rebase'): Promise<void> {
+  private async restoreWorktree(ctx: RunContext, stage: 'g1' | 'g2' | 'pr' | 'resume' | 'rebase' | 'step_guard'): Promise<void> {
     const ws = this.deps.workspace;
     if (!ws.restore || !ctx.handle) return;
     const handle = ctx.handle;
@@ -1339,10 +1524,13 @@ export class TaskRunner {
     prompt: string,
     sessionId?: string,
     scope?: TurnScope,
+    /** B-066: the flow step's roster agent: its provider, model/effort and `prompt` (added at the end of the prompt). */
+    agent?: ResolvedAgent,
   ): Promise<{ finalText: string; sessionId: string }> {
     // B-072: the plan turn is never cut off (nothing is written yet); implement rounds check in stepImplement.
     if (phase === 'review') this.checkBudget(ctx);
-    const provider = this.providerFor(ctx, role);
+    const provider = agent ? this.agentProvider(ctx, role, agent) : this.providerFor(ctx, role);
+    if (agent) prompt = agentPrompt(prompt, phase, agent);
     let release: () => void;
     try {
       release = await this.host.acquireAgentSlot(provider.id, ctx.stop.signal);
@@ -1351,7 +1539,7 @@ export class TaskRunner {
       throw e;
     }
     try {
-      return await this.agentTurn(ctx, provider, role, phase, prompt, sessionId, scope);
+      return await this.agentTurn(ctx, provider, role, phase, prompt, sessionId, scope, agent);
     } finally {
       release();
     }
@@ -1366,12 +1554,16 @@ export class TaskRunner {
     prompt: string,
     sessionId?: string,
     scope: TurnScope = {},
+    agent?: ResolvedAgent,
   ): Promise<{ finalText: string; sessionId: string }> {
     const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
     // Model/effort of this role: task (B-005) > skill (B-031); neither → not passed, the provider keeps its own default.
-    const { model, effort } = skillAwareAgent(ctx, role, provider.id);
-    this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}), ...scope }, actor);
+    // A roster agent's own values win (B-066, `agentModel`).
+    const { model, effort } = agent ? this.agentModel(ctx, role, provider, agent) : skillAwareAgent(ctx, role, provider.id);
+    // Each roster agent keeps its own implementer session (plan/writing steps); a reviewer agent starts fresh like the reviewer.
+    const ownSession = agent ? (role === 'implementer' ? ctx.agentSessions?.[agent.name] : undefined) : role === 'implementer' ? ctx.implementerSession : undefined;
+    this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}), ...scope, ...(agent ? { agent: agent.name } : {}) }, actor);
 
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(new Error('agent timeout')), this.config.agentTimeoutMs);
@@ -1392,7 +1584,7 @@ export class TaskRunner {
         .run({
           cwd: ctx.handle!.cwd,
           prompt,
-          sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined),
+          sessionId: sessionId ?? ownSession,
           signal,
           model,
           effort,
@@ -1436,7 +1628,9 @@ export class TaskRunner {
       }
     }
     if (!done) throw new TaskEnd('FAILED', 'agent_error', 'agent finished without a done event');
-    if (role === 'implementer' && ctx.implementerSession !== done.sessionId) {
+    if (agent) {
+      if (role === 'implementer') ctx.agentSessions = { ...ctx.agentSessions, [agent.name]: done.sessionId };
+    } else if (role === 'implementer' && ctx.implementerSession !== done.sessionId) {
       ctx.implementerSession = done.sessionId;
       this.deps.tasks.update(ctx.task.id, { implementerSessionId: done.sessionId });
     }

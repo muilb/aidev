@@ -601,6 +601,70 @@ describe('integration: flow bugfix (B-053)', () => {
   });
 });
 
+describe('integration: bugfix repro lock (B-066)', () => {
+  let savedHome: string | undefined;
+  beforeAll(() => {
+    savedHome = process.env.AIDEV_HOME;
+  });
+  afterAll(() => {
+    if (savedHome === undefined) delete process.env.AIDEV_HOME;
+    else process.env.AIDEV_HOME = savedHome;
+  });
+
+  const FAILING_TEST = [
+    "const test = require('node:test');",
+    "const assert = require('node:assert');",
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    "test('greeting', () => assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'src', 'greeting.txt'), 'utf8'), 'hello\\n'));",
+    '',
+  ].join('\n');
+
+  it('the hashes of the repro files live in the audit: a fix that edits the test fails before and after a resume; an honest fix then passes', async () => {
+    let fixes = 0;
+    const env = setup('gates: {}\n', {
+      script: (call): FakeTurn => {
+        if (call.phase === 'review') return PASS;
+        if (call.prompt.includes('## Reproduce the bug')) return { files: { 'test/greeting.test.cjs': FAILING_TEST } };
+        fixes++;
+        // The first two fix rounds (one before, one after the first resume) weaken the test; the third only fixes the code.
+        if (fixes <= 2) return { files: { 'test/greeting.test.cjs': "require('node:test')('ok', () => {});\n", 'src/greeting.txt': 'hello\n' } };
+        return { files: { 'src/greeting.txt': 'hello\n' } };
+      },
+    });
+    process.env.AIDEV_HOME = env.home;
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'src/greeting.txt is missing', flow: 'bugfix', maxIterations: 2 });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 2 });
+    const locks = ofType(env.events, 'repro_files_locked');
+    expect(locks).toHaveLength(1);
+    expect(locks[0]!.files).toEqual(['test/greeting.test.cjs']);
+    const wt = env.tasks.get(t.id)!.worktreePath!;
+    // The guard discarded the fix turn (git reset): the test is the tester's, the code is unfixed, nothing was committed for it.
+    expect(readFileSync(join(wt, 'test', 'greeting.test.cjs'), 'utf8')).toBe(FAILING_TEST);
+    expect(existsSync(join(wt, 'src', 'greeting.txt'))).toBe(false);
+    expect(ofType(env.events, 'step_guard_failed').map((e) => [e.iteration, e.guard, e.findings.map((f) => f.file)])).toEqual([[2, 'repro_lock', ['test/greeting.test.cjs']]]);
+
+    // Resume into IMPLEMENTING (fix): a new run, the lock comes back from the audit.
+    expect(env.orchestrator.resumeCheck(t.id, 'IMPLEMENTING')).toBeNull();
+    await env.orchestrator.resume(t.id, { from: 'IMPLEMENTING' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3 });
+    expect(ofType(env.events, 'step_guard_failed').map((e) => [e.iteration, e.guard])).toEqual([[2, 'repro_lock'], [3, 'repro_lock']]);
+    // The resumed fix prompt still names the repro files (they came back with the lock).
+    const fixPrompts = ofType(env.events, 'agent_prompt').filter((e) => e.agent === 'builder');
+    expect(fixPrompts.at(-1)!.prompt).toContain('test/greeting.test.cjs');
+
+    await env.orchestrator.resume(t.id, { from: 'IMPLEMENTING' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', iteration: 4 });
+    // `{{changed_tests}}` after the resume is the repro file again: expect-pass ran it and it passed.
+    const checks = ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1').at(-1)!;
+    expect(checks.results.find((r) => r.gate === 'repro-passes')).toMatchObject({ status: 'pass' });
+    expect(sh(env.repo, 'show', `aidev/${t.id}:test/greeting.test.cjs`)).toBe(FAILING_TEST.trim());
+  });
+});
+
 describe('integration: base sync (B-059)', () => {
   const yaml = `gates:
   quick: [{ name: extra, run: "node gates/extra.mjs", timeout: 30 }]

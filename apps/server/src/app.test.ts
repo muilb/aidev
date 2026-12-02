@@ -326,6 +326,42 @@ describe('server (fake mode)', () => {
       expect((await mk({ flowOverride: withGate('lint-ghost') })).statusCode).toBe(201);
     });
 
+    it('POST /api/tasks: a step agent must be in the roster (Settings defaults, tester/builder, agents.yaml) -> else 400 (B-066)', async () => {
+      const projectId = await registerProject();
+      const mk = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+      const withAgent = (agent: string) => ({ ...OVERRIDE, steps: OVERRIDE.steps.map((x) => (x.kind === 'implement' ? { ...x, agent } : x)) });
+      const ghost = await mk({ flowOverride: withAgent('ghost') });
+      expect(ghost.statusCode).toBe(400);
+      expect(ghost.json()).toMatchObject({ error: expect.stringMatching(/agents/), issues: [expect.objectContaining({ path: expect.stringMatching(/^steps\.\d+\.agent$/), message: expect.stringMatching(/unknown agent "ghost"/) })] });
+      const slug = await mk({ flowOverride: withAgent('Not A Slug') });
+      expect(slug.statusCode).toBe(400);
+      expect(slug.json().issues[0].path).toMatch(/agent$/);
+      for (const known of ['implementer', 'builder']) {
+        const ok = await mk({ flowOverride: withAgent(known) });
+        expect(ok.statusCode).toBe(201);
+        await done(ok.json().task.id);
+      }
+      mkdirSync(join(repo, '.aidev'), { recursive: true });
+      writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  ghost: { provider: claude, access: write }\n');
+      const now = await mk({ flowOverride: withAgent('ghost') });
+      expect(now.statusCode).toBe(201);
+      // Creation reads the working directory (D-102); the run reads the roster committed in the worktree, where ghost is not.
+      const ran = await until(async () => {
+        const t = (await getJson(`/api/tasks/${now.json().task.id}`)).task;
+        return t.state === 'FAILED' ? t : undefined;
+      });
+      expect(ran).toMatchObject({ endReason: 'config_error', endDetail: expect.stringContaining('unknown agent "ghost"') });
+      writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  ghost: { provider: nope, access: write }\n');
+      const broken = await mk({ flowOverride: withAgent('ghost') });
+      expect(broken.statusCode).toBe(400);
+      expect(broken.json().issues[0]).toMatchObject({ path: 'agents.ghost.provider' });
+      // A broken agents.yaml only matters to a flow that names agents.
+      expect((await mk({ flowOverride: OVERRIDE })).statusCode).toBe(201);
+      writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents: {}\n');
+      // The built-in bugfix flow names tester/builder: accepted by name.
+      expect((await mk({ flow: 'bugfix' })).statusCode).toBe(201);
+    });
+
     it('allowFlowsWithoutReview is a boolean Settings switch (default off)', async () => {
       expect((await getJson('/api/settings')).allowFlowsWithoutReview).toBe(false);
       expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { allowFlowsWithoutReview: 'yes' }, headers: LOCAL })).statusCode).toBe(400);

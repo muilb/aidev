@@ -267,6 +267,19 @@ export function relativePath(path: string, worktree?: string): string {
   return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
 }
 
+/**
+ * Free text (messages, details, tool inputs) with every `<worktree>/` prefix removed; the bare worktree path becomes `.`.
+ * Without a worktree the text is returned unchanged (B-073).
+ */
+export function relativeText(text: string, worktree?: string): string {
+  if (!worktree) return text;
+  const root = worktree.replace(/\/+$/, '');
+  if (root === '') return text;
+  // Match the worktree only as a whole path: `<root>/...` or `<root>` followed by a non-name character.
+  const re = new RegExp(`${root.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}(/|(?![\\w-]|\\.[\\w-]))`, 'g');
+  return text.replace(re, (_m, sep: string) => (sep === '/' ? '' : '.'));
+}
+
 export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, worktree?: string): TurnSummary {
   const toolCounts: Record<string, number> = {};
   const files: string[] = [];

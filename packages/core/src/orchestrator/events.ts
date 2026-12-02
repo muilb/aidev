@@ -105,6 +105,11 @@ export type OrchestratorEventBody =
   | { type: 'task_stacked'; taskId: string; on: string; onSeq: number | null; sha: string; baseBranch?: string }
   /** B-058: the user decided an open cross-session event (recorded on each task it involves). */
   | { type: 'cross_event_decided'; taskId: string; crossEventId: number; kind: string; action: CrossEventAction; taskIds: string[]; first?: string }
+  /**
+   * B-063: the user decided a coordinator proposal (actor `user`; recorded on the coordinator task and on every task
+   * it created or changed). `fail` = the stored payload was invalid / could not be applied; `reason` then says why.
+   */
+  | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { CrossEventStore, ProjectStore, SCHEMA_VERSION, TaskDepStore, TaskStore, aidevHome, defaultDbPath, openDatabase, type Db } from '../src/index.js';
+import { CrossEventStore, ProjectStore, ProposalStore, SCHEMA_VERSION, TaskDepStore, TaskStore, aidevHome, defaultDbPath, openDatabase, type Db } from '../src/index.js';
 import { tempDir } from './helpers.js';
 
 let db: Db | undefined;
@@ -425,5 +425,68 @@ describe('migration 9 (B-058)', () => {
     expect(store.remove('t2', 't1')).toBe(true);
     expect(store.remove('t2', 't1')).toBe(false);
     expect(store.list().map((d) => d.taskId)).toEqual(['t3']);
+  });
+});
+
+describe('migration 10 (B-063)', () => {
+  it('upgrades a v9 database: tasks get parent_task_id (NULL) and kind (session); proposals round-trips', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN gate_baseline TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
+      ALTER TABLE tasks ADD COLUMN base_ref TEXT;
+      ALTER TABLE tasks ADD COLUMN forked_from TEXT;
+      ALTER TABLE tasks ADD COLUMN fork_point TEXT;
+      ALTER TABLE tasks ADD COLUMN flow TEXT;
+      ALTER TABLE tasks ADD COLUMN flow_def TEXT;
+      CREATE TABLE cross_events (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, task_ids TEXT NOT NULL, payload TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', decision TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE task_deps (task_id TEXT NOT NULL, depends_on TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('after', 'stack')),
+        created_at TEXT NOT NULL, PRIMARY KEY (task_id, depends_on));
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, created_at, updated_at) VALUES ('t1', 1, 'p1', 'old task', 'PR_CREATED', 't', 't');
+    `);
+    old.pragma('user_version = 9');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(10);
+    const tasks = new TaskStore(db);
+    expect(tasks.get('t1')).toMatchObject({ description: 'old task', parentTaskId: null, kind: 'session' });
+    const coord = tasks.create({ projectId: 'p1', description: 'epic', kind: 'coordinator' });
+    const child = tasks.create({ projectId: 'p1', description: 'part', parentTaskId: coord.id });
+    expect(tasks.get(coord.id)).toMatchObject({ kind: 'coordinator', parentTaskId: null });
+    expect(tasks.list({ parentTaskId: coord.id }).map((t) => t.id)).toEqual([child.id]);
+
+    const store = new ProposalStore(db);
+    expect(store.list()).toEqual([]);
+    const p = store.create({ coordinatorTaskId: coord.id, kind: 'brief', payload: { text: 'hi' } });
+    expect(p).toMatchObject({ status: 'open', payload: { text: 'hi' }, decision: null, decidedAt: null });
+    store.create({ coordinatorTaskId: 'other', kind: 'stack', payload: { taskId: 'a', on: 'b' } });
+    expect(store.list({ coordinatorTaskId: coord.id }).map((x) => x.id)).toEqual([p.id]);
+    expect(store.decide(p.id, 'approved', { acknowledged: true })).toBe(true);
+    expect(store.decide(p.id, 'rejected', {})).toBe(false); // already decided
+    expect(store.get(p.id)).toMatchObject({ status: 'approved', decision: { acknowledged: true } });
+    expect(store.list({ status: 'open' })).toHaveLength(1);
+    expect(() => db!.prepare("INSERT INTO proposals (coordinator_task_id, kind, payload, created_at) VALUES ('x', 'nope', '{}', 't')").run()).toThrow(/CHECK/);
+    expect(() => db!.prepare("INSERT INTO proposals (coordinator_task_id, kind, payload, status, created_at) VALUES ('x', 'brief', '{}', 'done', 't')").run()).toThrow(/CHECK/);
   });
 });

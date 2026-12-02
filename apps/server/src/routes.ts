@@ -15,6 +15,7 @@ import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { registerSkillRoutes } from './skills.js';
 import { buildBoard } from './board.js';
+import { registerProposalRoutes } from './proposals.js';
 import { buildSummary } from './summary.js';
 import { effectiveAgents, taskStepKeys, toTaskView } from './taskView.js';
 
@@ -69,7 +70,7 @@ const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -316,6 +317,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   registerDepRoutes(app, ctx); // B-058: /api/tasks/:id/deps, /api/cross-events (deps.ts)
+  registerProposalRoutes(app, ctx); // B-063: /api/tasks/:id/proposals, /api/proposals/:id/{approve,reject} (proposals.ts)
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));
 

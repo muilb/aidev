@@ -9,10 +9,11 @@
  * repository into the copy, so a command such as `node .aidev/gates/check.mjs` resolves.
  * The gate runs through the normal `runScriptGate` path (runtime, env scrubbing, contract).
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { loadGatesConfig } from './config.js';
+import { GATE_CONTEXT_ENV, GATE_CONTEXT_VERSION, GateContextFile, buildGateContext } from './context.js';
 import type { PythonResolver } from './runtime.js';
 import { defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
 import type { Finding } from '../types.js';
@@ -75,19 +76,36 @@ function isDir(p: string): boolean {
 }
 
 /** Recursively copy regular files and directories; symlinks are skipped (they could point outside the fixture). */
-function copyTree(from: string, to: string, budget = { files: 0, bytes: 0 }): void {
+function copyTree(from: string, to: string, budget = { files: 0, bytes: 0 }, copied: string[] = [], prefix = ''): string[] {
   mkdirSync(to, { recursive: true });
   for (const entry of readdirSync(from, { withFileTypes: true })) {
     const src = join(from, entry.name);
     const dst = join(to, entry.name);
-    if (entry.isDirectory()) copyTree(src, dst, budget);
+    if (entry.isDirectory()) copyTree(src, dst, budget, copied, `${prefix}${entry.name}/`);
     else if (entry.isFile()) {
+      copied.push(`${prefix}${entry.name}`);
       budget.files += 1;
       budget.bytes += lstatSync(src).size;
       if (budget.files > MAX_FIXTURE_FILES || budget.bytes > MAX_FIXTURE_BYTES) throw new Error(`fixture too large (limit ${MAX_FIXTURE_FILES} files / ${MAX_FIXTURE_BYTES >> 20} MB)`);
       cpSync(src, dst);
     }
   }
+  return copied;
+}
+
+/**
+ * Contract v2 context for a fixture (B-038): defaults (stage `g1`, iteration 1, every fixture file
+ * as an added file) overlaid by the fixture's `context.json` object; `version` and `worktree` are
+ * always the real ones. Written outside the fixture copy, like a real task's context.
+ */
+function fixtureContext(tmp: string, files: string[], raw: unknown): Record<string, unknown> {
+  const changedFiles = files.map((path) => {
+    const text = readFileSync(join(tmp, path), 'utf8');
+    return { path, added: text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0), removed: 0 };
+  });
+  const base = buildGateContext({ taskId: 'selftest', stage: 'g1', iteration: 1, worktree: tmp, changedFiles, previous: [] });
+  const own = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  return { ...base, ...own, version: GATE_CONTEXT_VERSION, worktree: tmp };
 }
 
 /** Script files of a gate that live inside the repository (relative POSIX paths). */
@@ -110,15 +128,28 @@ function gateScriptFiles(def: GateDefinition, repo: string): string[] {
 async function runCase(def: GateDefinition, repo: string, fixtureDir: string, kind: FixtureKind, options: GateSelfTestOptions): Promise<FixtureCaseResult> {
   const expected: FixtureKind = kind;
   const tmp = mkdtempSync(join(tmpdir(), 'aidev-gate-test-'));
+  const contextFile = new GateContextFile();
   try {
-    copyTree(fixtureDir, tmp);
+    const files = copyTree(fixtureDir, tmp).filter((f) => f !== 'context.json');
     for (const rel of gateScriptFiles(def, repo)) {
       const dst = join(tmp, rel);
       mkdirSync(dirname(dst), { recursive: true });
       cpSync(join(repo, rel), dst);
     }
     const env: NodeJS.ProcessEnv = { ...(options.env ?? defaultGateEnv()), AIDEV_GATE_SELFTEST: kind };
-    if (existsSync(join(tmp, 'context.json'))) env.AIDEV_GATE_CONTEXT = join(tmp, 'context.json');
+    // AIDEV_CONTEXT follows the same contract v2 as a real task; AIDEV_GATE_CONTEXT (B-045) still points
+    // at the fixture's own context.json, unchanged, for gates written against it.
+    let own: unknown;
+    const ownPath = join(tmp, 'context.json');
+    if (existsSync(ownPath)) {
+      env.AIDEV_GATE_CONTEXT = ownPath;
+      try {
+        own = JSON.parse(readFileSync(ownPath, 'utf8'));
+      } catch {
+        own = undefined; // invalid JSON: the gate still gets the defaults
+      }
+    }
+    env[GATE_CONTEXT_ENV] = contextFile.write(fixtureContext(tmp, files, own), kind);
     const r = await runScriptGate(def, {
       cwd: tmp,
       env,
@@ -139,6 +170,7 @@ async function runCase(def: GateDefinition, repo: string, fixtureDir: string, ki
   } catch (e) {
     return { kind, expected, actual: null, ok: false, summary: `could not run fixture: ${e instanceof Error ? e.message : String(e)}`, findings: [], durationMs: 0 };
   } finally {
+    contextFile.dispose();
     rmSync(tmp, { recursive: true, force: true });
   }
 }

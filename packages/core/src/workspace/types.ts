@@ -25,6 +25,15 @@ export interface DiffResult {
   files: string[];
   /** Added + removed lines. */
   linesChanged: number;
+  /** Per-file line counts, same order as `files` (binary files count 0/0). Optional: older fakes omit it. */
+  fileStats?: FileStat[];
+}
+
+/** One changed file of a DiffResult (`git diff --numstat`). */
+export interface FileStat {
+  path: string;
+  added: number;
+  removed: number;
 }
 
 export interface PullRequestResult {

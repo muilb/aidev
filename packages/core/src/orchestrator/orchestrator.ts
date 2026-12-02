@@ -533,7 +533,7 @@ export class Orchestrator {
     // gate sequence (after G1 if it failed, else after G2) — before any agent turn, review or PR.
     for (const stage of ['g1', 'g2'] as const) {
       this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
-      const results = await this.runGateStage(ctx, gates, stage, {});
+      const results = await this.runGateStage(ctx, gates, stage, { plan, diff });
       const failed = results.some((r) => r.status === 'fail');
       if (failed || stage === 'g2') await this.restoreWorktree(ctx, stage);
       if (failed) return fail(this.gateFindings(results));
@@ -565,14 +565,14 @@ export class Orchestrator {
       review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
     }
     this.transition(ctx, 'G3');
-    const g3 = await this.runGateStage(ctx, gates, 'g3', { review });
+    const g3 = await this.runGateStage(ctx, gates, 'g3', { review, plan });
     if (g3.some((r) => r.status === 'fail')) {
       const reviewFindings = review.findings.length > 0 ? review.findings : this.gateFindings(g3);
       return fail(reviewFindings, review.findings);
     }
 
     this.transition(ctx, 'G4');
-    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff() });
+    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff(), plan });
     if (g4.some((r) => r.status === 'fail')) return fail(this.gateFindings(g4), []);
     return { passed: true };
   }
@@ -703,6 +703,7 @@ export class Orchestrator {
       const results = await gates.run(stage, {
         ...extra,
         taskId: ctx.task.id,
+        description: ctx.task.description,
         iteration: ctx.iteration,
         workspace: ctx.handle!,
         signal: ctx.stop.signal,

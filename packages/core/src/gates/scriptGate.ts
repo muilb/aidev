@@ -3,6 +3,8 @@
  *  - exit 0 → pass, 2 → env_error, any other non-zero / timeout / signal → fail
  *  - stdout JSON `{gate,status,summary,findings:[{file,line,severity,message}]}`
  *  - non-JSON stdout → the last 200 lines of output become one finding
+ *  - contract v2 (B-038), optional: `metrics` (object of finite numbers) and `cache_key` (string);
+ *    invalid values are dropped, never failing the gate
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -36,13 +38,43 @@ const contractSchema = z.object({
   status: z.string().optional().catch(undefined),
   summary: z.string().optional().catch(undefined),
   findings: z.array(z.unknown()).optional().catch(undefined),
+  metrics: z.unknown().optional(),
+  cache_key: z.unknown().optional(),
 });
 
-const CONTRACT_KEYS = ['gate', 'status', 'summary', 'findings'];
+const CONTRACT_KEYS = ['gate', 'status', 'summary', 'findings', 'metrics', 'cache_key'];
+/** Limits for contract v2 fields. */
+export const MAX_METRICS = 50;
+export const MAX_METRIC_NAME_CHARS = 100;
+export const MAX_CACHE_KEY_CHARS = 512;
 
 export interface ParsedContract {
   summary?: string;
   findings: Finding[];
+  metrics?: Record<string, number>;
+  cacheKey?: string;
+}
+
+/** Keep the finite-number entries of a `metrics` object (first MAX_METRICS); undefined when none. */
+export function parseMetrics(raw: unknown): Record<string, number> | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = Object.create(null) as Record<string, number>;
+  let n = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (n >= MAX_METRICS) break;
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v) || !k || k.length > MAX_METRIC_NAME_CHARS) continue;
+    out[k] = v;
+    n++;
+  }
+  // A plain object again (toEqual/JSON friendly); the forbidden keys were never copied.
+  return n > 0 ? { ...out } : undefined;
+}
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseCacheKey(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_CACHE_KEY_CHARS ? raw : undefined;
 }
 
 function tryJson(text: string): unknown {
@@ -108,6 +140,10 @@ export function parseGateStdout(stdout: string): ParsedContract | undefined {
   }
   const result: ParsedContract = { findings };
   if (parsed.data.summary !== undefined) result.summary = capMessage(parsed.data.summary);
+  const metrics = parseMetrics(parsed.data.metrics);
+  if (metrics) result.metrics = metrics;
+  const cacheKey = parseCacheKey(parsed.data.cache_key);
+  if (cacheKey !== undefined) result.cacheKey = cacheKey;
   return result;
 }
 
@@ -203,7 +239,14 @@ export function toGateResult(name: string, timeoutSec: number, r: RunCommandResu
   const findings = contract?.findings ?? [];
   // A gate that did not pass must explain itself: fall back to the output tail.
   if (status !== 'pass' && findings.length === 0) findings.push(outputFinding());
-  return { gate: name, status, summary: contract?.summary ?? exitDesc, findings };
+  return {
+    gate: name,
+    status,
+    summary: contract?.summary ?? exitDesc,
+    findings,
+    ...(contract?.metrics ? { metrics: contract.metrics } : {}),
+    ...(contract?.cacheKey !== undefined ? { cacheKey: contract.cacheKey } : {}),
+  };
 }
 
 /** Secrets never passed to gate processes by default: gates run repo-controlled commands and their output reaches prompts and the audit log. */

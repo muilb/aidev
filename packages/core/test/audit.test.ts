@@ -85,4 +85,32 @@ describe('AuditLog', () => {
     const r = log.verify();
     expect(r.ok).toBe(false);
   });
+
+  it('interleaved appends from several concurrent runners keep seq/hash linear and verify ok (B-028)', async () => {
+    const log = setup();
+    const runners = ['t1', 't2', 't3', 't4'];
+    const per = 25;
+    // Each "runner" yields to the event loop between appends, as parallel TaskRunners do.
+    await Promise.all(
+      runners.map(async (taskId, r) => {
+        for (let i = 0; i < per; i++) {
+          log.append({ taskId, actor: 'system', type: 'step', payload: { r, i } });
+          await new Promise((res) => setImmediate(res));
+        }
+      }),
+    );
+    const all = log.list({});
+    expect(all).toHaveLength(runners.length * per);
+    expect(all.map((e) => e.id)).toEqual(all.map((_, i) => i + 1));
+    expect(all[0]!.hashPrev).toBe(GENESIS_HASH);
+    all.forEach((e, i) => {
+      if (i > 0) expect(e.hashPrev).toBe(all[i - 1]!.hash);
+    });
+    // Actually interleaved, and each runner's own events stay in order.
+    expect(all.filter((e, i) => i > 0 && e.taskId !== all[i - 1]!.taskId).length).toBeGreaterThan(per);
+    for (const taskId of runners) {
+      expect(log.list({ taskId }).map((e) => (e.payload as { i: number }).i)).toEqual(Array.from({ length: per }, (_, i) => i));
+    }
+    expect(log.verify()).toEqual({ ok: true, count: runners.length * per });
+  });
 });

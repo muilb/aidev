@@ -110,7 +110,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-071 | Web: component swimlane (Live board + tab Flow) | M8 | M | B-062, B-055 | todo |
 | B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | done |
 | B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | done |
-| B-074 | Web: form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session | M9 | S | B-054, B-072 | todo |
+| B-074 | Web: form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session | M9 | S | B-054, B-072 | done |
 
 ## 4. Chi tiết từng item
 

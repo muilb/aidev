@@ -44,6 +44,7 @@ export type TimelineItem =
   | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
   | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
   | (Base & { kind: 'pr'; prKind: string; url: string; note?: string })
+  | (Base & { kind: 'resumed'; from: string; to: string; by: string; iteration: number; note?: string; reviewer?: { provider?: string; model?: string; effort?: string }; maxIterations?: number; previousEnd?: { reason?: string | null; detail?: string | null } })
   | (Base & { kind: 'finished'; state: string; reason?: string; detail?: string; iterations: number; pr?: { kind: string; url: string } });
 
 export interface TimelineSection {
@@ -206,6 +207,20 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
     case 'pr_created':
       m = { ...m, pr: { kind: d.pr?.kind, url: d.pr?.url } };
       return addItem(m, it, { ...base, kind: 'pr', prKind: d.pr?.kind, url: d.pr?.url, note: d.pr?.note });
+    case 'task_resumed':
+      // B-022: the earlier task_finished is history, not the end; the run goes on in the same round section.
+      return addItem({ ...m, iteration: typeof d.iteration === 'number' ? d.iteration : m.iteration }, it, {
+        ...base,
+        kind: 'resumed',
+        from: String(d.from ?? ''),
+        to: String(d.to ?? ''),
+        by: String(d.by ?? 'user'),
+        iteration: it,
+        ...(typeof d.note === 'string' && d.note ? { note: d.note } : {}),
+        ...(d.reviewer && typeof d.reviewer === 'object' ? { reviewer: d.reviewer } : {}),
+        ...(typeof d.maxIterations === 'number' ? { maxIterations: d.maxIterations } : {}),
+        ...(d.previousEnd && typeof d.previousEnd === 'object' ? { previousEnd: d.previousEnd } : {}),
+      });
     case 'task_finished':
       return addItem(m, it, { ...base, kind: 'finished', state: d.state, reason: d.reason, detail: d.detail, iterations: d.iterations ?? 0, pr: m.pr });
     default:
@@ -369,4 +384,23 @@ export function compactItems(items: TimelineItem[]): CompactSegment[] {
     else out.push({ kind: 'notes', id: item.id, items: [item] });
   }
   return out;
+}
+
+/** "Resumed from review by user" for a `resumed` item (the step the run continues from). */
+export function resumedTitle(item: Extract<TimelineItem, { kind: 'resumed' }>): string {
+  const step = item.to === 'IMPLEMENTING' ? 'implement' : item.to === 'REVIEWING' ? 'review' : item.to.toLowerCase();
+  return `Resumed from ${step} by ${item.by}`;
+}
+
+/** Reviewer override as "codex · gpt-5.4 · effort high"; empty when nothing was overridden. */
+export function reviewerOverrideText(r: { provider?: string; model?: string; effort?: string } | undefined): string {
+  if (!r) return '';
+  return [r.provider, r.model, r.effort ? `effort ${r.effort}` : ''].filter(Boolean).join(' · ');
+}
+
+/** Number of times the task was resumed. */
+export function resumeCount(model: TimelineModel): number {
+  let n = 0;
+  for (const s of model.sections) for (const i of s.items) if (i.kind === 'resumed') n++;
+  return n;
 }

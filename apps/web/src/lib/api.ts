@@ -1,4 +1,5 @@
 import type { AgentChoicePayload } from './models';
+import type { ResumeBody } from './resume';
 import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
@@ -65,6 +66,7 @@ export const api = {
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),
   rejectPR: (id: string, comment?: string) => post(`/api/tasks/${id}/pr/reject`, { comment }),
+  resume: (id: string, body: ResumeBody) => post<{ ok: true; task: Task; discardsUncommitted: boolean; warning: string }>(`/api/tasks/${id}/resume`, body),
   stop: (id: string) => post(`/api/tasks/${id}/stop`),
   history: (id: string) => request<{ events: WireEvent[] }>(`/api/tasks/${id}/history`).then((r) => r.events),
   audit: (f: Record<string, string | number | undefined>) =>

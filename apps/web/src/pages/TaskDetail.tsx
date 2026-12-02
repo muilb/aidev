@@ -8,6 +8,7 @@ import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
 import { buildStepper, totalTokens } from '../lib/stepper';
 import { currentModel, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
+import { ResumePanel } from '../ResumePanel';
 import { ErrorCard, Timeline } from '../Timeline';
 
 function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
@@ -240,6 +241,7 @@ export function TaskDetailPage() {
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${t.endDetail})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
+          <ResumePanel task={t} onResumed={task.reload} />
         </div>
       )}
       {model.warnings.length > 0 && (

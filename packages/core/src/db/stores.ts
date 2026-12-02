@@ -351,6 +351,18 @@ export class TaskStore {
     const r = this.db.prepare('UPDATE tasks SET gate_baseline = ? WHERE id = ? AND gate_baseline IS NULL').run(baseline, id);
     return r.changes > 0;
   }
+
+  /**
+   * B-059: the one deliberate exception to the write-once baseline (D-103): after a harness rebase from `from` onto
+   * `to`, `base_ref` and the baseline (captured on a checkout of `to`, never on the task worktree) change together,
+   * and only while `base_ref` is still `from`. `baseline` undefined keeps the stored one. Returns whether it was written.
+   */
+  rebaseBase(id: string, change: { from: string; to: string; baseline?: string }): boolean {
+    const r = this.db
+      .prepare(`UPDATE tasks SET base_ref = ?, gate_baseline = COALESCE(?, gate_baseline), updated_at = ? WHERE id = ? AND base_ref = ?`)
+      .run(change.to, change.baseline ?? null, this.clock.now().toISOString(), id, change.from);
+    return r.changes > 0;
+  }
 }
 
 /** Lifecycle of a cross-session event (B-057): `open` until a decision resolves it or the user dismisses it. */

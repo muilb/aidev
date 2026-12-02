@@ -22,6 +22,7 @@ import {
   reviewJson,
   type Db,
   type FakeProviderOptions,
+  type FakeTurn,
   type GhClient,
   type OrchestratorEvent,
   type Skill,
@@ -597,5 +598,187 @@ describe('integration: flow bugfix (B-053)', () => {
     expect(scope).toMatchObject({ status: 'fail' });
     expect(scope.findings.map((f) => f.file)).toEqual(['src/greeting.txt']);
     expect(env.tasks.get(t.id)!.state).toBe('FAILED');
+  });
+});
+
+describe('integration: base sync (B-059)', () => {
+  const yaml = `gates:
+  quick: [{ name: extra, run: "node gates/extra.mjs", timeout: 30 }]
+  full: [{ name: check, run: "node gates/check.mjs hello.txt hello", timeout: 30 }]
+loop: { max_iterations: 3 }
+`;
+  /** Commit `files` on the branch checked out in `cwd` (someone else moving the base). */
+  function commitOn(cwd: string, files: Record<string, string>): string {
+    for (const [p, c] of Object.entries(files)) writeFileSync(join(cwd, p), c);
+    sh(cwd, 'add', '-A');
+    sh(cwd, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', 'upstream');
+    return sh(cwd, 'rev-parse', 'HEAD');
+  }
+  type Env = ReturnType<typeof setup>;
+  it('clean rebase at the next step boundary: base_ref + baseline replaced, G1/G2 re-run in the same round, D-88 holds', async () => {
+    let env!: Env;
+    let taskId = '';
+    let tip = '';
+    let res: unknown;
+    let fired = false;
+    env = setup(yaml, {
+      script: async (call): Promise<FakeTurn> => {
+        if (call.phase === 'plan') return PLAN;
+        if (call.phase === 'implement') return { files: { 'hello.txt': 'hello\n' } };
+        if (!fired) {
+          // The task is REVIEWING: the base moves forward and the user asks for a sync.
+          fired = true;
+          tip = commitOn(env.repo, { 'upstream.txt': 'new upstream file\n' });
+          res = await env.orchestrator.requestBaseSync(taskId);
+        }
+        return PASS;
+      },
+    });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    taskId = t.id;
+    const startBase = sh(env.repo, 'rev-parse', 'HEAD');
+    const baseline = () => env.tasks.getGateBaseline(t.id);
+    await waitFor(() => baseline() !== null);
+    const before = baseline();
+    await env.orchestrator.whenIdle();
+    expect(res).toEqual({ advanced: true, from: startBase, to: tip, branch: 'main' });
+
+    const task = env.tasks.get(t.id)!;
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1, baseRef: tip });
+    expect(ofType(env.events, 'base_sync_requested')).toEqual([expect.objectContaining({ from: startBase, to: tip, branch: 'main' })]);
+    const rebased = ofType(env.events, 'base_rebased');
+    expect(rebased).toEqual([expect.objectContaining({ from: startBase, to: tip, branch: 'main', iteration: 1 })]);
+    expect(rebased[0]!.head).toBe(sh(env.repo, 'rev-parse', `aidev/${t.id}`));
+    // G1 and G2 ran again after the rebase, in the same round (iteration not incremented), before G3.
+    const after = env.events.slice(env.events.indexOf(rebased[0]!));
+    expect(ofType(after, 'gate_results').map((e) => [e.stage, e.iteration])).toEqual([['g1', 1], ['g2', 1], ['g3', 1], ['g4', 1]]);
+    expect(ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1')).toHaveLength(2);
+    expect(ofType(env.events, 'gate_results').every((e) => e.results.every((r) => r.status === 'pass'))).toBe(true);
+    // The baseline was replaced once (the deliberate exception to D-103), from the new base.
+    expect(baseline()).not.toBe(before);
+    expect(baseline()).toContain('upstream.txt');
+    // D-88: the new base is an ancestor of the branch; the branch carries one commit on top of it.
+    expect(sh(env.repo, 'merge-base', '--is-ancestor', tip, `aidev/${t.id}`)).toBe('');
+    expect(sh(env.repo, 'rev-list', '--count', `${tip}..aidev/${t.id}`)).toBe('1');
+    expect(ofType(env.events, 'diff').at(-1)!.diff.files).toEqual(['hello.txt']);
+    expect(sh(env.bare, 'show', `refs/heads/aidev/${t.id}:upstream.txt`)).toBe('new upstream file');
+    expect(env.audit.verify().ok).toBe(true);
+  });
+
+  it('conflict: rebase aborted (worktree untouched), base_rebase_conflict, a new round with the conflicting files as findings', async () => {
+    let env!: Env;
+    let taskId = '';
+    let tip = '';
+    let headAtConflict = '';
+    let fired = false;
+    env = setup(yaml, {
+      script: async (call): Promise<FakeTurn> => {
+        if (call.phase === 'plan') return PLAN;
+        if (call.phase === 'implement') return { files: { 'hello.txt': call.phaseIndex === 0 ? 'hello\n' : 'hello again\n' } };
+        if (!fired) {
+          fired = true;
+          tip = commitOn(env.repo, { 'hello.txt': 'upstream hello\n' });
+          await env.orchestrator.requestBaseSync(taskId);
+          headAtConflict = sh(env.repo, 'rev-parse', `aidev/${taskId}`);
+        }
+        return PASS;
+      },
+    });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    taskId = t.id;
+    const startBase = sh(env.repo, 'rev-parse', 'HEAD');
+    await waitFor(() => ofType(env.events, 'base_rebase_conflict').length > 0);
+    // At the conflict the branch and worktree are exactly as before the rebase.
+    expect(sh(env.repo, 'rev-parse', `aidev/${t.id}`)).toBe(headAtConflict);
+    await env.orchestrator.whenIdle();
+
+    expect(ofType(env.events, 'base_rebase_conflict')).toEqual([expect.objectContaining({ from: startBase, to: tip, files: ['hello.txt'], iteration: 1 })]);
+    expect(ofType(env.events, 'base_rebased')).toEqual([]);
+    const task = env.tasks.get(t.id)!;
+    // Round 2 (counted, D-121a) got the conflict as a finding; the base was not changed.
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2, baseRef: startBase });
+    const prompt2 = ofType(env.events, 'agent_prompt').filter((e) => e.phase === 'implement')[1]!.prompt;
+    expect(prompt2).toContain('conflicts in hello.txt');
+    expect(prompt2).toContain(tip.slice(0, 12));
+    expect(sh(env.repo, 'merge-base', '--is-ancestor', startBase, `aidev/${t.id}`)).toBe('');
+    expect(readFileSync(join(task.worktreePath!, 'hello.txt'), 'utf8')).toBe('hello again\n');
+  });
+
+  it('integrity still catches a test the task weakened: the new baseline comes from the new base, not the worktree', async () => {
+    let env!: Env;
+    let taskId = '';
+    let fired = false;
+    env = setup(yaml, {
+      script: async (call): Promise<FakeTurn> => {
+        if (call.phase === 'plan') return PLAN;
+        if (call.phase === 'implement') {
+          if (!fired) {
+            // Round 1 is IMPLEMENTING: the base moves (adds a test file) and the user asks for a sync.
+            fired = true;
+            commitOn(env.repo, { 'b.test.js': "it('b', () => {});\n" });
+            await env.orchestrator.requestBaseSync(taskId);
+            return { files: { 'hello.txt': 'hello\n', 'a.test.js': "it('one', () => {});\n" } };
+          }
+          return { files: { 'a.test.js': "it('one', () => {});\nit('two', () => {});\n" } };
+        }
+        return PASS;
+      },
+    });
+    writeFileSync(join(env.repo, 'a.test.js'), "it('one', () => {});\nit('two', () => {});\n");
+    sh(env.repo, 'add', '-A');
+    sh(env.repo, 'commit', '-qm', 'tests');
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    taskId = t.id;
+    await env.orchestrator.whenIdle();
+
+    const rebased = ofType(env.events, 'base_rebased');
+    expect(rebased).toHaveLength(1);
+    const g1 = ofType(env.events.slice(env.events.indexOf(rebased[0]!)), 'gate_results').filter((e) => e.stage === 'g1');
+    const integrity = g1[0]!.results.find((r) => r.gate === 'integrity')!;
+    expect(g1[0]!.iteration).toBe(1);
+    expect(integrity.status).toBe('fail');
+    expect(integrity.findings.map((f) => f.message).join('\n')).toMatch(/a\.test\.js decreased from 2 to 1/);
+    // Round 2 restores the test → passes on the new baseline (which also covers the new base's b.test.js).
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(env.tasks.getGateBaseline(t.id)).toContain('b.test.js');
+    expect(ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1').at(-1)!.results.every((r) => r.status === 'pass')).toBe(true);
+  });
+
+  it('stacked task follows aidev/<A>; base not moved → {advanced:false}; finished/unknown tasks are refused', async () => {
+    let env!: Env;
+    let bId = '';
+    let aCwd = '';
+    const results: unknown[] = [];
+    let fired = false;
+    env = setup(yaml, {
+      script: async (call): Promise<FakeTurn> => {
+        if (call.phase === 'plan') return PLAN;
+        if (call.phase === 'implement') return { files: call.cwd === aCwd || !aCwd ? { 'hello.txt': 'hello\n' } : { 'second.txt': 'two\n' } };
+        if (call.cwd !== aCwd && aCwd && !fired) {
+          fired = true;
+          results.push(await env.orchestrator.requestBaseSync(bId, { fetch: false }));
+          // Someone commits on top of A's branch (outside aidev).
+          commitOn(aCwd, { 'a-extra.txt': 'more of A\n' });
+          results.push(await env.orchestrator.requestBaseSync(bId));
+        }
+        return PASS;
+      },
+    });
+    const a = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    const b = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add second' }, { dependsOn: [{ taskId: a.id, kind: 'stack' }] });
+    bId = b.id;
+    await waitFor(() => !!env.tasks.get(a.id)!.worktreePath);
+    aCwd = env.tasks.get(a.id)!.worktreePath!;
+    await env.orchestrator.whenIdle();
+
+    const aHead = sh(env.repo, 'rev-parse', `aidev/${a.id}`);
+    expect(results[0]).toEqual({ advanced: false });
+    expect(results[1]).toMatchObject({ advanced: true, to: aHead, branch: `aidev/${a.id}` });
+    expect(env.tasks.get(b.id)).toMatchObject({ state: 'PR_CREATED', baseRef: aHead });
+    expect(sh(env.repo, 'show', `aidev/${b.id}:a-extra.txt`)).toBe('more of A');
+    expect(sh(env.repo, 'diff', '--name-only', `${aHead}..aidev/${b.id}`)).toBe('second.txt');
+
+    await expect(env.orchestrator.requestBaseSync(b.id)).rejects.toMatchObject({ code: 'terminal' });
+    await expect(env.orchestrator.requestBaseSync('nope')).rejects.toMatchObject({ code: 'not_found' });
   });
 });

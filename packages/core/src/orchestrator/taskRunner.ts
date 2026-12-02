@@ -3,11 +3,11 @@ import { existsSync } from 'node:fs';
 import type { AuditLog } from '../audit/auditLog.js';
 import type { ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
-import { runFlow, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepResult } from '../flows/interpreter.js';
+import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepResult } from '../flows/interpreter.js';
 import { DEFAULT_FLOW, loadFlow, loadFlowAt, loadFlowAtSync, loadFlows } from '../flows/loader.js';
-import type { FlowDefinition } from '../flows/schema.js';
-import { FlowsConfigError } from '../flows/schema.js';
-import { internalGateOf, isWriteStep, parseFlow } from '../flows/validate.js';
+import type { FlowDefinition, FlowStep } from '../flows/schema.js';
+import { FlowsConfigError, ON_FAIL_FAIL } from '../flows/schema.js';
+import { gateStepStage, internalGateOf, isWriteStep, onFailTarget, parseFlow } from '../flows/validate.js';
 import { cleanEnv } from '../workspace/git.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
 import { MODEL_PREFIX } from '../providers/errors.js';
@@ -21,6 +21,7 @@ import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
+import { lastCommitSha } from './crossSession.js';
 import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
@@ -92,6 +93,11 @@ export interface TaskRunnerHost {
   pauseGate?(taskId: string, signal: AbortSignal): Promise<void> | undefined;
   /** B-058: where a fresh (non-fork) run's worktree starts, for a task stacked on another; undefined = the repo HEAD. */
   stackBase?(taskId: string): { baseRef: string; baseBranch?: string } | undefined;
+  /**
+   * B-059: take (remove) the pending base sync of `taskId`, if any. Called only at a step boundary where a sync can be
+   * applied (see `baseSyncable`); `branch` = the branch to follow (`aidev/<A>` for a stacked task), default the PR base.
+   */
+  takeBaseSync?(taskId: string): { branch?: string } | undefined;
 }
 
 export type ApprovalKind = 'plan' | 'pr';
@@ -165,6 +171,8 @@ interface RunContext {
    * first step. The first step's own move into that state is then not recorded again (consumed by the next transition).
    */
   setupState?: TaskState;
+  /** B-059: the round's diff recomputed after a harness rebase; replaces the interpreter's stale one until the next round. */
+  rebasedRound?: RoundDiff;
 }
 
 /**
@@ -262,12 +270,7 @@ export function errorMessage(e: unknown): string {
  */
 export async function reviewTargetBlocker(deps: Pick<TaskRunnerDeps, 'audit' | 'workspace'>, taskId: string, handle: WorkspaceHandle, signal?: AbortSignal): Promise<'head_changed' | 'empty_diff' | null> {
   const ws = deps.workspace;
-  const expected = deps.audit
-    .list({ taskId })
-    .filter((e) => e.type === 'commit')
-    .map((e) => (e.payload as { sha: string | null }).sha)
-    .filter((sha): sha is string => !!sha)
-    .at(-1);
+  const expected = lastCommitSha(deps.audit, taskId); // B-059: a harness rebase moves it too
   if (ws.head && expected !== undefined && (await ws.head(handle, { signal })) !== expected) return 'head_changed';
   const diff = await ws.diff(handle, { signal });
   return diff.files.length === 0 && diff.patch.trim() === '' ? 'empty_diff' : null;
@@ -684,6 +687,132 @@ export class TaskRunner {
     return { ...h, plan: held(h.plan), approval: held(h.approval), implement: held(h.implement), gate: held(h.gate), review: held(h.review), pr: held(h.pr) };
   }
 
+  /**
+   * B-059: a pending base sync is applied at the next step boundary that can take a failure back to a writing step:
+   * before an `implement` step, or before a gate/review step whose `on_fail` is not `fail` (never before plan, G_PLAN,
+   * approval or pr; the request then waits for a later boundary, and is dropped when the run ends). Runs after the
+   * pause gate (B-058). A conflict or a failing re-run fails the current round: before `implement` its findings are
+   * added to the round's input, otherwise the step fails with them and follows its `on_fail`.
+   */
+  private baseSyncable(h: FlowHost, flow: FlowDefinition): FlowHost {
+    if (!this.host.takeBaseSync || !this.deps.workspace.rebase) return h;
+    const ctx = this.rc;
+    const eligible = (step: FlowStep) =>
+      (step.kind === 'gate' ? gateStepStage(step) !== 'plan' : step.kind === 'review') && onFailTarget(step) !== ON_FAIL_FAIL;
+    return {
+      ...h,
+      implement: async (step, input) => {
+        const sync = await this.applyBaseSync(h, flow, step, input.plan);
+        ctx.rebasedRound = undefined; // a new round computes its own diff
+        const findings = sync && !sync.ok ? [...input.findings, ...sync.findings] : input.findings;
+        return h.implement(step, { ...input, findings });
+      },
+      gate: async (step, input) => {
+        if (eligible(step)) {
+          const sync = await this.applyBaseSync(h, flow, step, input.plan);
+          if (sync && !sync.ok) return { ok: false, findings: sync.findings, next: 'on_fail' };
+        }
+        const r = ctx.rebasedRound;
+        return h.gate(step, r && input.diff ? { ...input, diff: r.diff } : input);
+      },
+      review: async (step, input) => {
+        if (eligible(step)) {
+          const sync = await this.applyBaseSync(h, flow, step, input.plan);
+          if (sync && !sync.ok) return { ok: false, findings: sync.findings, next: 'on_fail' };
+        }
+        const r = ctx.rebasedRound;
+        return h.review(step, r ? { ...input, patch: r.patch } : input);
+      },
+    };
+  }
+
+  /**
+   * B-059: rebase onto the advanced base, if a sync is pending. Order: check the base still moved; restore the tree;
+   * capture the new gate baseline on a temporary checkout of the new base (before touching the branch, so a failure
+   * leaves everything as it was); harness rebase (conflict → aborted, `base_rebase_conflict`, findings = the files);
+   * then `tasks.base_ref` + baseline together, a new gate session on that baseline, `base_rebased`, the new diff.
+   * After the first round, the round's g1/g2 gate steps before `step` run again (same iteration, D-121a) — before an
+   * `implement` step they do not, since the round's own gates follow. Undefined = nothing was done.
+   *
+   * Integrity (deliberate exception to D-103's write-once baseline): the new baseline is the state of the new base
+   * commit — a commit the task branch did not contain — never the task worktree, so a test the task removed or
+   * weakened is still missing/weaker than the new baseline and G1 `integrity` fails as before.
+   */
+  private async applyBaseSync(
+    h: FlowHost,
+    flow: FlowDefinition,
+    step: FlowStep,
+    plan: string,
+  ): Promise<{ ok: true } | { ok: false; findings: Finding[] } | undefined> {
+    const req = this.host.takeBaseSync?.(this.taskId);
+    const ws = this.deps.workspace;
+    const ctx = this.rc;
+    if (!req || !ws.rebase || !ws.baseAdvanced || !ctx.handle) return undefined;
+    const { deps } = this;
+    const signal = ctx.stop.signal;
+    const taskId = ctx.task.id;
+    const handle = ctx.handle;
+    const adv = await this.collab(ctx, 'workspace_error', () => ws.baseAdvanced!(handle, { ...(req.branch ? { branch: req.branch } : {}), signal }));
+    if (!adv) return undefined;
+    // Only now: a gate step may need what the previous gate step left in the tree (D-91); the re-run below rebuilds it.
+    await this.restoreWorktree(ctx, 'rebase');
+    const extraGates = ctx.skill?.extraGates ?? [];
+    const capture = async (cwd: string) => {
+      const s = await deps.gates.init({ taskId, workspace: { ...handle, cwd, baseRef: adv.to }, extraGates, signal });
+      try {
+        return s.exportBaseline?.();
+      } finally {
+        await s.dispose?.();
+      }
+    };
+    const baseline =
+      ctx.gates?.exportBaseline && ws.withCheckout
+        ? await this.collab(ctx, (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'workspace_error'), () => ws.withCheckout!(handle, adv.to, capture, { signal }))
+        : undefined;
+    const r = await this.collab(ctx, 'workspace_error', () => ws.rebase!(handle, adv.to, { signal }));
+    const where = { from: adv.from, to: adv.to, branch: adv.branch, iteration: ctx.iteration };
+    if (!r.ok) {
+      this.record({ type: 'base_rebase_conflict', taskId, ...where, files: r.files }, 'system');
+      const sha = adv.to.slice(0, 12);
+      const message = (f: string) =>
+        `Rebasing this task onto the new base ${sha} (${adv.branch}) conflicts in ${f}; the rebase was aborted. ` +
+        `Rework your change to ${f} so it applies on top of the new base (see \`git show ${sha}:${f}\`).`;
+      return { ok: false, findings: r.files.map((f) => ({ file: f, line: 0, severity: 'major' as const, message: message(f), source: 'aidev' })) };
+    }
+    if (!deps.tasks.rebaseBase(taskId, { from: adv.from, to: r.newBaseRef, ...(baseline !== undefined ? { baseline } : {}) })) {
+      throw new TaskEnd('FAILED', 'internal_error', `base_ref of the task changed during the rebase (expected ${adv.from})`);
+    }
+    ctx.handle = { ...handle, baseRef: r.newBaseRef };
+    if (baseline !== undefined) {
+      const fresh = await this.collab(
+        ctx,
+        (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'internal_error'),
+        () => deps.gates.init({ taskId, workspace: ctx.handle!, extraGates, signal, baseline }),
+      );
+      await this.disposeGates();
+      ctx.gates = fresh;
+      ctx.gatesDisposed = false;
+    }
+    this.record({ type: 'base_rebased', taskId, ...where, to: r.newBaseRef, head: r.head }, 'system');
+    if (ctx.iteration === 0) return { ok: true };
+    const diff = await h.roundDiff(false);
+    ctx.rebasedRound = diff.ok ? { diff: diff.diff, patch: diff.patch } : undefined;
+    if (!diff.ok) return { ok: false, findings: diff.findings };
+    if (isWriteStep(step)) return { ok: true };
+    // The round's g1/g2 gate steps that ran before `step` (after the last writing step), in flow order.
+    const at = flow.steps.indexOf(step);
+    const first = flow.steps.slice(0, at).findLastIndex(isWriteStep) + 1;
+    for (const gs of flow.steps.slice(first, at)) {
+      if (gs.kind !== 'gate' || internalGateOf(gs)) continue;
+      const stage = gateStepStage(gs);
+      if (stage !== 'g1' && stage !== 'g2') continue;
+      const gates = stepGateList(gs);
+      const res = await h.gate(gs, { stage, ...(gates ? { gates } : {}), plan, diff: ctx.rebasedRound!.diff });
+      if (!res.ok) return { ok: false, findings: res.findings };
+    }
+    return { ok: true };
+  }
+
   /** Workspace, skill, gate session, flow and iteration cap of a fresh run; then the flow from its first step. */
   private async runTask(ctx: RunContext): Promise<void> {
     const { deps, config } = this;
@@ -732,7 +861,7 @@ export class TaskRunner {
     const maxIterations = task.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
 
-    await runFlow(this.pausable(this.flowHost(flow, source?.seq)), { flow, maxIterations });
+    await runFlow(this.pausable(this.baseSyncable(this.flowHost(flow, source?.seq), flow)), { flow, maxIterations });
   }
 
   /**
@@ -827,7 +956,7 @@ export class TaskRunner {
       const last = lastRoundFindings(deps.audit.list({ taskId: stored.id }), ctx.iteration);
       resume = { at: 'IMPLEMENTING', findings: last.findings, openReviewFindings: last.open, ...(opts.note ? { note: opts.note } : {}) };
     }
-    await runFlow(this.pausable(this.flowHost(flow)), { flow, maxIterations, plan: stored.plan ?? '', resume });
+    await runFlow(this.pausable(this.baseSyncable(this.flowHost(flow), flow)), { flow, maxIterations, plan: stored.plan ?? '', resume });
   }
 
 
@@ -1185,7 +1314,7 @@ export class TaskRunner {
   }
 
   /** Workspace.restore (optional in the contract); records what was discarded when non-empty. */
-  private async restoreWorktree(ctx: RunContext, stage: 'g1' | 'g2' | 'pr' | 'resume'): Promise<void> {
+  private async restoreWorktree(ctx: RunContext, stage: 'g1' | 'g2' | 'pr' | 'resume' | 'rebase'): Promise<void> {
     const ws = this.deps.workspace;
     if (!ws.restore || !ctx.handle) return;
     const handle = ctx.handle;

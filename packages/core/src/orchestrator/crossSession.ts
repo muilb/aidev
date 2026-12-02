@@ -129,12 +129,14 @@ export function startOrder(audit: Pick<AuditLog, 'list'>, tasks: Pick<TaskStore,
   return (tasks.get(a)?.seq ?? 0) <= (tasks.get(b)?.seq ?? 0) ? [a, b] : [b, a];
 }
 
-/** The last commit with a sha recorded for a task (`commit` events), if any. */
+/**
+ * The last commit with a sha recorded for a task, if any: a `commit` event, or the new HEAD of a later harness
+ * rebase (`base_rebased.head`, B-059 — the rebase rewrote the earlier commits).
+ */
 export function lastCommitSha(audit: Pick<AuditLog, 'list'>, taskId: string): string | undefined {
   return audit
     .list({ taskId })
-    .filter((e) => e.type === 'commit')
-    .map((e) => (e.payload as { sha: string | null }).sha)
+    .map((e) => (e.type === 'commit' ? (e.payload as { sha: string | null }).sha : e.type === 'base_rebased' ? (e.payload as { head: string }).head : null))
     .filter((s): s is string => !!s)
     .at(-1);
 }

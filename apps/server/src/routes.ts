@@ -1,4 +1,4 @@
-import { AgentsConfigError, FlowsConfigError, loadAgents, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, FlowsConfigError, loadAgents, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -397,6 +397,27 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (!(e instanceof ResumeError)) throw e;
       const status = e.code === 'not_found' ? 404 : RESUME_BAD_REQUEST.has(e.code) ? 400 : 409;
       return reply.code(status).send({ error: e.message, code: e.code });
+    }
+  });
+
+  /**
+   * B-059: sync a running task onto its advanced base. Body `{fetch?: boolean}` (default true: `git fetch` the base branch
+   * when the repo has a remote; a fetch error is returned as `fetchError`, never a failure). 202 `{advanced: true, from,
+   * to, branch, fetchError?}` = queued, the harness rebases at the next step boundary; 200 `{advanced: false, fetchError?}`
+   * = the base has not moved forward (nothing queued). 404 unknown task; 409 `{error, code: terminal|not_running|too_late|
+   * unsupported}` (`terminal`/`too_late` carry `hint: 'fork'`).
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/sync-base', async (req, reply) => {
+    const task = getTask(req.params.id);
+    const body = parseBody(z.object({ fetch: z.boolean().optional() }), req.body);
+    try {
+      const r = await orchestrator.requestBaseSync(task.id, body.fetch === false ? { fetch: false } : {});
+      if (r.advanced) void reply.code(202);
+      return r;
+    } catch (e) {
+      if (!(e instanceof BaseSyncError)) throw e;
+      const hint = e.code === 'terminal' || e.code === 'too_late' ? { hint: 'fork' } : {};
+      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code, ...hint });
     }
   });
 

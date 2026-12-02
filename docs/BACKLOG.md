@@ -587,6 +587,7 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** rebase sạch → G1/G2 chạy lại, audit `base_rebased {from, to}`; rebase xung đột → worktree nguyên trạng, vòng mới với findings xung đột; kiểm tra D-88 (baseRef là tổ tiên) vẫn đúng sau rebase.
 - **Test:** `core/test/workspace/gitWorkspace.test.ts`, `core/test/integration.test.ts`.
 - **Ghi chú:** aidev không merge PR nên "session A merge" phải được định nghĩa lại (Q13).
+- **Tách (vượt cỡ):** **B-059a** (đã làm) = `Workspace.{baseAdvanced, fetchBase, rebase, withCheckout}` + fake, áp dụng ở ranh giới bước trong TaskRunner, `POST /api/tasks/:id/sync-base`; task stack đi theo `aidev/<A>` khi người dùng bấm sync. **B-059b** (chưa làm) = phát hiện tự động "stack-base có commit mới" (event `base_advanced {taskId, on}` + `cross_events` kind `base_advanced`). Lưu ý cho B-059b: theo D-137 task stack chỉ bắt đầu khi A đã `PR_CREATED` (không resume được), nên A không còn commit nào qua aidev sau khi B tách ra — chỉ commit ngoài aidev lên `aidev/<A>` mới đẩy base; cần định nghĩa lại nguồn phát hiện trước khi làm.
 
 #### B-060 — Handoff finding giữa các session (M)
 - **Làm:** khi review của A có finding ở file mà B (đang chạy, cùng project) cũng sửa → `cross_events` kind `handoff` ở trạng thái `proposed`; người dùng duyệt → finding được chèn vào prompt lượt implement kế tiếp của B (dùng cơ chế `note` của B-020), audit `handoff_applied`.

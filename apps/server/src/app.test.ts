@@ -975,6 +975,38 @@ describe('server (fake mode)', () => {
     expect(events.at(-1)).toEqual({ type: 'slots_changed', running: 1, max: 3, queued: 0 });
     await until(async () => (await getJson('/api/slots')).running === 0);
   });
+  it('B-061: GET /api/board lists the active sessions with their step, open cross events, locks and the harness log', async () => {
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { maxParallel: 2, maxPerProject: 2 } })).statusCode).toBe(200);
+    const projectId = await registerProject();
+    expect(await getJson(`/api/board?projectId=${projectId}`)).toMatchObject({ slots: { running: 0, max: 2, queued: 0 }, sessions: [], events: [], locks: [], harnessLog: [] });
+
+    const ids: string[] = [];
+    for (const d of ['first', 'second']) ids.push((await post('/api/tasks', { projectId, description: d, approvePlan: true })).json().task.id as string);
+    await until(async () => (await getJson(`/api/board?projectId=${projectId}`)).sessions.every((s: { pendingApproval?: string }) => s.pendingApproval === 'plan') && ids.length === 2);
+    const board = await getJson(`/api/board?projectId=${projectId}`);
+    expect(board.sessions).toHaveLength(2);
+    expect(board.sessions.map((s: { taskId: string }) => s.taskId)).toEqual(ids);
+    expect(board.sessions[0]).toMatchObject({ projectId, description: 'first', flow: 'standard', currentStep: 'approval', pendingApproval: 'plan', queued: false });
+    expect(board.sessions[0].steps.map((s: { key: string }) => s.key)).toEqual(['plan', 'approval', 'implement', 'gates', 'review', 'pr']);
+    expect(board.sessions[0].agents).toMatchObject({ implementer: { provider: 'claude' }, reviewer: { provider: expect.any(String) } });
+    expect(board.locks).toEqual([]);
+    expect(board.events).toEqual([]);
+    expect(board.harnessLog.map((e: { type: string }) => e.type)).toContain('awaiting_approval');
+    expect(board.harnessLog.length).toBeLessThanOrEqual(50);
+    // another project sees nothing
+    expect((await getJson('/api/board?projectId=nope')).sessions).toEqual([]);
+
+    // an open overlap shows up under `events`; a resolved one does not
+    const row = ctx.deps.crossEvents!.create({ kind: 'overlap', taskIds: ids, payload: { projectId, files: ['api.ts'] } });
+    const done = ctx.deps.crossEvents!.create({ kind: 'overlap', taskIds: ids, payload: { projectId, files: ['b.ts'] }, status: 'resolved' });
+    expect(done.status).toBe('resolved');
+    const withEvent = await getJson(`/api/board?projectId=${projectId}`);
+    expect(withEvent.events).toEqual([{ id: row.id, kind: 'overlap', taskIds: [...ids].sort(), payload: { projectId, files: ['api.ts'] }, createdAt: row.createdAt, source: 'harness_detected' }]);
+
+    for (const id of ids) await post(`/api/tasks/${id}/stop`);
+    await until(async () => (await getJson(`/api/board?projectId=${projectId}`)).sessions.length === 0);
+  });
+
   describe('B-033: skills CRUD', () => {
     const put = (url: string, payload: unknown) => app.inject({ method: 'PUT', url, payload: payload as object, headers: LOCAL });
     const del = (url: string) => app.inject({ method: 'DELETE', url, headers: LOCAL });

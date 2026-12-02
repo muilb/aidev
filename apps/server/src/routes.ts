@@ -14,6 +14,7 @@ import { defaultReviewerProvider } from './providers.js';
 import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { registerSkillRoutes } from './skills.js';
+import { buildBoard } from './board.js';
 import { buildSummary } from './summary.js';
 import { effectiveAgents, taskStepKeys, toTaskView } from './taskView.js';
 
@@ -513,6 +514,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     );
     sse.send({ data: { type: 'hello' } });
   });
+
+  /** B-061: live board (sessions, open cross events, gate locks, harness log). */
+  app.get<{ Querystring: { projectId?: string } }>('/api/board', async (req) =>
+    buildBoard(ctx, req.query.projectId || undefined, (t) => toTaskView(t, projects.get(t.projectId), orchestrator, settings.get().defaultMaxIterations, agentCtx)),
+  );
 
   /** B-026: `{running, max, queued}` — tasks running, the maxParallel setting, tasks waiting in the queue. */
   app.get('/api/slots', async () => orchestrator.slots());

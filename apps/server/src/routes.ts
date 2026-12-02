@@ -1,4 +1,4 @@
-import { GateSelfTestError, GatesConfigError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type OrchestratorEvent } from '@aidev/core';
+import { GateSelfTestError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -38,10 +38,15 @@ const CreateTaskBody = z.object({
   implementer: z.record(z.string(), z.unknown()).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
 });
+const ResumeBody = z.object({
+  from: z.enum(['REVIEWING', 'IMPLEMENTING']),
+  note: z.string().max(20000).nullish(),
+  reviewer: z.record(z.string(), z.unknown()).nullish(),
+});
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -163,9 +168,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
 
   /** The first role whose effective model is cached `unavailable`, as the 422 body (B-010, D-108). */
-  const unavailableAgent = (sel: Record<string, string | null>) => {
+  const unavailableAgent = (sel: Record<string, string | null>, roles: readonly ('implementer' | 'reviewer')[] = ['implementer', 'reviewer']) => {
     const eff = effectiveAgents(sel as never, settings, ctx.env);
-    for (const role of ['implementer', 'reviewer'] as const) {
+    for (const role of roles) {
       const { provider, model } = eff[role];
       if (!model || modelCheck.get({ provider: provider as ModelRef['provider'], model }).status !== 'unavailable') continue;
       const rows = listModels(settings.get(), cachedStatus).filter((m) => m.provider === provider && m.model !== model && m.status !== 'unavailable' && (m.status === 'available' || m.enabled));
@@ -239,6 +244,48 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { ok: true };
   });
 
+  /**
+   * B-021: resume a FAILED/STOPPED task (D-103, D-114). Body `{from, note?, reviewer?: {provider?, model?, effort?}}`.
+   * 202 `{ok, task, discardsUncommitted: true}`: the run is queued; resuming discards uncommitted changes in the worktree
+   * (reset --hard + clean -fd), which the UI must warn about. Errors: 404 not_found, 400 invalid_reviewer / bad body,
+   * 422 reviewer model cached `unavailable`, 409 `{error, code}` for every other ResumeError.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/resume', async (req, reply) => {
+    const task = getTask(req.params.id);
+    const body = parseBody(ResumeBody, req.body);
+    const opts: ResumeOptions & { note?: string } = { from: body.from };
+    const note = body.note?.trim();
+    if (note) opts.note = note;
+    if (body.reviewer) {
+      const current = effectiveAgents(task, settings, ctx.env).reviewer;
+      const r = parseTaskAgent(body.reviewer, 'reviewer', current.provider);
+      const v = body.reviewer;
+      opts.reviewer = {
+        ...(r.provider ? { provider: r.provider } : {}),
+        ...(v.model !== undefined ? { model: r.model } : {}),
+        ...(v.effort !== undefined ? { effort: r.effort } : {}),
+      };
+      // B-010: the model the reviewer would run with after the override (a new provider drops the old model).
+      const switched = r.provider !== null && r.provider !== current.provider;
+      const sel = {
+        reviewerProvider: r.provider ?? task.reviewerProvider,
+        reviewerModel: v.model !== undefined ? r.model : switched ? null : task.reviewerModel,
+        reviewerEffort: v.effort !== undefined ? r.effort : switched ? null : task.reviewerEffort,
+      };
+      const blocked = unavailableAgent({ ...sel, implementerProvider: task.implementerProvider, implementerModel: task.implementerModel, implementerEffort: task.implementerEffort }, ['reviewer']);
+      if (blocked) return reply.code(422).send(blocked);
+    }
+    try {
+      const t = await orchestrator.resume(task.id, opts);
+      void reply.code(202);
+      return { ok: true, task: await view(t.id), discardsUncommitted: true, warning: 'Resuming discards uncommitted changes in the task worktree (reset --hard + clean -fd).' };
+    } catch (e) {
+      if (!(e instanceof ResumeError)) throw e;
+      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_reviewer' ? 400 : 409;
+      return reply.code(status).send({ error: e.message, code: e.code });
+    }
+  });
+
   app.get<{ Params: { id: string }; Querystring: { afterId?: string; limit?: string } }>('/api/tasks/:id/history', async (req) => {
     getTask(req.params.id);
     const afterId = intParam(req.query.afterId, 0, 0, Number.MAX_SAFE_INTEGER);
@@ -296,14 +343,14 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (e.type === 'task_finished') sse.close();
     });
     sse.onClose(unsubscribe);
-    for (const e of audit.list({ taskId, afterId: last })) {
+    const replay = audit.list({ taskId, afterId: last });
+    for (const e of replay) {
       last = e.id;
       sse.send({ id: e.id, data: { id: e.id, ts: e.ts, type: e.type, data: e.payload } satisfies WireEvent });
-      if (e.type === 'task_finished') {
-        sse.close();
-        return;
-      }
     }
+    // B-021: close only when the replay ends with task_finished and the task is still terminal; a resumed task
+    // has an earlier task_finished in its history but keeps streaming (its live task_finished closes below).
+    if (replay.at(-1)?.type === 'task_finished' && isTerminalState(getTask(taskId).state)) sse.close();
   });
 
   app.get('/api/events', async (req, reply) => {

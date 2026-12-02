@@ -1,4 +1,4 @@
-import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type Task } from '@aidev/core';
+import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Task } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import type { SettingsStore } from './settings.js';
@@ -54,6 +54,13 @@ export interface TaskView extends Task {
   effectiveMaxIterations: number;
   /** B-007: provider/model/effort each role runs with, with the source of every field. */
   effectiveAgents: EffectiveAgents;
+  /**
+   * B-021: why the task cannot be resumed into each state (a ResumeBlocker code), null = allowed.
+   * From Orchestrator.resumeCheck: synchronous, so it does not check `head_changed`/`empty_diff`
+   * (only resume() does) and `from: IMPLEMENTING` may still be refused as `unsupported` by resume().
+   * Resuming discards uncommitted changes in the worktree (D-114).
+   */
+  resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
 }
 
 export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv }): Promise<TaskView> {
@@ -79,5 +86,6 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env),
+    resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
   };
 }

@@ -551,3 +551,90 @@ describe('server (fake mode)', () => {
     expect((await post('/api/tasks', { projectId, description: 'committed' })).json().warnings).toEqual([]);
   });
 });
+
+describe('POST /api/tasks/:id/resume (B-021)', () => {
+  let tmp: string;
+  let app: FastifyInstance;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-res-'));
+    repo = makeRepo(join(tmp, 'repo'));
+    ({ app } = await buildApp({
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, AIDEV_FAKE_UNAVAILABLE: 'gpt-5.4' },
+      fakeMode: 'pass',
+      fakeDelayMs: 0,
+      webDist: null,
+    }));
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
+  const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
+
+  async function failedAtReview(): Promise<string> {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const id = (await post('/api/tasks', { projectId, description: 'x', reviewer: { provider: 'codex', model: 'gpt-5.4' } })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'FAILED');
+    return id;
+  }
+
+  it('review model_unavailable → resume with another model → PR_CREATED; error codes; resumable; SSE', async () => {
+    const id = await failedAtReview();
+    const failed = (await getJson(`/api/tasks/${id}`)).task;
+    expect(failed.endReason).toBe('model_unavailable');
+    expect(failed.resumable).toEqual({ reviewing: null, implementing: null });
+
+    expect((await post('/api/tasks/nope/resume', { from: 'REVIEWING' })).statusCode).toBe(404);
+    expect((await post(`/api/tasks/${id}/resume`, { from: 'NOPE' })).statusCode).toBe(400);
+    expect((await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    const impl = await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING' });
+    expect(impl.statusCode).toBe(409);
+    expect(impl.json()).toMatchObject({ code: 'unsupported', error: expect.any(String) });
+    // cached-unavailable reviewer model → 422 (B-010)
+    expect((await post('/api/models/check', { provider: 'codex', model: 'gpt-5.4' })).statusCode).toBe(200);
+    const blocked = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { model: 'gpt-5.4' } });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ role: 'reviewer', model: 'gpt-5.4' });
+
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const url = `http://127.0.0.1:${(app.server.address() as { port: number }).port}/api/tasks/${id}/events`;
+    const before = await readSse(url);
+    expect(before.ended).toBe(true);
+    expect(before.events.filter((e) => e.type === 'task_finished')).toHaveLength(1);
+
+    const ok = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { model: 'gpt-5-codex' } });
+    expect(ok.statusCode).toBe(202);
+    expect(ok.json()).toMatchObject({ ok: true, discardsUncommitted: true });
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const done = (await getJson(`/api/tasks/${id}`)).task;
+    expect(done.reviewerModel).toBe('gpt-5-codex');
+    expect(done.resumable).toEqual({ reviewing: 'not_resumable_state', implementing: 'not_resumable_state' });
+    const again = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING' });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().code).toBe('not_resumable_state');
+
+    // Replay holds both runs and ends after the second task_finished; since= continues after the first.
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { id: number; type: string }[];
+    const after = await readSse(url);
+    expect(after.ended).toBe(true);
+    expect(after.events.map((e) => e.id)).toEqual(history.map((e) => e.id));
+    expect(after.events.map((e) => e.type)).toContain('task_resumed');
+    expect(after.events.filter((e) => e.type === 'task_finished')).toHaveLength(2);
+    const firstFinished = before.events.at(-1)!.id;
+    const tail = await readSse(`${url}?since=${firstFinished}`);
+    expect(tail.events.map((e) => e.id)).toEqual(history.filter((e) => e.id > firstFinished).map((e) => e.id));
+  });
+
+  it('a finished task is not resumable (409 not_resumable_state)', async () => {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const id = (await post('/api/tasks', { projectId, description: 'x' })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const r = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING' });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ code: 'not_resumable_state' });
+  });
+});

@@ -95,3 +95,30 @@ describe('FakeProvider', () => {
     expect(JSON.parse(review.finalText).verdict).toBe('fail');
   });
 });
+
+describe('FakeProvider unavailableModels (B-009)', () => {
+  const run = async (p: FakeProvider, model?: string): Promise<AgentEvent[]> => {
+    const out: AgentEvent[] = [];
+    for await (const e of p.run({ cwd: dir, prompt: phaseMarker('review', 1), signal: new AbortController().signal, model })) out.push(e);
+    return out;
+  };
+
+  it('a turn for an unavailable model emits only an error, classified `model:` (D-97)', async () => {
+    dir = tempDir();
+    const p = new FakeProvider({ phases: { review: { finalText: 'r' } }, unavailableModels: ['gpt-5.4'] });
+    const ev = await run(p, 'gpt-5.4');
+    expect(ev).toHaveLength(1);
+    expect(ev[0]).toMatchObject({ type: 'error' });
+    const message = (ev[0] as { message: string }).message;
+    expect(message.startsWith('model:')).toBe(true);
+    expect(message).toContain('does not have access to model `gpt-5.4`');
+    expect(p.calls.at(-1)!.model).toBe('gpt-5.4');
+  });
+
+  it('other models, and runs without a model, are unaffected', async () => {
+    dir = tempDir();
+    const p = new FakeProvider({ phases: { review: { finalText: 'r' } }, unavailableModels: ['gpt-5.4'] });
+    expect((await run(p, 'o3')).at(-1)).toEqual({ type: 'done', sessionId: 'fake-session-1', finalText: 'r' });
+    expect((await run(p, undefined)).at(-1)).toMatchObject({ type: 'done', finalText: 'r' });
+  });
+});

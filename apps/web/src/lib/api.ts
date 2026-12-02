@@ -1,9 +1,13 @@
-import type { AuditRow, AuthStatus, Meta, Project, SettingsData, SkillInfo, Task, VerifyResult, WireEvent } from './types';
+import type { AgentChoicePayload } from './models';
+import type { ResumeBody } from './resume';
+import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Parsed JSON error body, when there was one. */
+    readonly body?: unknown,
   ) {
     super(message);
   }
@@ -26,7 +30,7 @@ async function request<T>(path: string, init?: RequestInit & { json?: unknown })
   }
   if (!res.ok) {
     const msg = (body as { error?: string } | undefined)?.error ?? (text.slice(0, 200) || res.statusText);
-    throw new ApiError(msg, res.status);
+    throw new ApiError(msg, res.status, body);
   }
   return body as T;
 }
@@ -55,11 +59,15 @@ export const api = {
     approvePlan: boolean;
     approvePR: boolean;
     maxIterations?: number | null;
+    implementer?: AgentChoicePayload;
+    reviewer?: AgentChoicePayload;
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
+  fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),
   rejectPR: (id: string, comment?: string) => post(`/api/tasks/${id}/pr/reject`, { comment }),
+  resume: (id: string, body: ResumeBody) => post<{ ok: true; task: Task; discardsUncommitted: boolean; warning: string }>(`/api/tasks/${id}/resume`, body),
   stop: (id: string) => post(`/api/tasks/${id}/stop`),
   history: (id: string) => request<{ events: WireEvent[] }>(`/api/tasks/${id}/history`).then((r) => r.events),
   audit: (f: Record<string, string | number | undefined>) =>
@@ -67,6 +75,12 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: { defaultMaxIterations: number; denylist: string[] }) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  models: () => request<ModelView[]>('/api/models'),
+  checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
+  summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),
+  gateStats: (projectId?: string) => request<GateStatsResult>(`/api/harness/gates${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  gateDefs: (projectId: string) => request<GateDefsResult>(`/api/projects/${encodeURIComponent(projectId)}/gates`),
+  testGate: (projectId: string, gate: string) => post<GateSelfTestResult>(`/api/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/test`),
   authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
 };

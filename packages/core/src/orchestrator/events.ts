@@ -4,8 +4,16 @@ import type { GateResult, GateStage } from '../gates/types.js';
 import type { FindingResolution, SkillChoice } from '../decider/types.js';
 import type { DiffResult, PullRequestResult } from '../workspace/types.js';
 import type { EndReason, Finding, ReviewResult, TaskState } from '../types.js';
+import type { ResumeState } from './stateMachine.js';
 
 export type AgentRole = 'implementer' | 'reviewer';
+
+/** Agent choice given with a resume (B-019); a field left out keeps the task's value. */
+export interface ResumeAgentOverride {
+  provider?: string;
+  model?: string | null;
+  effort?: string | null;
+}
 
 export interface UsageTotals {
   inputTokens: number;
@@ -17,6 +25,13 @@ export interface UsageTotals {
  * with `type` as the audit type; the emitted copy carries `auditId` and `ts`
  * (usable as the SSE event id).
  */
+/** Per-task agent choice as stored on the task (null = not chosen). */
+export interface AgentChoice {
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
 export type OrchestratorEventBody =
   | {
       type: 'task_created';
@@ -26,18 +41,42 @@ export type OrchestratorEventBody =
       approvePlan: boolean;
       approvePR: boolean;
       maxIterations: number | null;
+      /** Only present when the task chose an agent setting (B-007). */
+      implementer?: AgentChoice;
+      reviewer?: AgentChoice;
     }
   | { type: 'task_state'; taskId: string; from: TaskState; to: TaskState; iteration: number; reason?: EndReason; detail?: string }
-  | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string }
+  /**
+   * A FAILED/STOPPED task was resumed by the user (B-019, D-103); recorded right before the
+   * `task_state` from → to. `iteration` continues from the stored value (D-24); `reviewer` is the
+   * override given with the resume, if any; `previousEnd` is the end the task had before.
+   */
+  | {
+      type: 'task_resumed';
+      taskId: string;
+      from: TaskState;
+      to: ResumeState;
+      by: 'user';
+      iteration: number;
+      previousEnd: { reason: EndReason | null; detail: string | null };
+      reviewer?: ResumeAgentOverride;
+      /** User guidance for the first implement round after the resume, redacted (B-020). */
+      note?: string;
+      /** New iteration cap given with the resume (B-020). */
+      maxIterations?: number;
+    }
+  /** A task was created by forking another (B-023): `from` = source task id, `sha` = the commit its worktree starts from. */
+  | { type: 'task_forked'; taskId: string; from: string; fromSeq: number | null; sha: string }
+  | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string; baseBranch?: string }
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
-  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string }
+  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string }
   | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
   | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[] }
   | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
   /** Uncommitted files (gate artifacts) discarded after a gate stage or before the PR (D-85). Only recorded when non-empty. */
-  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr'; discarded: string[] }
+  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr' | 'resume'; discarded: string[] }
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */

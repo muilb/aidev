@@ -69,7 +69,11 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
   let state = 'CREATED';
   let lastActive = 'CREATED';
   let iteration = 0;
+  // Usage of every finished run (a resumed task has several task_finished, B-019), plus the turns of
+  // the run in progress after the last one.
   let finishedUsage: Record<Role, Tokens> | undefined;
+  const zero = (): Record<Role, Tokens> => ({ implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } });
+  let sinceFinished = zero();
   let finishedIterations: number | undefined;
   let diff: TaskSummary['diff'] = null;
   const byTurn: TurnUsage[] = [];
@@ -84,9 +88,17 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
         state = p.to;
         if (!TERMINAL.has(p.to)) lastActive = p.to;
         if (typeof p.iteration === 'number') iteration = p.iteration;
+        finishedIterations = undefined; // a resumed run is in progress again (B-019)
         break;
       case 'task_finished':
-        if (p.usage) finishedUsage = p.usage;
+        if (p.usage) {
+          finishedUsage ??= zero();
+          for (const role of ['implementer', 'reviewer'] as const) {
+            finishedUsage[role].inputTokens += p.usage[role]?.inputTokens ?? 0;
+            finishedUsage[role].outputTokens += p.usage[role]?.outputTokens ?? 0;
+          }
+          sinceFinished = zero();
+        }
         if (typeof p.iterations === 'number') finishedIterations = p.iterations;
         break;
       case 'diff': {
@@ -104,6 +116,10 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
       case 'agent_event': {
         const ev = p.event;
         if (ev?.type !== 'usage') break;
+        if (p.role === 'implementer' || p.role === 'reviewer') {
+          sinceFinished[p.role as Role].inputTokens += ev.inputTokens ?? 0;
+          sinceFinished[p.role as Role].outputTokens += ev.outputTokens ?? 0;
+        }
         const turn = byTurn.find((t) => t.role === p.role && t.phase === p.phase && t.iteration === p.iteration);
         if (turn) {
           turn.inputTokens += ev.inputTokens ?? 0;
@@ -138,7 +154,10 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
   // ---- tokens
   const sum = (role: Role): Tokens =>
     byTurn.filter((t) => t.role === role).reduce((a, t) => ({ inputTokens: a.inputTokens + t.inputTokens, outputTokens: a.outputTokens + t.outputTokens }), { inputTokens: 0, outputTokens: 0 });
-  const byRole = finishedUsage ?? { implementer: sum('implementer'), reviewer: sum('reviewer') };
+  const plus = (a: Tokens, b: Tokens): Tokens => ({ inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens });
+  const byRole = finishedUsage
+    ? { implementer: plus(finishedUsage.implementer, sinceFinished.implementer), reviewer: plus(finishedUsage.reviewer, sinceFinished.reviewer) }
+    : { implementer: sum('implementer'), reviewer: sum('reviewer') };
   const total = {
     inputTokens: byRole.implementer.inputTokens + byRole.reviewer.inputTokens,
     outputTokens: byRole.implementer.outputTokens + byRole.reviewer.outputTokens,

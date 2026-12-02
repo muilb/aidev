@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
 import { agentName, errorHint, KNOWN_REASONS, formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
-import { applyEvent, applyEvents, emptyTimeline, latestDiff, relativePath, summarizeTurn } from './timeline';
+import { applyEvent, applyEvents, compactItems, currentModel, emptyTimeline, gateRounds, inspectorBadges, latestDiff, relativePath, reviewRounds, summarizeTurn, tabForItem } from './timeline';
 import type { WireEvent } from './types';
 
 let n = 0;
@@ -190,5 +190,46 @@ describe('turn summary', () => {
     expect(relativePath('/w/treex/a', '/w/tree')).toBe('/w/treex/a');
     expect(relativePath('/other/a', '/w/tree')).toBe('/other/a');
     expect(relativePath('/w/tree/a')).toBe('/w/tree/a');
+  });
+});
+
+describe('inspector selectors (B-017)', () => {
+  const evs = (): WireEvent[] => {
+    let i = 0;
+    const e = (type: string, data: unknown): WireEvent => ({ id: ++i, ts: '2026-01-01T00:00:00Z', type, data });
+    return [
+      e('task_created', { description: 'x' }),
+      e('task_state', { from: 'CREATED', to: 'IMPLEMENTING', iteration: 1 }),
+      e('agent_prompt', { role: 'implementer', phase: 'implement', providerId: 'fake', model: 'm-1', prompt: 'p', iteration: 1 }),
+      e('diff', { iteration: 1, diff: { files: ['a.ts'], linesChanged: 3, patch: 'x' } }),
+      e('gate_results', { stage: 'g1', iteration: 1, results: [{ gate: 'lint', status: 'fail', summary: 's', findings: [] }] }),
+      e('review', { iteration: 1, review: { verdict: 'fail', findings: [{ file: 'a', line: 1, severity: 'major', message: 'm' }] } }),
+      e('task_state', { from: 'REVIEWING', to: 'IMPLEMENTING', iteration: 2 }),
+      e('review', { iteration: 2, review: { verdict: 'pass', findings: [] } }),
+    ];
+  };
+
+  it('groups gates and reviews by round, reviews newest first', () => {
+    const m = applyEvents(emptyTimeline, evs());
+    expect(gateRounds(m)).toHaveLength(1);
+    expect(gateRounds(m)[0]!.iteration).toBe(1);
+    expect(reviewRounds(m).map((r) => r.iteration)).toEqual([2, 1]);
+  });
+
+  it('computes badges, current model and tab for an item', () => {
+    const m = applyEvents(emptyTimeline, evs());
+    expect(inspectorBadges(m, null)).toMatchObject({ diff: 1, plan: undefined, gates: 1, review: 0 });
+    expect(inspectorBadges(m, 'plan').plan).toBe(1);
+    expect(currentModel(m)).toBe('m-1');
+    expect(tabForItem(m.sections.flatMap((s) => s.items).find((i) => i.kind === 'gate')!)).toBe('gates');
+    expect(tabForItem(m.sections[0]!.items[0]!)).toBeUndefined();
+  });
+
+  it('folds consecutive notes into one segment', () => {
+    const m = applyEvents(emptyTimeline, evs());
+    const segs = compactItems(m.sections.flatMap((s) => s.items));
+    expect(segs[0]).toMatchObject({ kind: 'notes' });
+    expect((segs[0] as { items: unknown[] }).items).toHaveLength(2);
+    expect(segs.filter((s) => s.kind === 'item').length).toBeGreaterThan(0);
   });
 });

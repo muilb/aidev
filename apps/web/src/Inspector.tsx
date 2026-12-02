@@ -1,0 +1,115 @@
+import { DiffView, Findings, GATE_NAMES, Timeline, statusIcon } from './Timeline';
+import { agentName, formatDuration, iterationTitle } from './lib/format';
+import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, reviewRounds } from './lib/timeline';
+import type { InspectorTab, TimelineModel } from './lib/timeline';
+
+const TAB_LABELS: Record<InspectorTab, string> = { diff: 'Diff', plan: 'Plan', gates: 'Gates', review: 'Review', logs: 'Logs' };
+
+function DiffTab({ model }: { model: TimelineModel }) {
+  const diff = latestDiff(model);
+  if (!diff) return <p className="muted small">No diff yet. It appears after the first implementation round.</p>;
+  if (diff.files.length === 0 && diff.patch.trim() === '') return <p className="muted small">The latest round changed no files.</p>;
+  return (
+    <>
+      <p className="muted small">
+        Latest diff · {iterationTitle(model.sections.find((s) => s.items.includes(diff))?.iteration ?? 0)} · {diff.files.length} file(s), {diff.linesChanged} line(s)
+      </p>
+      {diff.truncated && <p className="alert alert-wait small">The diff was truncated because it is very large.</p>}
+      <DiffView patch={diff.patch} defaultOpen />
+    </>
+  );
+}
+
+function GatesTab({ model }: { model: TimelineModel }) {
+  const rounds = gateRounds(model);
+  if (rounds.length === 0) return <p className="muted small">No gate has run yet.</p>;
+  return (
+    <div data-testid="inspector-gates">
+      {rounds.map((r) => (
+        <section key={r.iteration} className="insp-round">
+          <h4>{iterationTitle(r.iteration)}</h4>
+          {r.stages.map((st) => (
+            <div key={st.id} className="insp-stage" data-stage={st.stage} data-status={st.status}>
+              <div className="insp-stage-title">
+                <span aria-hidden>{statusIcon(st.status)}</span> {GATE_NAMES[st.stage] ?? st.stage}
+                {st.attempt > 1 && <span className="muted small"> · attempt {st.attempt}</span>}
+              </div>
+              {st.results.length === 0 && <p className="muted small">No gates configured for this stage.</p>}
+              {st.results.map((g, i) => (
+                <div key={i} className="insp-gate" data-testid="inspector-gate" data-gate={g.gate} data-status={g.status}>
+                  <div className="gate-head">
+                    <span aria-label={g.status}>{statusIcon(g.status)}</span> <strong>{g.gate}</strong>
+                    <span className="muted">{g.summary}</span>
+                    {g.durationMs !== undefined && <span className="muted small">{formatDuration(g.durationMs)}</span>}
+                  </div>
+                  {g.findings.length > 0 && <Findings findings={g.findings} />}
+                </div>
+              ))}
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function ReviewTab({ model, reviewer }: { model: TimelineModel; reviewer?: string }) {
+  const rounds = reviewRounds(model);
+  if (rounds.length === 0) return <p className="muted small">No review yet.</p>;
+  return (
+    <div data-testid="inspector-review">
+      {rounds.map(({ iteration, review }) => (
+        <section key={review.id} className="insp-round">
+          <h4>
+            {iterationTitle(iteration)} · {agentName('reviewer', review.providerId, reviewer)}{' '}
+            {review.parseError ? '❌ could not be parsed' : review.verdict === 'pass' ? '✅ pass' : '❌ fail'}
+          </h4>
+          {review.parseError ? <p className="small">{review.parseError}</p> : <Findings findings={review.findings} />}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+export function Inspector({
+  model,
+  plan,
+  reviewer,
+  tab,
+  onTab,
+}: {
+  model: TimelineModel;
+  plan: string | null;
+  reviewer?: string;
+  tab: InspectorTab;
+  onTab: (tab: InspectorTab) => void;
+}) {
+  const badges = inspectorBadges(model, plan);
+  return (
+    <aside className="inspector card" data-testid="inspector" data-tab={tab}>
+      <div className="insp-tabs" role="tablist">
+        {INSPECTOR_TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            className={`insp-tab${tab === t ? ' is-active' : ''}`}
+            data-testid={`inspector-tab-${t}`}
+            onClick={() => onTab(t)}
+          >
+            {TAB_LABELS[t]}
+            {badges[t] !== undefined && <span className="gate-chip-count">{badges[t]}</span>}
+          </button>
+        ))}
+      </div>
+      <div className="insp-body" role="tabpanel" data-testid="inspector-panel">
+        {tab === 'diff' && <DiffTab model={model} />}
+        {tab === 'plan' && (plan ? <pre className="pre plan" data-testid="inspector-plan">{plan}</pre> : <p className="muted small">No plan yet.</p>)}
+        {tab === 'gates' && <GatesTab model={model} />}
+        {tab === 'review' && <ReviewTab model={model} reviewer={reviewer} />}
+        {tab === 'logs' && <Timeline model={model} reviewer={reviewer} />}
+      </div>
+    </aside>
+  );
+}

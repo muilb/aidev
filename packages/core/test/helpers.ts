@@ -18,6 +18,7 @@ import {
   type FakeWorkspaceOptions,
   type OrchestratorConfig,
   type OrchestratorEvent,
+  type ResolveProvider,
   type Skill,
   type Task,
   type TaskState,
@@ -36,6 +37,8 @@ export interface HarnessOptions {
   skills?: Skill[];
   workspace?: Omit<FakeWorkspaceOptions, 'rootDir'>;
   config?: OrchestratorConfig;
+  /** OrchestratorDeps.resolveProvider (B-006); absent = fixed implementer/reviewer. */
+  resolveProvider?: ResolveProvider;
 }
 
 export function createHarness(opts: HarnessOptions = {}) {
@@ -51,7 +54,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const decider = new FakeDecider(opts.decider);
   const skills = new InMemorySkillRegistry(opts.skills ?? []);
   const orchestrator = new Orchestrator(
-    { tasks, projects, audit, implementer, reviewer, gates, workspace, decider, skills },
+    { tasks, projects, audit, implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}) },
     { agentTimeoutMs: 5_000, ...opts.config },
   );
   const events: OrchestratorEvent[] = [];

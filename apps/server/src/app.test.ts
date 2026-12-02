@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { implementerProviderError } from '@aidev/core';
 import { buildApp, type AppContext } from './app.js';
 import { isLocalRemote } from './workspace.js';
 
@@ -101,6 +102,44 @@ describe('server (fake mode)', () => {
 
   it('meta reports fake mode', async () => {
     expect(await getJson('/api/meta')).toMatchObject({ fake: true, fakeMode: 'pass' });
+  });
+
+  it('B-007: task implementer/reviewer are stored, validated and reported as effectiveAgents', async () => {
+    const projectId = await registerProject();
+    const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+    const create = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+
+    // Bad input: unknown provider, non-Claude implementer (B-006 message), bad effort.
+    expect((await create({ reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    const codexImpl = await create({ implementer: { provider: 'codex' } });
+    expect(codexImpl.statusCode).toBe(400);
+    expect(codexImpl.json().error ?? codexImpl.body).toContain(implementerProviderError('codex'));
+    expect((await create({ reviewer: { provider: 'codex', effort: 'bogus' } })).statusCode).toBe(400);
+
+    // Case 1: nothing saved, nothing chosen -> defaults (reviewer codex from the built-in).
+    const r1 = await create({});
+    expect(r1.statusCode).toBe(201);
+    expect(r1.json().task.effectiveAgents).toEqual({
+      implementer: { provider: 'claude', model: null, effort: null, source: { provider: 'default', model: 'default', effort: 'default' } },
+      reviewer: { provider: 'codex', model: null, effort: null, source: { provider: 'default', model: 'default', effort: 'default' } },
+    });
+
+    // Case 2: task values win and are readable via GET.
+    const r2 = await create({ implementer: { model: 'claude-x', effort: 'high' }, reviewer: { provider: 'codex', model: 'gpt-5.4', effort: 'low' } });
+    expect(r2.statusCode).toBe(201);
+    const id2 = r2.json().task.id as string;
+    const t2 = (await getJson(`/api/tasks/${id2}`)).task;
+    expect(t2.reviewerModel).toBe('gpt-5.4');
+    expect(t2.effectiveAgents.reviewer).toEqual({ provider: 'codex', model: 'gpt-5.4', effort: 'low', source: { provider: 'task', model: 'task', effort: 'task' } });
+    expect(t2.effectiveAgents.implementer).toMatchObject({ provider: 'claude', model: 'claude-x', effort: 'high', source: { provider: 'default', model: 'task', effort: 'task' } });
+
+    // Case 3: Settings default fills in only when its provider matches the effective one.
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 'gpt-5-codex', effort: 'medium' }, defaultImplementer: { provider: 'claude', model: 'claude-def' } })).statusCode).toBe(200);
+    const r3 = (await create({ reviewer: { model: 'gpt-5.4' } })).json().task.effectiveAgents;
+    expect(r3.reviewer).toEqual({ provider: 'codex', model: 'gpt-5.4', effort: 'medium', source: { provider: 'settings', model: 'task', effort: 'settings' } });
+    expect(r3.implementer).toMatchObject({ model: 'claude-def', source: { model: 'settings' } });
+    const r4 = (await create({ reviewer: { provider: 'claude' } })).json().task.effectiveAgents;
+    expect(r4.reviewer).toEqual({ provider: 'claude', model: null, effort: null, source: { provider: 'task', model: 'default', effort: 'default' } });
   });
 
   it('validates project paths and lists skills', async () => {
@@ -266,6 +305,67 @@ describe('server (fake mode)', () => {
     expect((await getJson(`/api/harness/gates?minRuns=21`)).gates.find((g: { gate: string }) => g.gate === 'steadygate').neverFailed).toBe(false);
   });
 
+  it('gate self-test API: no_fixtures, ok, failed, 404', async () => {
+    const projectId = await registerProject();
+    const url = (name: string) => `/api/projects/${projectId}/gates/${name}/test`;
+    expect((await post('/api/projects/nope/gates/g/test')).statusCode).toBe(404);
+    expect((await post(url('g'))).statusCode).toBe(404); // no gates.yaml => gate not defined
+    mkdirSync(join(repo, '.aidev/gates/fixtures/g/pass'), { recursive: true });
+    mkdirSync(join(repo, '.aidev/gates/fixtures/g/fail'), { recursive: true });
+    writeFileSync(join(repo, '.aidev/gates.yaml'), 'gates:\n  quick:\n    - name: g\n      run: node .aidev/gates/g.cjs\n    - name: h\n      run: node .aidev/gates/g.cjs\n');
+    writeFileSync(join(repo, '.aidev/gates/g.cjs'), "process.exit(require('fs').existsSync('bad.txt')?1:0)");
+    writeFileSync(join(repo, '.aidev/gates/fixtures/g/fail/bad.txt'), 'x');
+    writeFileSync(join(repo, '.aidev/gates/fixtures/g/pass/good.txt'), 'x');
+    const ok = (await post(url('g'))).json();
+    expect(ok).toMatchObject({ gate: 'g', status: 'ok', missing: [] });
+    expect(ok.cases.map((c: { kind: string; ok: boolean }) => [c.kind, c.ok])).toEqual([['pass', true], ['fail', true]]);
+    expect((await post(url('h'))).json()).toMatchObject({ gate: 'h', status: 'no_fixtures', cases: [] });
+    rmSync(join(repo, '.aidev/gates/fixtures/g/fail/bad.txt'));
+    writeFileSync(join(repo, '.aidev/gates/fixtures/g/fail/other.txt'), 'x');
+    expect((await post(url('g'))).json()).toMatchObject({ status: 'failed' });
+  });
+
+  it('B-047b: GET /api/projects/:id/gates lists gates.yaml (kind, stage, fixtures, hash); 404 / empty / 422', async () => {
+    const projectId = await registerProject();
+    const url = `/api/projects/${projectId}/gates`;
+    expect((await app.inject({ method: 'GET', url: '/api/projects/nope/gates' })).statusCode).toBe(404);
+    expect(await getJson(url)).toEqual({ gates: [] }); // no gates.yaml
+    mkdirSync(join(repo, '.aidev/gates/fixtures/lint/pass'), { recursive: true });
+    writeFileSync(
+      join(repo, '.aidev/gates.yaml'),
+      [
+        'gates:',
+        '  quick:',
+        '    - name: lint',
+        '      run: .aidev/gates/lint.cjs',
+        '      runtime: node',
+        '    - name: scope',
+        '      use: builtin/scope',
+        '      with: { allow_write: ["src/**"] }',
+        '  full:',
+        '    - name: lint',
+        '      run: node somewhere-else.cjs',
+        '    - name: slow',
+        '      run: echo hi',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(join(repo, '.aidev/gates/lint.cjs'), 'process.exit(0)');
+    const r = await getJson(url);
+    expect(r.gates.map((g: { name: string }) => g.name)).toEqual(['lint', 'scope', 'slow']); // `lint` in quick and full: listed once
+    expect(r.gates[0]).toMatchObject({ name: 'lint', stage: 'g1', kind: 'script', run: '.aidev/gates/lint.cjs', runtime: 'node', hasFixtures: { pass: true, fail: false } });
+    expect(r.gates[1]).toMatchObject({ name: 'scope', stage: 'g1', kind: 'builtin', use: 'builtin/scope', hasFixtures: { pass: false, fail: false } });
+    expect(r.gates[1].run).toBeUndefined();
+    expect(r.gates[2]).toMatchObject({ name: 'slow', stage: 'g2', kind: 'script', runtime: 'shell', hasFixtures: { pass: false, fail: false } });
+    for (const g of r.gates) expect(g.scriptHash).toMatch(/^[0-9a-f]{64}$/);
+    writeFileSync(join(repo, '.aidev/gates/lint.cjs'), 'process.exit(1)');
+    expect((await getJson(url)).gates[0].scriptHash).not.toBe(r.gates[0].scriptHash); // hash covers the script content
+    writeFileSync(join(repo, '.aidev/gates.yaml'), 'gates: [');
+    const bad = await app.inject({ method: 'GET', url, headers: LOCAL });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().error).toContain('.aidev/gates.yaml');
+  });
+
   it('validates task input', async () => {
     const projectId = await registerProject();
     expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);
@@ -288,6 +388,62 @@ describe('server (fake mode)', () => {
     // reads from other origins carry no state change; a foreign Host is refused (DNS rebinding)
     expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { host: 'evil.example' } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { origin: 'https://evil.example' } })).statusCode).toBe(200);
+  });
+
+  it('agent defaults: round-trip, trimming, empty = unset, validation (B-002)', async () => {
+    const s0 = await getJson('/api/settings');
+    expect(s0.defaultImplementer).toEqual({ provider: 'claude' });
+    expect(s0.defaultReviewer).toEqual({ provider: 'codex' });
+    const put = async (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+    const r = await put({ defaultReviewer: { provider: 'codex', model: ' gpt-5-codex ', effort: 'high' }, defaultImplementer: { provider: 'claude', model: 'claude-opus-4-1', effort: 'xhigh' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ defaultReviewer: { provider: 'codex', model: 'gpt-5-codex', effort: 'high' }, defaultImplementer: { provider: 'claude', model: 'claude-opus-4-1', effort: 'xhigh' } });
+    expect((await getJson('/api/settings')).defaultReviewer).toEqual({ provider: 'codex', model: 'gpt-5-codex', effort: 'high' });
+    expect(ctx.settings.get().defaultMaxIterations).toBe(5);
+    // empty strings clear model/effort
+    const cleared = await put({ defaultReviewer: { provider: 'codex', model: '', effort: '  ' } });
+    expect(cleared.json().defaultReviewer).toEqual({ provider: 'codex' });
+    // validation
+    expect((await put({ defaultReviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: 'codex' })).statusCode).toBe(400);
+    expect((await put({ defaultImplementer: { provider: 'claude', effort: 'ultra' } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: { provider: 'codex', effort: 'ultra' } })).statusCode).toBe(200);
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 'a b' } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 'x'.repeat(201) } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 5 } })).statusCode).toBe(400);
+  });
+
+  it('GET /api/models: catalog ∪ enabledModels ∪ defaults; free-form models round-trip (B-008)', async () => {
+    const put = async (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+    type Row = { provider: string; model: string; enabled: boolean; source: string; status: string; checkedAt: string | null };
+    const list = async () => (await getJson('/api/models')) as Row[];
+    expect((await getJson('/api/settings')).enabledModels).toEqual([]);
+    const base = await list();
+    expect(base.length).toBeGreaterThan(0);
+    expect(base.every((r) => r.status === 'unchecked' && r.checkedAt === null && !r.enabled && r.source === 'catalog')).toBe(true);
+    expect(base.some((r) => r.provider === 'claude') && base.some((r) => r.provider === 'codex')).toBe(true);
+    const cat = base[0]!;
+    // user-added model, plus enabling a catalog one (duplicates and spacing are normalised)
+    const r = await put({ enabledModels: [{ provider: 'codex', model: ' my-private-model ' }, { provider: 'codex', model: 'my-private-model' }, { provider: cat.provider, model: cat.model }] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().enabledModels).toEqual([{ provider: 'codex', model: 'my-private-model' }, { provider: cat.provider, model: cat.model }]);
+    let rows = await list();
+    expect(rows.find((x) => x.model === 'my-private-model')).toEqual({ provider: 'codex', model: 'my-private-model', enabled: true, source: 'custom', status: 'unchecked', checkedAt: null });
+    expect(rows.find((x) => x.model === cat.model)).toMatchObject({ enabled: true, source: 'catalog' });
+    expect(rows.filter((x) => x.model === cat.model)).toHaveLength(1);
+    // a default model outside the catalog and enabledModels still shows up, enabled
+    await put({ defaultReviewer: { provider: 'codex', model: 'only-a-default' } });
+    rows = await list();
+    expect(rows.find((x) => x.model === 'only-a-default')).toMatchObject({ provider: 'codex', enabled: true, source: 'default' });
+    // removing from enabledModels removes the custom row again
+    await put({ enabledModels: [] });
+    rows = await list();
+    expect(rows.some((x) => x.model === 'my-private-model')).toBe(false);
+    // validation
+    for (const bad of ['x', [{ provider: 'gemini', model: 'm' }], [{ provider: 'codex' }], [{ provider: 'codex', model: 'a b' }], [{ provider: 'codex', model: 5 }]]) {
+      expect((await put({ enabledModels: bad })).statusCode).toBe(400);
+    }
+    expect((await put({ enabledModels: Array.from({ length: 201 }, (_, i) => ({ provider: 'codex', model: `m${i}` })) })).statusCode).toBe(400);
   });
 
   it('settings round-trip and validation; API keys are presence only', async () => {
@@ -434,5 +590,156 @@ describe('server (fake mode)', () => {
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'gates'], { cwd: repo });
     expect((await post('/api/tasks', { projectId, description: 'committed' })).json().warnings).toEqual([]);
+  });
+});
+
+describe('POST /api/tasks/:id/resume (B-021)', () => {
+  let tmp: string;
+  let app: FastifyInstance;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-res-'));
+    repo = makeRepo(join(tmp, 'repo'));
+    ({ app } = await buildApp({
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, AIDEV_FAKE_UNAVAILABLE: 'gpt-5.4' },
+      fakeMode: 'pass',
+      fakeDelayMs: 0,
+      webDist: null,
+    }));
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
+  const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
+
+  async function failedAtReview(): Promise<string> {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const id = (await post('/api/tasks', { projectId, description: 'x', reviewer: { provider: 'codex', model: 'gpt-5.4' } })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'FAILED');
+    return id;
+  }
+
+  it('review model_unavailable → resume with another model → PR_CREATED; error codes; resumable; SSE', async () => {
+    const id = await failedAtReview();
+    const failed = (await getJson(`/api/tasks/${id}`)).task;
+    expect(failed.endReason).toBe('model_unavailable');
+    expect(failed.resumable).toEqual({ reviewing: null, implementing: null });
+
+    expect((await post('/api/tasks/nope/resume', { from: 'REVIEWING' })).statusCode).toBe(404);
+    expect((await post(`/api/tasks/${id}/resume`, { from: 'NOPE' })).statusCode).toBe(400);
+    expect((await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    // B-020 opened IMPLEMENTING (no longer `unsupported`); bad note / cap are the caller's input → 400
+    const longNote = await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING', note: 'x'.repeat(4001) });
+    expect(longNote.statusCode).toBe(400);
+    expect(longNote.json()).toMatchObject({ code: 'invalid_note' });
+    const badCap = await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING', maxIterations: 1 });
+    expect(badCap.statusCode).toBe(400);
+    expect(badCap.json()).toMatchObject({ code: 'invalid_max_iterations' });
+    // cached-unavailable reviewer model → 422 (B-010)
+    expect((await post('/api/models/check', { provider: 'codex', model: 'gpt-5.4' })).statusCode).toBe(200);
+    const blocked = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { model: 'gpt-5.4' } });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ role: 'reviewer', model: 'gpt-5.4' });
+
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const url = `http://127.0.0.1:${(app.server.address() as { port: number }).port}/api/tasks/${id}/events`;
+    const before = await readSse(url);
+    expect(before.ended).toBe(true);
+    expect(before.events.filter((e) => e.type === 'task_finished')).toHaveLength(1);
+
+    const ok = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { model: 'gpt-5-codex' } });
+    expect(ok.statusCode).toBe(202);
+    expect(ok.json()).toMatchObject({ ok: true, discardsUncommitted: true });
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const done = (await getJson(`/api/tasks/${id}`)).task;
+    expect(done.reviewerModel).toBe('gpt-5-codex');
+    expect(done.resumable).toEqual({ reviewing: 'not_resumable_state', implementing: 'not_resumable_state' });
+    const again = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING' });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().code).toBe('not_resumable_state');
+
+    // Replay holds both runs and ends after the second task_finished; since= continues after the first.
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { id: number; type: string }[];
+    const after = await readSse(url);
+    expect(after.ended).toBe(true);
+    expect(after.events.map((e) => e.id)).toEqual(history.map((e) => e.id));
+    expect(after.events.map((e) => e.type)).toContain('task_resumed');
+    expect(after.events.filter((e) => e.type === 'task_finished')).toHaveLength(2);
+    const firstFinished = before.events.at(-1)!.id;
+    const tail = await readSse(`${url}?since=${firstFinished}`);
+    expect(tail.events.map((e) => e.id)).toEqual(history.filter((e) => e.id > firstFinished).map((e) => e.id));
+  });
+
+  it('a finished task is not resumable (409 not_resumable_state)', async () => {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const id = (await post('/api/tasks', { projectId, description: 'x' })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const r = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING' });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ code: 'not_resumable_state' });
+  });
+});
+
+describe('POST /api/tasks/:id/fork (B-023)', () => {
+  let tmp: string;
+  let app: FastifyInstance;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-fork-'));
+    repo = makeRepo(join(tmp, 'repo'));
+    ({ app } = await buildApp({
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, AIDEV_FAKE_UNAVAILABLE: 'gpt-5.4' },
+      fakeMode: 'pass',
+      fakeDelayMs: 0,
+      webDist: null,
+    }));
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
+  const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
+  const finished = (id: string) => until(async () => ['PR_CREATED', 'FAILED', 'STOPPED'].includes((await getJson(`/api/tasks/${id}`)).task.state) && (await getJson(`/api/tasks/${id}`)).task);
+
+  it('fork from last commit and from base; overrides; 404 / 400 / 422; source untouched', async () => {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const a = (await post('/api/tasks', { projectId, description: 'first', maxIterations: 3, reviewer: { provider: 'codex', model: 'gpt-5-codex' } })).json().task.id as string;
+    const src = await finished(a);
+    expect(src.state).toBe('PR_CREATED');
+    expect(src.forkedFrom).toBeNull();
+
+    const r = await post(`/api/tasks/${a}/fork`, { description: 'second', approvePlan: false });
+    expect(r.statusCode).toBe(201);
+    const t = r.json().task;
+    expect(t).toMatchObject({ description: 'second', forkedFrom: a, forkedFromSeq: src.seq, maxIterations: 3, reviewerModel: 'gpt-5-codex' });
+    expect(t.forkPoint).toMatch(/^[0-9a-f]{40}$/);
+    const done = await finished(t.id);
+    // The fake agent rewrites the same file, so a fork from the last commit has nothing new to commit (real git: see core integration test).
+    expect(done.baseRef).toBe(t.forkPoint);
+    const hist = (await getJson(`/api/tasks/${t.id}/history`)).events as { type: string; data: any }[];
+    expect(hist.find((e) => e.type === 'task_forked')!.data).toMatchObject({ from: a, sha: t.forkPoint, fromSeq: src.seq });
+    expect(hist.find((e) => e.type === 'workspace_created')!.data.baseBranch).toBe('main');
+
+    const b = await post(`/api/tasks/${a}/fork`, { at: 'base', implementer: { model: 'opus' }, maxIterations: 5 });
+    expect(b.statusCode).toBe(201);
+    expect(b.json().task).toMatchObject({ forkPoint: src.baseRef, implementerModel: 'opus', maxIterations: 5 });
+    expect((await finished(b.json().task.id)).state).toBe('PR_CREATED');
+
+    expect((await post('/api/tasks/nope/fork', {})).statusCode).toBe(404);
+    expect((await post(`/api/tasks/${a}/fork`, { at: 'middle' })).statusCode).toBe(400);
+    expect((await post(`/api/tasks/${a}/fork`, { reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    // A model whose last check said unavailable blocks the fork (B-010, D-110).
+    expect((await post('/api/models/check', { provider: 'codex', model: 'gpt-5.4' })).statusCode).toBe(200);
+    const blocked = await post(`/api/tasks/${a}/fork`, { reviewer: { provider: 'codex', model: 'gpt-5.4' } });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ role: 'reviewer', model: 'gpt-5.4' });
+    expect((await getJson(`/api/tasks/${a}`)).task).toMatchObject({ state: 'PR_CREATED', updatedAt: src.updatedAt });
   });
 });

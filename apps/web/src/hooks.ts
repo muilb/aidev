@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { api } from './lib/api';
+import { shouldReconnectStream } from './lib/streamReconnect';
 import { applyEvents, emptyTimeline, type TimelineModel } from './lib/timeline';
 import type { WireEvent } from './lib/types';
 
@@ -93,7 +94,10 @@ export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream 
     dispatch({ type: 'reset' });
     setStatus('connecting');
     if (typeof EventSource === 'undefined') return;
-    const es = new EventSource(`/api/tasks/${taskId}/events`);
+    let es: EventSource | undefined;
+    let watch: EventSource | undefined;
+    let disposed = false;
+    let lastId = 0;
     let buf: WireEvent[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
@@ -104,31 +108,58 @@ export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream 
       dispatch({ type: 'events', events });
       cb.current?.();
     };
-    let finished = false;
-    es.onopen = () => setStatus('live');
-    es.onerror = () => {
-      // After task_finished the server ends the stream on purpose; do not reconnect.
-      if (finished) return;
-      setStatus('retrying');
+    // After task_finished the server ends the stream on purpose. A resumed task (B-021) runs again, so watch the
+    // global stream for this task and reconnect from the last event id seen (`?since=`), without duplicating events.
+    const watchForResume = () => {
+      watch?.close();
+      watch = new EventSource('/api/events');
+      watch.onmessage = (m) => {
+        let ev: { type?: string; taskId?: string };
+        try {
+          ev = JSON.parse(m.data) as { type?: string; taskId?: string };
+        } catch {
+          return;
+        }
+        if (disposed || !shouldReconnectStream(ev, taskId)) return;
+        watch?.close();
+        watch = undefined;
+        connect();
+      };
     };
-    es.onmessage = (m) => {
-      let ev: WireEvent;
-      try {
-        ev = JSON.parse(m.data) as WireEvent;
-      } catch {
-        return;
-      }
-      buf.push(ev);
-      timer ??= setTimeout(flush, 40);
-      if (ev.type === 'task_finished') {
-        finished = true;
-        es.close();
-        setStatus('complete');
-      }
+    const connect = () => {
+      es?.close();
+      const source = new EventSource(`/api/tasks/${taskId}/events${lastId > 0 ? `?since=${lastId}` : ''}`);
+      es = source;
+      let finished = false;
+      source.onopen = () => setStatus('live');
+      source.onerror = () => {
+        if (!finished) setStatus('retrying');
+      };
+      source.onmessage = (m) => {
+        let ev: WireEvent;
+        try {
+          ev = JSON.parse(m.data) as WireEvent;
+        } catch {
+          return;
+        }
+        if (ev.id <= lastId) return;
+        lastId = ev.id;
+        buf.push(ev);
+        timer ??= setTimeout(flush, 40);
+        if (ev.type === 'task_finished') {
+          finished = true;
+          source.close();
+          setStatus('complete');
+          watchForResume();
+        }
+      };
     };
+    connect();
     return () => {
+      disposed = true;
       clearTimeout(timer);
-      es.close();
+      es?.close();
+      watch?.close();
     };
   }, [taskId]);
   return { model, status };

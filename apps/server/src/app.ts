@@ -22,7 +22,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './origin.js';
-import { createProviders, parseFakeMode, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
+import { ModelChecker } from './modelCheck.js';
+import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
 import type { SseConnection } from './sse.js';
@@ -46,6 +47,8 @@ export interface AppOptions {
   port?: number;
   /** The Vite dev server port that may call the API. Default AIDEV_DEV_PORT or 5173. */
   devPort?: number;
+  /** Test hook: clock for the model-check cache (B-010). */
+  now?: () => number;
 }
 
 export interface AppContext {
@@ -56,9 +59,11 @@ export interface AppContext {
   audit: AuditLog;
   skills: FileSkillRegistry;
   settings: SettingsStore;
+  /** Model access checks + 10-minute cache (B-010). */
+  modelCheck: ModelChecker;
   fakeMode: FakeMode | null;
-  /** The active reviewer: 'codex' | 'claude', or 'fake' in fake mode. */
-  reviewer: ReviewerKind | 'fake';
+  /** The default reviewer (task without its own; B-006): 'codex' | 'claude', or 'fake' in fake mode. */
+  readonly reviewer: ReviewerKind | 'fake';
   env: NodeJS.ProcessEnv;
   sseHeartbeatMs?: number;
   /** Open SSE connections, ended on shutdown. */
@@ -81,7 +86,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   const projects = new ProjectStore(db);
   const tasks = new TaskStore(db);
   const audit = new AuditLog(db);
-  const settings = new SettingsStore(db);
+  // An unsaved defaultReviewer falls back to AIDEV_REVIEWER (B-006).
+  const settings = new SettingsStore(db, { defaultReviewerProvider: reviewerKind });
 
   await seedBuiltinSkills(skillsDir(env));
   const skills = new FileSkillRegistry(skillsDir(env));
@@ -92,6 +98,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     createProviders({
       fakeMode,
       fakeDelayMs: opts.fakeDelayMs ?? (env.AIDEV_FAKE_DELAY_MS && Number.isFinite(delayRaw) ? delayRaw : 300),
+      fakeUnavailableModels: parseFakeUnavailable(env.AIDEV_FAKE_UNAVAILABLE),
       settings,
       reviewer: reviewerKind,
     });
@@ -102,6 +109,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       audit,
       implementer: providers.implementer,
       reviewer: providers.reviewer,
+      ...(providers.resolve ? { resolveProvider: providers.resolve } : {}),
       gates: new ScriptGateRunner(),
       // Fake mode must not have side effects outside the machine: no Jev, no gh, push only to local remotes.
       workspace: providers.fakeMode ? new FakeModeWorkspace({ home: aidevHome(env) }) : new GitWorkspace({ home: aidevHome(env) }),
@@ -112,7 +120,30 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();
 
-  const ctx: AppContext = { db, orchestrator, projects, tasks, audit, skills, settings, fakeMode: providers.fakeMode, reviewer: providers.fakeMode ? 'fake' : (providers.reviewerKind ?? reviewerKind ?? 'codex'), env, sseHeartbeatMs: opts.sseHeartbeatMs, sse: new Set(), deps };
+  const ctx: AppContext = {
+    db,
+    orchestrator,
+    projects,
+    tasks,
+    audit,
+    skills,
+    settings,
+    modelCheck: new ModelChecker({
+      now: opts.now,
+      provider: (id) => providers.check?.(id) ?? (providers.resolve ? providers.resolve('reviewer', id) : providers.reviewer),
+    }),
+    fakeMode: providers.fakeMode,
+    // The effective default reviewer, read per request: a saved Settings default can change it (B-006).
+    get reviewer(): ReviewerKind | 'fake' {
+      if (providers.fakeMode) return 'fake';
+      if (providers.resolve) return defaultReviewerProvider(settings);
+      return providers.reviewerKind ?? reviewerKind ?? 'codex';
+    },
+    env,
+    sseHeartbeatMs: opts.sseHeartbeatMs,
+    sse: new Set(),
+    deps,
+  };
 
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1024 * 1024 });
 

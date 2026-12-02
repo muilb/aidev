@@ -14,7 +14,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export interface RunCommandInput {
+  /** Shell command line, or (when `args` is given) the program to execute directly. */
   command: string;
+  /** When set, `command` is spawned with this argv and NO shell (`shell: false`). */
+  args?: string[];
   cwd: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
@@ -171,15 +174,17 @@ export function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
     };
 
     try {
-      child = spawn(input.command, {
+      const options = {
         cwd: input.cwd,
         env: input.env ?? process.env,
-        shell: true,
-        stdio: ['ignore', outFd, errFd],
+        stdio: ['ignore', outFd, errFd] as ['ignore', number, number],
         windowsHide: true,
         // Own process group on POSIX so the whole tree can be killed.
         detached: process.platform !== 'win32',
-      });
+      };
+      child = input.args !== undefined
+        ? spawn(input.command, input.args, { ...options, shell: false })
+        : spawn(input.command, { ...options, shell: true });
     } catch (e) {
       cleanup();
       resolve({ ...empty, exitCode: null, signal: null, spawnError: e instanceof Error ? e.message : String(e), durationMs: Date.now() - started });

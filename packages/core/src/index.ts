@@ -21,6 +21,7 @@ export * from './audit/auditLog.js';
 
 // Orchestrator
 export * from './orchestrator/orchestrator.js';
+export * from './orchestrator/agentProviders.js';
 export type * from './orchestrator/events.js';
 export * from './orchestrator/stateMachine.js';
 export * from './orchestrator/findings.js';

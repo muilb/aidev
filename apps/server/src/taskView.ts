@@ -1,6 +1,48 @@
-import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type Task } from '@aidev/core';
+import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Task } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
+import type { SettingsStore } from './settings.js';
+
+export type AgentSource = 'task' | 'settings' | 'env' | 'default';
+export interface EffectiveAgent {
+  provider: string;
+  model: string | null;
+  effort: string | null;
+  /** Where each field comes from; an unset model/effort is 'default' (the provider's own). */
+  source: { provider: AgentSource; model: AgentSource; effort: AgentSource };
+}
+export interface EffectiveAgents {
+  implementer: EffectiveAgent;
+  reviewer: EffectiveAgent;
+}
+
+/** B-007: the agent each role runs with: task > Settings default (only when its provider matches) > env > built-in. */
+export function effectiveAgents(task: Task, settings: SettingsStore, env: NodeJS.ProcessEnv): EffectiveAgents {
+  const s = settings.get();
+  const saved = settings.saved();
+  const role = (
+    taskSel: { provider: string | null; model: string | null; effort: string | null },
+    def: { provider: string; model?: string; effort?: string },
+    isSaved: boolean,
+    fixedProvider: string | null,
+  ): EffectiveAgent => {
+    let provider: string;
+    let ps: AgentSource;
+    if (fixedProvider) [provider, ps] = [fixedProvider, taskSel.provider ? 'task' : 'default'];
+    else if (taskSel.provider) [provider, ps] = [taskSel.provider, 'task'];
+    else [provider, ps] = [def.provider, isSaved ? 'settings' : env.AIDEV_REVIEWER?.trim() ? 'env' : 'default'];
+    const settingsApplies = def.provider === provider && isSaved;
+    const pick = (t: string | null, d: string | undefined): [string | null, AgentSource] =>
+      t ? [t, 'task'] : settingsApplies && d ? [d, 'settings'] : [null, 'default'];
+    const [model, ms] = pick(taskSel.model, def.model);
+    const [effort, es] = pick(taskSel.effort, def.effort);
+    return { provider, model, effort, source: { provider: ps, model: ms, effort: es } };
+  };
+  return {
+    implementer: role({ provider: task.implementerProvider, model: task.implementerModel, effort: task.implementerEffort }, s.defaultImplementer, saved.defaultImplementer, 'claude'),
+    reviewer: role({ provider: task.reviewerProvider, model: task.reviewerModel, effort: task.reviewerEffort }, s.defaultReviewer, saved.defaultReviewer, null),
+  };
+}
 
 export interface TaskView extends Task {
   projectName: string | null;
@@ -10,9 +52,20 @@ export interface TaskView extends Task {
   queued: boolean;
   /** task override > gates.yaml `loop.max_iterations` > the app default (D-23). */
   effectiveMaxIterations: number;
+  /** B-007: provider/model/effort each role runs with, with the source of every field. */
+  effectiveAgents: EffectiveAgents;
+  /**
+   * B-021: why the task cannot be resumed into each state (a ResumeBlocker code), null = allowed.
+   * From Orchestrator.resumeCheck: synchronous, so it does not check `head_changed`/`empty_diff`
+   * (only resume() does) and `from: IMPLEMENTING` may still be refused as `unsupported` by resume().
+   * Resuming discards uncommitted changes in the worktree (D-114).
+   */
+  /** B-023: `#seq` of the task this one was forked from (`forkedFrom` is its id, `forkPoint` the commit sha); null = not a fork. */
+  forkedFromSeq: number | null;
+  resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
 }
 
-export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number): Promise<TaskView> {
+export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined }): Promise<TaskView> {
   const p = orch.pendingApproval();
   let effective = task.maxIterations ?? undefined;
   if (effective === undefined) {
@@ -34,5 +87,8 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     pendingApproval: p && p.taskId === task.id ? p.kind : null,
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
+    effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env),
+    forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
+    resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
   };
 }

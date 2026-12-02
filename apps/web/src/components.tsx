@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
+import { useState } from 'react';
 import { stateLabel, stateTone } from './lib/format';
+import { stepMark, type StepView } from './lib/stepper';
 
 export function StateBadge({ state, label, testId = 'state-badge' }: { state: string; label?: string; testId?: string }) {
   return (
@@ -37,4 +39,55 @@ export function Page({ title, actions, children }: { title: string; actions?: Re
 /** Render `backtick` spans as <code>. */
 export function inlineCode(text: string): ReactNode[] {
   return text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
+}
+
+/** Plan › Approval › Implement › Gates › Review › PR; a click scrolls the transcript to that step. */
+export function Stepper({ steps }: { steps: StepView[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <ol className="stepper" data-testid="stepper" aria-label="Task progress">
+      {steps.map((st) => (
+        <li key={st.key}>
+          <button
+            type="button"
+            className={`step step-${st.status}`}
+            data-testid="stepper-step"
+            data-step={st.key}
+            data-status={st.status}
+            disabled={!st.anchor}
+            title={st.anchor ? `Go to ${st.label}` : `${st.label}: ${st.status}`}
+            onClick={() => st.anchor && document.getElementById(st.anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            <span className="step-mark" aria-hidden>
+              {stepMark(st.status)}
+            </span>
+            {st.label}
+            {st.round && <span className="step-round">{st.round}</span>}
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn small-btn"
+      data-testid="copy-worktree"
+      onClick={() => {
+        navigator.clipboard?.writeText(text).then(
+          () => {
+            setDone(true);
+            setTimeout(() => setDone(false), 1500);
+          },
+          () => undefined,
+        );
+      }}
+    >
+      {done ? 'Copied' : label}
+    </button>
+  );
 }

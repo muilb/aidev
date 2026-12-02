@@ -52,7 +52,7 @@ export class FakeModeWorkspace implements Workspace {
   constructor(opts: { home: string }) {
     this.inner = new GitWorkspace({ home: opts.home, gh: noGh });
   }
-  create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+  create(input: { taskId: string; repoPath: string; baseRef?: string; baseBranch?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
     return this.inner.create(input, opts);
   }
   commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {

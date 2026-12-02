@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { join, relative, sep } from 'node:path';
 import type { DiffResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from '../workspace/types.js';
@@ -46,15 +46,51 @@ export class FakeWorkspace implements Workspace {
   /** Paths discarded by each restore() call that discarded something. */
   readonly restores: { taskId: string; discarded: string[] }[] = [];
   private readonly committed = new Map<string, Map<string, string>>();
+  /** Files a forked task started from (B-023); the diff only reports what differs from them. */
+  private readonly bases = new Map<string, Map<string, string>>();
 
   constructor(private readonly options: FakeWorkspaceOptions) {}
 
-  async create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+  async create(input: { taskId: string; repoPath: string; baseRef?: string; baseBranch?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
     this.signals.push({ method: 'create', signal: opts?.signal });
     const cwd = join(this.options.rootDir, input.taskId);
     mkdirSync(cwd, { recursive: true });
-    return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch: `aidev/${input.taskId}`, baseRef: input.baseRef ?? 'fake-base' };
+    // Fork (B-023): `baseRef` is a commit of another task → start from its committed files (the last snapshot of that task).
+    const from = input.baseRef ? this.commits.find((c) => c.sha === input.baseRef) : undefined;
+    const snap = from && this.committed.get(from.taskId);
+    if (snap) {
+      for (const [f, content] of snap) {
+        mkdirSync(dirname(join(cwd, f)), { recursive: true });
+        writeFileSync(join(cwd, f), content);
+      }
+      this.committed.set(input.taskId, new Map(snap));
+      this.bases.set(input.taskId, new Map(snap));
+    }
+    return {
+      taskId: input.taskId,
+      repoPath: input.repoPath,
+      cwd,
+      branch: `aidev/${input.taskId}`,
+      baseRef: input.baseRef ?? 'fake-base',
+      ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+    };
   }
+
+  /** Resume (B-019): the task's directory must still exist; the committed snapshot lives on in this instance. */
+  async open(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+    this.signals.push({ method: 'open', signal: opts?.signal });
+    if (!existsSync(handle.cwd)) throw new Error(`worktree is gone: ${handle.cwd}`);
+    return { ...handle };
+  }
+
+  /** The task's last commit sha (`handle.baseRef` before any); `headOverride` simulates a moved branch. */
+  async head(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<string> {
+    this.signals.push({ method: 'head', signal: opts?.signal });
+    return this.headOverride.get(handle.taskId) ?? this.commits.filter((c) => c.taskId === handle.taskId).at(-1)?.sha ?? handle.baseRef;
+  }
+
+  /** Test hook: make head() report `sha` for `taskId` (e.g. a commit made outside aidev). */
+  readonly headOverride = new Map<string, string>();
 
   async commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {
     this.signals.push({ method: 'commit', signal: opts?.signal });
@@ -70,7 +106,8 @@ export class FakeWorkspace implements Workspace {
     this.signals.push({ method: 'diff', signal: opts?.signal });
     if (this.options.diff) return this.options.diff(handle);
     const snap = this.committed.get(handle.taskId) ?? new Map<string, string>();
-    const files = [...snap.keys()];
+    const base = this.bases.get(handle.taskId);
+    const files = [...snap.keys()].filter((f) => base?.get(f) !== snap.get(f));
     let linesChanged = 0;
     const patch = files
       .map((f) => {

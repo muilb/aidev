@@ -14,12 +14,34 @@ export interface GateResult {
   /** Hash of the gate script/command, recorded in the audit log (SPEC §9). */
   scriptHash?: string;
   durationMs?: number;
+  /** Contract v2 (B-038): numeric metrics printed by the gate (`metrics` in stdout), e.g. `{tests: 412}`. */
+  metrics?: Record<string, number>;
+  /** Contract v2 (B-038): `cache_key` printed by the gate. Recorded only; not used for caching yet (B-044). */
+  cacheKey?: string;
 }
+
+/** Gate runtimes. Only `shell` goes through a shell. */
+export type GateRuntime = 'shell' | 'python' | 'node' | 'binary';
 
 /** One configured command gate, as in `.aidev/gates.yaml` (`quick` / `full`) or a skill's `extraGates`. */
 export interface GateDefinition {
   name: string;
-  run: string;
+  /**
+   * `shell` (default): a shell command line. `python` / `node`: path of the script file
+   * (relative to the worktree). `binary`: the program to execute.
+   */
+  run?: string;
+  /**
+   * `builtin/<name>` (B-041): an in-process built-in gate instead of `run` (exactly one of the two).
+   * Its options go in `with`. Not combinable with `runtime`, `args` or `retry_on_flaky`.
+   */
+  use?: string;
+  /** Options of a `use` gate; validated by the built-in (a bad value is a config error). */
+  with?: Record<string, unknown>;
+  /** How `run` is executed (D-100). Default `shell` = the original behaviour. */
+  runtime?: GateRuntime;
+  /** Extra argv for `python` / `node` / `binary` (passed as-is, never through a shell). Not allowed with `shell`. */
+  args?: string[];
   /** Seconds. */
   timeout?: number;
   retry_on_flaky?: number;
@@ -42,18 +64,29 @@ export interface GateInitInput {
   extraGates: GateDefinition[];
   /** Aborted when the user stops the task; long-running work should cancel. */
   signal?: AbortSignal;
+  /**
+   * A baseline exported by `GateSession.exportBaseline()` of the task's first session (B-018).
+   * When given, init must use it instead of capturing a new one, so the integrity gate still
+   * compares against the task start even though the worktree has been changed since.
+   */
+  baseline?: string;
 }
 
 export interface GateStageInput {
   taskId: string;
+  /** The task description, written (redacted) to the gate context file `AIDEV_CONTEXT` (B-038). */
+  description?: string;
   /** 0 for the plan stage, otherwise the current IMPLEMENTING iteration (1-based). */
   iteration: number;
   workspace: WorkspaceHandle;
-  /** stage 'plan': the plan text produced by PLANNING. */
+  /** The approved plan (stage 'plan': the plan to check). Also written to `AIDEV_CONTEXT`. */
   plan?: string;
   /** stage 'g3': the parsed review. */
   review?: ReviewResult;
-  /** stage 'g4': the current diff vs the base ref. */
+  /**
+   * The committed diff vs the base ref (required by 'g4'). For 'g1'/'g2' its `fileStats` become the
+   * context's `changed_files`; when absent the runner computes them from git.
+   */
   diff?: DiffResult;
   /** Aborted when the user stops the task; running gate processes should be killed. */
   signal?: AbortSignal;
@@ -74,6 +107,8 @@ export interface GateSession {
    * The orchestrator re-runs the whole stage at most 2 times while any result is `env_error` (D-03).
    */
   run(stage: GateStage, input: GateStageInput): Promise<GateResult[]>;
+  /** Serialized baselines (opaque string) to persist and later pass back as `GateInitInput.baseline` (B-018). */
+  exportBaseline?(): string;
   /** Release resources (temp files, child processes). Called once when the task ends, in any terminal state. */
   dispose?(): void | Promise<void>;
 }

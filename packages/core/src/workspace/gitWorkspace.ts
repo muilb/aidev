@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { aidevHome } from '../paths.js';
-import type { DiffResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
+import type { DiffResult, FileStat, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
 import { NETWORK_TIMEOUT_MS, WorkspaceError, compareUrlFromRemote, defaultGhClient, exec, git, type GhClient } from './git.js';
 
 export const PROTECTED_BRANCHES = ['main', 'develop'];
@@ -17,6 +17,20 @@ export interface GitWorkspaceOptions {
 }
 
 /** Workspace backed by `git worktree` (SPEC §9, D-08, D-28). */
+const DIFF_COMMON = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** Per-file added/removed line counts of `baseRef..HEAD` in `cwd` (renames = delete + add; binary = 0/0). */
+export async function diffFileStats(cwd: string, baseRef: string, opts: WorkspaceCallOptions = {}): Promise<FileStat[]> {
+  const numstat = await git(cwd, ['diff', ...DIFF_COMMON, '--numstat', '-z', baseRef, 'HEAD'], { signal: opts.signal });
+  return numstat
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const [added, removed, ...rest] = entry.split('\t');
+      return { path: rest.join('\t'), added: added === '-' ? 0 : Number(added), removed: removed === '-' ? 0 : Number(removed) };
+    });
+}
+
 export class GitWorkspace implements Workspace {
   private readonly home: string;
   private readonly gh: GhClient;
@@ -28,7 +42,7 @@ export class GitWorkspace implements Workspace {
     this.identity = options.fallbackIdentity ?? { name: 'aidev', email: 'aidev@localhost' };
   }
 
-  async create(input: { taskId: string; repoPath: string; baseRef?: string }, opts: WorkspaceCallOptions = {}): Promise<WorkspaceHandle> {
+  async create(input: { taskId: string; repoPath: string; baseRef?: string; baseBranch?: string }, opts: WorkspaceCallOptions = {}): Promise<WorkspaceHandle> {
     const { signal } = opts;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(input.taskId)) throw new Error(`invalid task id: ${input.taskId}`);
     const branch = `aidev/${input.taskId}`;
@@ -61,7 +75,9 @@ export class GitWorkspace implements Workspace {
     if (existsSync(cwd)) throw new Error(`worktree path already exists: ${cwd}`);
     // D-90: the PR base is the branch the work started from (explicit base if it names a branch, else HEAD's branch).
     let baseBranch: string | undefined;
-    if (input.baseRef && (await exec('git', ['show-ref', '--verify', '--quiet', `refs/heads/${input.baseRef}`], input.repoPath, { signal })).code === 0) {
+    if (input.baseBranch) {
+      baseBranch = input.baseBranch; // a fork keeps its source task's PR base (B-023, Q13b)
+    } else if (input.baseRef && (await exec('git', ['show-ref', '--verify', '--quiet', `refs/heads/${input.baseRef}`], input.repoPath, { signal })).code === 0) {
       baseBranch = input.baseRef;
     } else if (!input.baseRef) {
       const r = await exec('git', ['symbolic-ref', '-q', '--short', 'HEAD'], input.repoPath, { signal });
@@ -70,6 +86,20 @@ export class GitWorkspace implements Workspace {
     signal?.throwIfAborted();
     await git(input.repoPath, ['worktree', 'add', '-b', branch, cwd, baseRef], { signal });
     return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch, baseRef, ...(baseBranch ? { baseBranch } : {}) };
+  }
+
+  /** Existing worktree of a task (resume, B-019): must exist, be on `aidev/<taskId>`, and still contain baseRef. */
+  async open(handle: WorkspaceHandle, opts: WorkspaceCallOptions = {}): Promise<WorkspaceHandle> {
+    const { signal } = opts;
+    if (handle.branch !== `aidev/${handle.taskId}`) throw new WorkspaceError(`unexpected branch ${handle.branch}: expected aidev/${handle.taskId}`);
+    if (!existsSync(handle.cwd)) throw new WorkspaceError(`worktree is gone: ${handle.cwd}`);
+    await this.assertOnBranch(handle, signal);
+    await this.assertBaseAncestor(handle, signal);
+    return { ...handle };
+  }
+
+  async head(handle: WorkspaceHandle, opts: WorkspaceCallOptions = {}): Promise<string> {
+    return (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal: opts.signal })).trim();
   }
 
   async commit(handle: WorkspaceHandle, message: string, opts: WorkspaceCallOptions = {}): Promise<{ sha: string | null }> {
@@ -91,18 +121,11 @@ export class GitWorkspace implements Workspace {
   async diff(handle: WorkspaceHandle, opts: WorkspaceCallOptions = {}): Promise<DiffResult> {
     const { signal } = opts;
     // Committed changes only (D-85): gate artifacts and other uncommitted files never count.
-    const common = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
-    const range = [handle.baseRef, 'HEAD'];
-    const patch = await git(handle.cwd, ['diff', ...common, ...range], { signal });
-    const numstat = await git(handle.cwd, ['diff', ...common, '--numstat', '-z', ...range], { signal });
-    const files: string[] = [];
-    let linesChanged = 0;
-    for (const entry of numstat.split('\0').filter(Boolean)) {
-      const [added, deleted, ...rest] = entry.split('\t');
-      files.push(rest.join('\t'));
-      linesChanged += (added === '-' ? 0 : Number(added)) + (deleted === '-' ? 0 : Number(deleted));
-    }
-    return { patch, files, linesChanged };
+    const patch = await git(handle.cwd, ['diff', ...DIFF_COMMON, handle.baseRef, 'HEAD'], { signal });
+    const fileStats = await diffFileStats(handle.cwd, handle.baseRef, opts);
+    const linesChanged = fileStats.reduce((n, f) => n + f.added + f.removed, 0);
+    // fileStats is left out of an empty diff, which keeps its documented `{patch:'', files:[], linesChanged:0}` shape.
+    return { patch, files: fileStats.map((f) => f.path), linesChanged, ...(fileStats.length > 0 ? { fileStats } : {}) };
   }
 
   /** `git reset --hard HEAD` + `git clean -fd` (not -x: ignored files stay). Returns what was discarded. */

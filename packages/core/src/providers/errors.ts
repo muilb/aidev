@@ -42,16 +42,21 @@ export function classifyAgentError(message: string, hint?: AgentErrorKind): Agen
   return 'other';
 }
 
-const SECRET_PATTERNS: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{12,}/g, // OpenAI / Anthropic style keys (sk-ant-…, sk-proj-…)
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, // JWT
-  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd)["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi,
+/** High-confidence token shapes, with a label for reports (the matched text is never reported). */
+export const SECRET_TOKEN_PATTERNS: { label: string; re: RegExp }[] = [
+  { label: 'API key (sk-…)', re: /\bsk-[A-Za-z0-9_-]{12,}/g }, // OpenAI / Anthropic style keys (sk-ant-…, sk-proj-…)
+  { label: 'GitHub token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g },
+  { label: 'GitHub token', re: /\bgithub_pat_[A-Za-z0-9_]{20,}/g },
+  { label: 'Slack token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
+  { label: 'AWS access key id', re: /\bAKIA[0-9A-Z]{16}\b/g },
+  { label: 'JWT', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g },
+  { label: 'Bearer/Basic credential', re: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi },
 ];
+
+/** `api_key = "…"`, `password: …`: group 1 is the key part, the value follows. Loose, so callers may want to check the value's entropy. */
+export const SECRET_ASSIGNMENT_PATTERN = /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd)["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi;
+
+const SECRET_PATTERNS: RegExp[] = [...SECRET_TOKEN_PATTERNS.map((p) => p.re), SECRET_ASSIGNMENT_PATTERN];
 
 /** Replace anything that looks like a key or token with `[REDACTED]`. */
 export function redactSecrets(text: string): string {

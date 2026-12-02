@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RESUME_STATES,
+  TASK_STATES,
+  canResume,
   canTransition,
+  resumeBlocker,
   findingSetKey,
   normalizeMessage,
   parsePhaseMarker,
@@ -75,6 +79,70 @@ describe('state machine', () => {
     expect(canTransition('IMPLEMENTING', 'STOPPED')).toBe(true);
     expect(canTransition('CREATED', 'REVIEWING')).toBe(false);
     expect(canTransition('PR_CREATED', 'FAILED')).toBe(false);
+  });
+
+  it('canTransition still forbids leaving a terminal state (resume uses canResume, B-018)', () => {
+    for (const from of ['FAILED', 'STOPPED', 'PR_CREATED'] as const) {
+      for (const to of TASK_STATES) expect(canTransition(from, to)).toBe(false);
+    }
+  });
+
+  it('canResume: FAILED|STOPPED → IMPLEMENTING|REVIEWING only', () => {
+    const allowed = new Set(['FAILED>IMPLEMENTING', 'FAILED>REVIEWING', 'STOPPED>IMPLEMENTING', 'STOPPED>REVIEWING']);
+    for (const from of TASK_STATES) {
+      for (const to of TASK_STATES) expect(canResume(from, to), `${from} → ${to}`).toBe(allowed.has(`${from}>${to}`));
+    }
+    expect([...RESUME_STATES]).toEqual(['IMPLEMENTING', 'REVIEWING']);
+  });
+
+  it('resumeBlocker: state, worktree, and integrity of the last G1 run', () => {
+    const task = { state: 'FAILED' as const, worktreePath: '/wt' };
+    const g1 = (integrity: 'pass' | 'fail' | 'env_error') => ({ stage: 'g1' as const, results: [{ gate: 'integrity', status: integrity }, { gate: 'lint', status: 'fail' as const }] });
+    expect(resumeBlocker(task, [])).toBeNull();
+    expect(resumeBlocker({ ...task, state: 'STOPPED' }, [g1('pass')])).toBeNull();
+    for (const state of ['CREATED', 'IMPLEMENTING', 'REVIEWING', 'PR_CREATED'] as const) {
+      expect(resumeBlocker({ ...task, state }, [])).toBe('not_resumable_state');
+    }
+    expect(resumeBlocker({ ...task, worktreePath: null }, [])).toBe('no_worktree');
+    expect(resumeBlocker(task, [g1('fail')])).toBe('integrity_failed');
+    // Only the most recent G1 run counts; later non-G1 stages do not hide it.
+    expect(resumeBlocker(task, [g1('fail'), g1('pass')])).toBeNull();
+    expect(resumeBlocker(task, [g1('pass'), g1('fail'), { stage: 'g2', results: [{ gate: 'test', status: 'pass' }] }])).toBe('integrity_failed');
+    expect(resumeBlocker(task, [g1('env_error')])).toBeNull();
+  });
+
+  it('resumeBlocker (B-019, D-103): no baseline; REVIEWING needs a passed integrity and passed G1/G2 of the current iteration', () => {
+    const task = { state: 'FAILED' as const, worktreePath: '/wt', gateBaseline: '{}', iteration: 2 };
+    const g1 = (integrity: 'pass' | 'fail' | 'env_error', iteration = 2, other: 'pass' | 'fail' = 'pass') => ({
+      stage: 'g1' as const,
+      iteration,
+      results: [{ gate: 'integrity', status: integrity }, { gate: 'lint', status: other }],
+    });
+    const g2 = (status: 'pass' | 'fail' | 'env_error', iteration = 2) => ({ stage: 'g2' as const, iteration, results: [{ gate: 'test', status }] });
+    const ok = [g1('pass'), g2('pass')];
+    expect(resumeBlocker(task, ok, 'REVIEWING')).toBeNull();
+    expect(resumeBlocker(task, ok, 'IMPLEMENTING')).toBeNull();
+    // A NULL baseline blocks every resume (task from before migration 4, or crashed before storing it).
+    expect(resumeBlocker({ ...task, gateBaseline: null }, ok, 'IMPLEMENTING')).toBe('no_baseline');
+    expect(resumeBlocker({ ...task, gateBaseline: null }, ok)).toBe('no_baseline');
+    // env_error (or no G1 at all) = integrity not verified: IMPLEMENTING only.
+    expect(resumeBlocker(task, [g1('env_error'), g2('pass')], 'REVIEWING')).toBe('integrity_unverified');
+    expect(resumeBlocker(task, [g1('env_error')], 'IMPLEMENTING')).toBeNull();
+    expect(resumeBlocker(task, [], 'REVIEWING')).toBe('integrity_unverified');
+    expect(resumeBlocker(task, [g1('fail'), g2('pass')], 'REVIEWING')).toBe('integrity_failed');
+    expect(resumeBlocker(task, [g1('fail')], 'IMPLEMENTING')).toBe('integrity_failed');
+    // Reviewing skips G1/G2, so they must have passed entirely, in the current iteration.
+    expect(resumeBlocker(task, [g1('pass', 2, 'fail')], 'REVIEWING')).toBe('gates_not_passed');
+    expect(resumeBlocker(task, [g1('pass')], 'REVIEWING')).toBe('gates_not_passed');
+    expect(resumeBlocker(task, [g1('pass'), g2('fail')], 'REVIEWING')).toBe('gates_not_passed');
+    expect(resumeBlocker(task, [g1('pass'), g2('env_error'), g2('pass')], 'REVIEWING')).toBeNull();
+    expect(resumeBlocker(task, [g2('pass', 1), g1('pass')], 'REVIEWING')).toBe('gates_not_passed');
+    expect(resumeBlocker(task, [g1('pass', 1), g2('pass', 1)], 'REVIEWING')).toBe('gates_not_passed');
+    expect(resumeBlocker({ ...task, state: 'PR_CREATED' }, ok, 'REVIEWING')).toBe('not_resumable_state');
+    // Ended while checking open review findings → the verifier must not be skipped.
+    expect(resumeBlocker({ ...task, lastActiveState: 'VERIFYING_FINDINGS' }, ok, 'REVIEWING')).toBe('verifying_findings');
+    expect(resumeBlocker({ ...task, lastActiveState: 'VERIFYING_FINDINGS' }, ok, 'IMPLEMENTING')).toBeNull();
+    expect(resumeBlocker({ ...task, lastActiveState: 'REVIEWING' }, ok, 'REVIEWING')).toBeNull();
   });
 });
 

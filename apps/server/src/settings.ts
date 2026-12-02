@@ -1,14 +1,94 @@
-import type { Db } from '@aidev/core';
+import { implementerProviderError, type Db } from '@aidev/core';
+
+export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
+export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
+
+/** Effort values the SDKs accept (D-96); a provider ignores anything else. */
+export const EFFORTS: Record<AgentProviderId, readonly string[]> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+};
+
+/** Default agent for a role. Absent `model`/`effort` = do not pass (the SDK picks). */
+export interface AgentDefault {
+  provider: AgentProviderId;
+  model?: string;
+  effort?: string;
+}
+
+export const MAX_MODEL_LENGTH = 200;
 
 /** Settings stored in the DB (D-11: API keys are never stored). */
 export interface AppSettings {
+  /** Default implementer agent (B-002). */
+  defaultImplementer: AgentDefault;
+  /**
+   * Default reviewer agent (B-006: a task without its own reviewer uses this provider). When the key
+   * was never saved, `provider` is the server's fallback (AIDEV_REVIEWER, else codex), see SettingsStore.
+   */
+  defaultReviewer: AgentDefault;
   /** App-wide default for `max_iterations` (D-23: task > gates.yaml > this). */
   defaultMaxIterations: number;
+  /** Models the user turned on or added by hand (B-008). The catalog in models.ts is only a suggestion list. */
+  enabledModels: { provider: AgentProviderId; model: string }[];
   /** Extra G0 denylist entries: case-insensitive regular expression sources. */
   denylist: string[];
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { defaultMaxIterations: 5, denylist: [] };
+export const DEFAULT_SETTINGS: AppSettings = {
+  defaultMaxIterations: 5,
+  denylist: [],
+  enabledModels: [],
+  defaultImplementer: { provider: 'claude' },
+  defaultReviewer: { provider: 'codex' },
+};
+
+/** Validates one agent default; empty `model`/`effort` strings mean "not set". */
+export function parseAgentDefault(v: unknown, field: string): { value?: AgentDefault; error?: string } {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { error: `${field} must be an object` };
+  const o = v as Record<string, unknown>;
+  if (typeof o.provider !== 'string' || !(AGENT_PROVIDERS as readonly string[]).includes(o.provider)) {
+    return { error: `${field}.provider must be one of: ${AGENT_PROVIDERS.join(', ')}` };
+  }
+  const provider = o.provider as AgentProviderId;
+  const out: AgentDefault = { provider };
+  if (o.model !== undefined && o.model !== null) {
+    if (typeof o.model !== 'string') return { error: `${field}.model must be a string` };
+    const m = o.model.trim();
+    if (m.length > MAX_MODEL_LENGTH) return { error: `${field}.model is too long (max ${MAX_MODEL_LENGTH} characters)` };
+    if (/[\s\u0000-\u001f]/.test(m)) return { error: `${field}.model must not contain whitespace or control characters` };
+    if (m) out.model = m;
+  }
+  if (o.effort !== undefined && o.effort !== null) {
+    if (typeof o.effort !== 'string') return { error: `${field}.effort must be a string` };
+    const e = o.effort.trim();
+    if (e) {
+      if (!EFFORTS[provider].includes(e)) return { error: `${field}.effort for ${provider} must be one of: ${EFFORTS[provider].join(', ')}` };
+      out.effort = e;
+    }
+  }
+  return { value: out };
+}
+
+export const MAX_ENABLED_MODELS = 200;
+
+/** Validates `enabledModels`: `{provider, model}[]`, trimmed, de-duplicated, model required (same rules as a default's model). */
+export function parseEnabledModels(v: unknown): { value?: AppSettings['enabledModels']; error?: string } {
+  if (!Array.isArray(v)) return { error: 'enabledModels must be an array' };
+  if (v.length > MAX_ENABLED_MODELS) return { error: `enabledModels has too many entries (max ${MAX_ENABLED_MODELS})` };
+  const out: AppSettings['enabledModels'] = [];
+  const seen = new Set<string>();
+  for (const [i, item] of v.entries()) {
+    const r = parseAgentDefault(item, `enabledModels[${i}]`);
+    if (r.error) return { error: r.error };
+    if (!r.value!.model) return { error: `enabledModels[${i}].model is required` };
+    const k = `${r.value!.provider}\u0000${r.value!.model}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ provider: r.value!.provider, model: r.value!.model! });
+  }
+  return { value: out };
+}
 
 export const MAX_ITERATIONS_LIMIT = 50;
 
@@ -23,6 +103,20 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
       return { error: `defaultMaxIterations must be an integer between 1 and ${MAX_ITERATIONS_LIMIT}` };
     }
     out.defaultMaxIterations = n;
+  }
+  for (const key of ['defaultImplementer', 'defaultReviewer'] as const) {
+    if (p[key] === undefined) continue;
+    const r = parseAgentDefault(p[key], key);
+    if (r.error) return { error: r.error };
+    // Q15: only Claude can implement (same message as a task's implementer, B-006/B-007).
+    const implErr = key === 'defaultImplementer' ? implementerProviderError(r.value!.provider) : undefined;
+    if (implErr) return { error: `defaultImplementer.provider: ${implErr}` };
+    out[key] = r.value!;
+  }
+  if (p.enabledModels !== undefined) {
+    const r = parseEnabledModels(p.enabledModels);
+    if (r.error) return { error: r.error };
+    out.enabledModels = r.value!;
   }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
@@ -42,24 +136,60 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
 }
 
 /** Small key/value table owned by the server (created on demand; not part of core's migrations). */
+export interface SettingsStoreOptions {
+  /**
+   * `defaultReviewer.provider` while the user has not saved `defaultReviewer` (B-006): the server passes
+   * AIDEV_REVIEWER here so it stays the effective default. Saving the key (any provider) overrides it.
+   */
+  defaultReviewerProvider?: AgentProviderId;
+}
+
 export class SettingsStore {
-  constructor(private readonly db: Db) {
+  constructor(
+    private readonly db: Db,
+    private readonly options: SettingsStoreOptions = {},
+  ) {
     db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   }
 
   get(): AppSettings {
+    return this.read().settings;
+  }
+
+  /**
+   * Which agent defaults come from a saved row (B-006). Unsaved: the reviewer follows AIDEV_REVIEWER and
+   * the implementer is Claude. A saved implementer row whose provider is not Claude counts as unsaved.
+   */
+  saved(): { defaultImplementer: boolean; defaultReviewer: boolean } {
+    return this.read().saved;
+  }
+
+  private read(): { settings: AppSettings; saved: { defaultImplementer: boolean; defaultReviewer: boolean } } {
+    const saved = { defaultImplementer: false, defaultReviewer: false };
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [] };
+    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
     for (const r of rows) {
       try {
         const v: unknown = JSON.parse(r.value);
         if (r.key === 'defaultMaxIterations' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultMaxIterations = v;
+        if (r.key === 'defaultImplementer' || r.key === 'defaultReviewer') {
+          const parsed = parseAgentDefault(v, r.key);
+          // Q15: a non-Claude implementer saved before B-006 is ignored (Claude, without its model/effort).
+          if (parsed.value && !(r.key === 'defaultImplementer' && implementerProviderError(parsed.value.provider))) {
+            s[r.key] = parsed.value;
+            saved[r.key] = true;
+          }
+        }
+        if (r.key === 'enabledModels') {
+          const parsed = parseEnabledModels(v);
+          if (parsed.value) s.enabledModels = parsed.value;
+        }
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {
         // ignore a corrupt row; the default applies
       }
     }
-    return s;
+    return { settings: s, saved };
   }
 
   update(patch: Partial<AppSettings>): AppSettings {

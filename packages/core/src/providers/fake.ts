@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
 import { parsePhaseMarker, type AgentPhase } from './phase.js';
+import { formatAgentError } from './errors.js';
 
 /**
  * One scripted agent turn. Emission order:
@@ -58,6 +59,11 @@ export interface FakeProviderOptions {
   script?: FakeTurn[] | FakeScriptFn;
   /** Default delay before each emitted event (ms). Default 0. */
   delayMs?: number;
+  /**
+   * Models this fake "has no access to" (B-009, AIDEV_FAKE_UNAVAILABLE). A turn whose `input.model` is in
+   * the list emits only an `error` (classified `model:`, D-97) and nothing else.
+   */
+  unavailableModels?: string[];
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -110,6 +116,11 @@ export class FakeProvider implements AgentProvider {
       effort: input.effort,
     };
     this.calls.push(call);
+
+    if (input.model !== undefined && this.options.unavailableModels?.includes(input.model)) {
+      yield { type: 'error', message: formatAgentError(`codex: Project \`proj_FAKE\` does not have access to model \`${input.model}\``) };
+      return;
+    }
 
     const turn = await this.resolveTurn(call);
     // Validate every path before emitting anything, so a bad script never half-writes.

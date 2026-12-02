@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
-import { parseReviewer, SettingsAwareClaudeProvider } from './providers.js';
+import type { AgentProvider, AgentRunInput } from '@aidev/core';
+import { applyAgentDefaults, createProviderResolver, parseFakeUnavailable, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
+import { FakeProvider, fakeScenario, implementerProviderError, UnsupportedProviderError } from '@aidev/core';
+import type { SettingsStore } from './settings.js';
 
 const LOCAL = { origin: 'http://localhost:5173' };
 
@@ -183,6 +186,50 @@ describe('real-mode wiring (no SDK calls)', () => {
   });
 });
 
+describe('agent defaults wiring (B-002, no SDK calls)', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-def-'));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+  const input = (extra: Partial<AgentRunInput> = {}): AgentRunInput => ({ cwd: tmp, prompt: 'x', signal: new AbortController().signal, ...extra });
+
+  it('applyAgentDefaults fills only missing fields and only for the matching provider', () => {
+    const def = { provider: 'codex' as const, model: 'gpt-5-codex', effort: 'high' };
+    expect(applyAgentDefaults(input(), def, 'codex')).toMatchObject({ model: 'gpt-5-codex', effort: 'high' });
+    expect(applyAgentDefaults(input({ model: 'm', effort: 'low' }), def, 'codex')).toMatchObject({ model: 'm', effort: 'low' });
+    expect(applyAgentDefaults(input(), def, 'claude')).not.toHaveProperty('model');
+    const none = applyAgentDefaults(input(), { provider: 'codex' }, 'codex');
+    expect(none).not.toHaveProperty('model');
+    expect(none).not.toHaveProperty('effort');
+  });
+
+  it('the Codex reviewer wrapper passes the current Settings default to the provider on each turn', async () => {
+    const { app, ctx } = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp }, fakeMode: null, webDist: null });
+    try {
+      const seen: AgentRunInput[] = [];
+      const inner: AgentProvider = { id: 'codex', run: async function* (i) { seen.push(i); } };
+      const wrapped = new SettingsAwareCodexProvider(ctx.settings, 'reviewer', inner);
+      const drain = async (i: AgentRunInput) => { for await (const _ of wrapped.run(i)) void _; };
+      await drain(input());
+      expect(seen[0]).not.toHaveProperty('model');
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'codex', model: 'gpt-5-codex' } } });
+      await drain(input());
+      expect(seen[1]!.model).toBe('gpt-5-codex');
+      await drain(input({ model: 'explicit' }));
+      expect(seen[2]!.model).toBe('explicit');
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'codex' } } });
+      await drain(input());
+      expect(seen[3]).not.toHaveProperty('model');
+      // the Claude wrappers read their own role's default
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultImplementer: { provider: 'claude', model: 'opus', effort: 'max' } } });
+      expect((ctx.deps.implementer as SettingsAwareClaudeProvider).defaults()).toEqual({ provider: 'claude', model: 'opus', effort: 'max' });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('AIDEV_REVIEWER (no SDK calls)', () => {
   let tmp: string;
   let env: NodeJS.ProcessEnv;
@@ -244,6 +291,230 @@ describe('AIDEV_REVIEWER (no SDK calls)', () => {
     try {
       expect(ctx.reviewer).toBe('fake');
       expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ fake: true, reviewer: 'fake' });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('provider per task (B-006, no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-res-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('reviewer = task ?? saved Settings default ?? AIDEV_REVIEWER ?? codex; /api/meta reports the default', async () => {
+    for (const [reviewerEnv, expected] of [[undefined, 'codex'], ['claude', 'claude'], ['codex', 'codex']] as const) {
+      const home = mkdtempSync(join(tmp, 'h-'));
+      const { app, ctx } = await buildApp({ env: { ...env, AIDEV_HOME: home, ...(reviewerEnv ? { AIDEV_REVIEWER: reviewerEnv } : {}) }, fakeMode: null, webDist: null });
+      try {
+        const resolve = ctx.deps.resolveProvider!;
+        // Nothing chosen anywhere → the environment default (AIDEV_REVIEWER), also shown by /api/settings and /api/meta.
+        expect(resolve('reviewer', undefined).id).toBe(expected);
+        expect(resolve('reviewer', undefined)).toBe(ctx.deps.reviewer);
+        expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: expected });
+        expect((await app.inject({ method: 'GET', url: '/api/settings' })).json().defaultReviewer).toEqual({ provider: expected });
+        // The task's choice wins.
+        expect(resolve('reviewer', 'claude').id).toBe('claude');
+        expect(resolve('reviewer', 'codex').id).toBe('codex');
+        expect(resolve('reviewer', 'claude')).not.toBe(ctx.deps.implementer);
+        // A saved Settings default wins over AIDEV_REVIEWER, and is read per call.
+        const other = expected === 'claude' ? 'codex' : 'claude';
+        await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: other } } });
+        expect(resolve('reviewer', undefined).id).toBe(other);
+        expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: other });
+        expect(resolve('reviewer', expected).id).toBe(expected);
+        // Implementer is Claude.
+        expect(resolve('implementer', undefined)).toBe(ctx.deps.implementer);
+        expect(resolve('implementer', 'claude')).toBe(ctx.deps.implementer);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
+  it('implementer other than claude and unknown providers are rejected with clear errors', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      const resolve = ctx.deps.resolveProvider!;
+      expect(() => resolve('implementer', 'codex')).toThrow(UnsupportedProviderError);
+      expect(() => resolve('implementer', 'codex')).toThrow(implementerProviderError('codex')!);
+      expect(() => resolve('reviewer', 'copilot')).toThrow(/unknown reviewer provider "copilot" \(expected one of: claude, codex\)/);
+      // Settings cannot make Codex the default implementer either (same message).
+      const r = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultImplementer: { provider: 'codex' } } });
+      expect(r.statusCode).toBe(400);
+      expect(r.json().error).toContain(implementerProviderError('codex')!);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Settings model/effort reach a reviewer only when its provider matches the default (D-101)', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'codex', model: 'gpt-5-codex', effort: 'high' } } });
+      const input: AgentRunInput = { cwd: tmp, prompt: 'x', signal: new AbortController().signal };
+      // Task picks Claude as reviewer: the Codex default model must not reach it.
+      const claudeRev = ctx.deps.resolveProvider!('reviewer', 'claude') as SettingsAwareClaudeProvider;
+      expect(applyAgentDefaults(input, claudeRev.defaults(), claudeRev.id)).not.toHaveProperty('model');
+      const codexRev = ctx.deps.resolveProvider!('reviewer', undefined) as SettingsAwareCodexProvider;
+      expect(applyAgentDefaults(input, codexRev.defaults(), codexRev.id)).toMatchObject({ model: 'gpt-5-codex', effort: 'high' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('createProviderResolver works on any registry; fake mode has no resolver (behaviour unchanged)', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: 'pass', webDist: null });
+    try {
+      expect(ctx.deps.resolveProvider).toBeUndefined();
+      expect(ctx.reviewer).toBe('fake');
+      const stub = (id: 'claude' | 'codex'): AgentProvider => ({ id, run: async function* () {} });
+      const reg = { implementer: { claude: stub('claude') }, reviewer: { claude: stub('claude'), codex: stub('codex') } };
+      const resolve = createProviderResolver(reg, ctx.settings);
+      expect(resolve('reviewer', undefined)).toBe(reg.reviewer.codex);
+      expect(resolve('reviewer', 'claude')).toBe(reg.reviewer.claude);
+      expect(resolve('implementer', undefined)).toBe(reg.implementer.claude);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('B-006 review fixes (no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-fix-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('a Codex implementer saved before B-006 is ignored: Claude implements, without that model', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      ctx.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('defaultImplementer', JSON.stringify({ provider: 'codex', model: 'gpt-5-codex', effort: 'high' }));
+      expect(ctx.settings.get().defaultImplementer).toEqual({ provider: 'claude' });
+      expect(ctx.settings.saved().defaultImplementer).toBe(false);
+      expect((await app.inject({ method: 'GET', url: '/api/settings' })).json()).toMatchObject({ defaultImplementer: { provider: 'claude' }, defaultImplementerSaved: false });
+      const impl = ctx.deps.resolveProvider!('implementer', undefined) as SettingsAwareClaudeProvider;
+      expect(impl).toBe(ctx.deps.implementer);
+      expect(applyAgentDefaults({ cwd: tmp, prompt: 'x', signal: new AbortController().signal }, impl.defaults(), impl.id)).not.toHaveProperty('model');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('a task runs with Claude when the DB holds an old Codex implementer default', async () => {
+    const repo = makeRepo(join(tmp, 'repo'));
+    const seen: string[] = [];
+    const claude = new FakeProvider({ ...fakeScenario('pass', { delayMs: 0 }), id: 'claude' });
+    const codex = new FakeProvider({ ...fakeScenario('pass', { delayMs: 0 }), id: 'codex' });
+    // Set right after buildApp; the resolver only runs once a task starts.
+    let appSettings: SettingsStore | undefined;
+    const { app, ctx } = await buildApp({
+      env,
+      fakeMode: null,
+      webDist: null,
+      providers: {
+        implementer: claude,
+        reviewer: codex,
+        fakeMode: 'pass',
+        // The real resolver over fakes; it reads the app's own settings through this closure.
+        resolve: (role, id) => {
+          seen.push(`${role}:${id ?? '-'}`);
+          return createProviderResolver({ implementer: { claude }, reviewer: { claude, codex } }, appSettings!)(role, id);
+        },
+      },
+    });
+    appSettings = ctx.settings;
+    try {
+      ctx.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('defaultImplementer', JSON.stringify({ provider: 'codex' }));
+      const project = ctx.projects.create({ name: 'r', path: repo });
+      const t = ctx.orchestrator.createTask({ projectId: project.id, description: 'add hello' });
+      await ctx.orchestrator.whenIdle();
+      expect(ctx.tasks.get(t.id)!.state).toBe('PR_CREATED');
+      expect(seen).toEqual(['implementer:-', 'reviewer:-']);
+      expect(claude.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
+      expect(codex.calls.map((c) => c.phase)).toEqual(['review']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('GET then PUT of only the denylist does not save defaultReviewer (AIDEV_REVIEWER keeps applying)', async () => {
+    const home = join(tmp, 'home');
+    const a = await buildApp({ env: { ...env, AIDEV_HOME: home, AIDEV_REVIEWER: 'claude' }, fakeMode: null, webDist: null });
+    try {
+      const s0 = (await a.app.inject({ method: 'GET', url: '/api/settings' })).json();
+      expect(s0).toMatchObject({ defaultReviewer: { provider: 'claude' }, defaultReviewerSaved: false, defaultImplementerSaved: false });
+      const r = await a.app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['rm\\s+-rf'] } });
+      expect(r.json()).toMatchObject({ defaultReviewerSaved: false });
+    } finally {
+      await a.app.close();
+    }
+    // Restart with a different AIDEV_REVIEWER: the new value applies.
+    const b = await buildApp({ env: { ...env, AIDEV_HOME: home, AIDEV_REVIEWER: 'codex' }, fakeMode: null, webDist: null });
+    try {
+      expect(b.ctx.deps.resolveProvider!('reviewer', undefined).id).toBe('codex');
+      expect((await b.app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: 'codex' });
+      const put = await b.app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'claude' } } });
+      expect(put.json()).toMatchObject({ defaultReviewer: { provider: 'claude' }, defaultReviewerSaved: true });
+    } finally {
+      await b.app.close();
+    }
+  });
+});
+
+describe('AIDEV_FAKE_UNAVAILABLE (B-009, no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-unav-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('parses a comma-separated list, trimming and dropping empty entries', () => {
+    expect(parseFakeUnavailable(undefined)).toEqual([]);
+    expect(parseFakeUnavailable('')).toEqual([]);
+    expect(parseFakeUnavailable(' gpt-5.4 , ,o3 ,')).toEqual(['gpt-5.4', 'o3']);
+  });
+
+  it('is read from the environment and given to both fake roles (fake mode only)', async () => {
+    const { app, ctx } = await buildApp({ env: { ...env, AIDEV_FAKE_UNAVAILABLE: ' gpt-5.4, o3 ' }, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const cwd = join(tmp, 'cwd');
+      mkdirSync(cwd, { recursive: true });
+      const collect = async (p: AgentProvider, model?: string) => {
+        const out: unknown[] = [];
+        const input: AgentRunInput = { cwd, prompt: 'hello', signal: new AbortController().signal, model };
+        for await (const e of p.run(input)) out.push(e);
+        return out;
+      };
+      for (const role of ['implementer', 'reviewer'] as const) {
+        const p = ctx.deps[role];
+        expect(await collect(p, 'o3')).toEqual([expect.objectContaining({ type: 'error' })]);
+        expect(((await collect(p, 'gpt-5.4'))[0] as { message: string }).message).toMatch(/^model: .*gpt-5\.4/);
+        expect(await collect(p, 'gpt-4.1')).toEqual([{ type: 'done', sessionId: expect.any(String), finalText: 'ok' }]);
+        expect(await collect(p, undefined)).toEqual([{ type: 'done', sessionId: expect.any(String), finalText: 'ok' }]);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('unset → no model is unavailable', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const cwd = join(tmp, 'cwd');
+      mkdirSync(cwd, { recursive: true });
+      const out: unknown[] = [];
+      for await (const e of ctx.deps.reviewer.run({ cwd, prompt: 'hello', signal: new AbortController().signal, model: 'gpt-5.4' })) out.push(e);
+      expect(out).toEqual([{ type: 'done', sessionId: expect.any(String), finalText: 'ok' }]);
     } finally {
       await app.close();
     }

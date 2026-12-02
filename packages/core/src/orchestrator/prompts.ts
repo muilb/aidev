@@ -47,6 +47,8 @@ export function implementPrompt(input: {
   iteration: number;
   skill?: Skill;
   findings: readonly Finding[];
+  /** Free-text guidance from the user, given with a resume (B-020); first round after the resume only. */
+  note?: string;
 }): string {
   const fixing = input.findings.length > 0;
   return [
@@ -57,6 +59,7 @@ export function implementPrompt(input: {
     fixing
       ? `## Fix these findings (round ${input.iteration})\n${formatFindings(input.findings)}\n\nAddress every finding. Do not weaken, skip or delete tests and do not edit .aidev/**.`
       : 'Implement the plan in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.',
+    input.note ? `## User guidance\nThe user added this guidance when resuming the task. Follow it together with the instructions above.\n${input.note}` : '',
     input.skill?.outputFormat ? `## Output format\n${input.skill.outputFormat}` : '',
   ]
     .filter(Boolean)

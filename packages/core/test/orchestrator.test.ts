@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   END_REASONS,
+  FakeProvider,
   GatesConfigError,
+  MAX_RESUME_NOTE_CHARS,
+  ResumeError,
+  UnsupportedProviderError,
+  implementerProviderError,
+  type AgentProvider,
   fakeScenario,
   gateEnvError,
   gateFail,
@@ -205,6 +211,53 @@ describe('Orchestrator — other paths', () => {
     expect(h.reviewer.calls.map((c) => c.phase)).toEqual(['review']);
     const reviewerEvents = h.audit.list({ taskId: task.id }).filter((e) => e.actor === 'codex');
     expect(reviewerEvents.length).toBeGreaterThan(0);
+  });
+
+  it('per-task model/effort reach each role; agent_prompt records model; NULL → not passed (B-005)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const task = await h.run({ implementerModel: 'im', implementerEffort: 'high', reviewerModel: 'rm', reviewerEffort: 'low' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(h.implementer.calls.map((c) => [c.model, c.effort])).toEqual([['im', 'high'], ['im', 'high']]);
+    expect(h.reviewer.calls.map((c) => [c.model, c.effort])).toEqual([['rm', 'low']]);
+    const prompts = h.audit.list({ taskId: task.id }).filter((e) => e.type === 'agent_prompt');
+    expect(prompts.map((e) => (e.payload as { model?: string }).model)).toEqual(['im', 'im', 'rm']);
+  });
+
+  it('task without agent settings passes no model/effort and no model in agent_prompt (B-005)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const task = await h.run();
+    expect([...h.implementer.calls, ...h.reviewer.calls].every((c) => c.model === undefined && c.effort === undefined)).toBe(true);
+    const prompts = h.audit.list({ taskId: task.id }).filter((e) => e.type === 'agent_prompt');
+    expect(prompts.every((e) => !('model' in (e.payload as object)))).toBe(true);
+  });
+
+  it('task_created carries the per-task agent choice only when set (B-007)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const withAgents = await h.run({ reviewerProvider: 'codex', reviewerModel: 'rm' });
+    const created = ofType(h.events, 'task_created').find((e) => e.taskId === withAgents.id)!;
+    expect(created.reviewer).toEqual({ provider: 'codex', model: 'rm', effort: null });
+    expect('implementer' in created).toBe(false);
+  });
+
+  it('persists base_ref, the implementer session id and the gate baseline (B-018)', async () => {
+    h = createHarness({ provider: { phases: { plan: { ...PLAN, sessionId: 's-plan' }, implement: { ...IMPL, sessionId: 's-impl' } } }, reviewer: { phases: { review: { ...PASS, sessionId: 'r-1' } } } });
+    const init = h.gates.init.bind(h.gates);
+    h.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":1}' });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    const created = ofType(h.events, 'workspace_created')[0]!;
+    expect(task.baseRef).toBe(created.baseRef);
+    expect(task.implementerSessionId).toBe('s-impl');
+    expect(h.tasks.getGateBaseline(task.id)).toBe('{"v":1}');
+    expect(h.gates.inits[0]!.baseline).toBeUndefined();
+  });
+
+  it('a gate session without exportBaseline stores no baseline (B-018)', async () => {
+    h = createHarness({ provider: fakeScenario('pass') });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    expect(h.tasks.getGateBaseline(task.id)).toBeNull();
+    expect(task.implementerSessionId).toMatch(/^fake-session-/);
   });
 
   it('agent error event (e.g. quota) → FAILED', async () => {
@@ -643,5 +696,532 @@ describe('Orchestrator — integration review fixes', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(h.tasks.get(c.id)!.state).toBe('CREATED');
     await h.orchestrator.whenIdle();
+  });
+});
+
+describe('Orchestrator — provider per task (B-006)', () => {
+  const vendorFakes = () => ({
+    claudeImpl: new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } }),
+    claudeRev: new FakeProvider({ id: 'claude', phases: { review: PASS } }),
+    codexRev: new FakeProvider({ id: 'codex', phases: { review: PASS } }),
+  });
+
+  it('two tasks in a row with different reviewers use the right provider; audit actor = vendor (D-95)', async () => {
+    const f = vendorFakes();
+    const asked: [string, string | undefined][] = [];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS } },
+      resolveProvider: (role, id) => {
+        asked.push([role, id]);
+        if (role === 'implementer') return f.claudeImpl;
+        return id === 'claude' ? f.claudeRev : f.codexRev;
+      },
+    });
+    const a = await h.run({ reviewerProvider: 'claude' });
+    const b = await h.run({ reviewerProvider: 'codex' });
+    const c = await h.run();
+    expect([a.state, b.state, c.state]).toEqual(['PR_CREATED', 'PR_CREATED', 'PR_CREATED']);
+    // Resolved once per role per run, with the task's own choice (undefined = default).
+    expect(asked).toEqual([
+      ['implementer', undefined], ['reviewer', 'claude'],
+      ['implementer', undefined], ['reviewer', 'codex'],
+      ['implementer', undefined], ['reviewer', undefined],
+    ]);
+    expect(f.claudeRev.calls.map((x) => x.phase)).toEqual(['review']);
+    expect(f.codexRev.calls.map((x) => x.phase)).toEqual(['review', 'review']);
+    expect(f.claudeImpl.calls.map((x) => x.phase)).toEqual(['plan', 'implement', 'plan', 'implement', 'plan', 'implement']);
+    // The fixed deps are not used once a resolver is given.
+    expect(h.implementer.calls).toHaveLength(0);
+    expect(h.reviewer.calls).toHaveLength(0);
+
+    const reviewActors = (taskId: string) =>
+      h.audit.list({ taskId }).filter((e) => (e.payload as { role?: string }).role === 'reviewer').map((e) => [e.actor, (e.payload as { providerId?: string }).providerId]);
+    expect(new Set(reviewActors(a.id).map((x) => x.join('/')))).toEqual(new Set(['claude/claude']));
+    expect(new Set(reviewActors(b.id).map((x) => x.join('/')))).toEqual(new Set(['codex/codex']));
+    // Claude implementer and Claude reviewer both record actor claude; role tells them apart.
+    const implActors = h.audit.list({ taskId: a.id }).filter((e) => (e.payload as { role?: string }).role === 'implementer').map((e) => e.actor);
+    expect(new Set(implActors)).toEqual(new Set(['claude']));
+    const review = ofType(h.events, 'review').filter((e) => e.taskId === a.id)[0]!;
+    expect(review.providerId).toBe('claude');
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('a review retry stays on the same resolved reviewer (resumes its own session)', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    const rev = new FakeProvider({ id: 'claude', phases: { review: [{ finalText: 'not json', sessionId: 'rev-1' }, PASS] } });
+    let n = 0;
+    h = createHarness({ resolveProvider: (role) => (n++, role === 'implementer' ? claudeImpl : rev) });
+    const task = await h.run({ reviewerProvider: 'claude' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(n).toBe(2);
+    expect(rev.calls.map((c) => c.sessionId)).toEqual([undefined, 'rev-1']);
+  });
+
+  it('implementer other than claude → FAILED agent_error with a clear message, before any prompt (Q15)', async () => {
+    expect(implementerProviderError('claude')).toBeUndefined();
+    expect(implementerProviderError(null)).toBeUndefined();
+    expect(implementerProviderError(undefined)).toBeUndefined();
+    expect(implementerProviderError('codex')).toMatch(/implementer provider "codex" is not supported: only claude can implement/);
+    let resolved = 0;
+    const p: AgentProvider = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    for (const resolveProvider of [undefined, () => (resolved++, p)]) {
+      h?.close();
+      h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, ...(resolveProvider ? { resolveProvider } : {}) });
+      const task = await h.run({ implementerProvider: 'codex' });
+      expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: implementerProviderError('codex') });
+      expect(h.implementer.calls).toHaveLength(0);
+      expect(h.audit.list({ taskId: task.id }).some((e) => e.type === 'agent_prompt')).toBe(false);
+    }
+    expect(resolved).toBe(0);
+  });
+
+  it('a resolver error (unknown provider) ends the task FAILED agent_error with its message', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    h = createHarness({
+      resolveProvider: (role, id) => {
+        if (role === 'implementer') return claudeImpl;
+        throw new UnsupportedProviderError(role, id ?? '', `unknown reviewer provider "${id}"`);
+      },
+    });
+    const task = await h.run({ reviewerProvider: 'copilot' });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: 'unknown reviewer provider "copilot"' });
+    expect(claudeImpl.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
+  });
+});
+
+describe('Orchestrator — resume from REVIEWING (B-019)', () => {
+  const UNAVAILABLE = 'model: codex: Project `proj_TEST` does not have access to model `gpt-5.4`';
+  const G1_OK = [[gatePass('integrity'), gatePass('lint')]];
+
+  /** Harness whose gate sessions export a baseline and whose G1 reports a passed integrity gate (like the real runner). */
+  function resumable(opts: Parameters<typeof createHarness>[0] = {}): Harness {
+    const harness = createHarness({ ...opts, gates: { ...opts.gates, stages: { g1: G1_OK, ...opts.gates?.stages } } });
+    const init = harness.gates.init.bind(harness.gates);
+    harness.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":"start"}' });
+    return harness;
+  }
+
+  async function resumeAndWait(taskId: string, opts: Parameters<Harness['orchestrator']['resume']>[1] = { from: 'REVIEWING' }) {
+    await h.orchestrator.resume(taskId, opts);
+    await h.orchestrator.whenIdle();
+    return h.tasks.get(taskId)!;
+  }
+
+  /** Audit entries from the task_resumed event of `taskId` on. */
+  function afterResume(taskId: string) {
+    const all = h.audit.list({ taskId });
+    const i = all.findIndex((e) => e.type === 'task_resumed');
+    expect(i).toBeGreaterThan(0);
+    return all.slice(i);
+  }
+
+  async function expectCode(fn: () => unknown, code: string): Promise<void> {
+    try {
+      await fn();
+    } catch (e) {
+      expect(e).toBeInstanceOf(ResumeError);
+      expect((e as ResumeError).code).toBe(code);
+      return;
+    }
+    throw new Error(`expected ResumeError ${code}`);
+  }
+
+  it('review fails model_unavailable → resume with another reviewer → PR_CREATED without re-planning or re-implementing', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: { ...IMPL, sessionId: 's-impl' } } });
+    const codexRev = new FakeProvider({ id: 'codex', phases: { review: { error: UNAVAILABLE } } });
+    const claudeRev = new FakeProvider({ id: 'claude', phases: { review: PASS } });
+    h = resumable({ resolveProvider: (role, id) => (role === 'implementer' ? claudeImpl : id === 'claude' ? claudeRev : codexRev) });
+    const failed = await h.run({ reviewerProvider: 'codex', reviewerModel: 'gpt-5.4' });
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable', iteration: 1 });
+    expect(h.orchestrator.resumeCheck(failed.id, 'REVIEWING')).toBeNull();
+
+    const task = await resumeAndWait(failed.id, { from: 'REVIEWING', reviewer: { provider: 'claude' } });
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 1, endReason: null, endDetail: null });
+    // The override is stored; a new provider does not inherit the old provider's model.
+    expect(task).toMatchObject({ reviewerProvider: 'claude', reviewerModel: null, reviewerEffort: null });
+    expect(claudeRev.calls.map((c) => [c.phase, c.model, c.sessionId])).toEqual([['review', undefined, undefined]]);
+    expect(claudeImpl.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
+    expect(h.workspace.commits).toHaveLength(1);
+    expect(h.workspace.pullRequests).toHaveLength(1);
+
+    const after = afterResume(task.id);
+    expect(after[0]).toMatchObject({
+      actor: 'user',
+      payload: { from: 'FAILED', to: 'REVIEWING', by: 'user', iteration: 1, previousEnd: { reason: 'model_unavailable', detail: UNAVAILABLE }, reviewer: { provider: 'claude' } },
+    });
+    expect(after.filter((e) => e.type === 'agent_prompt').map((e) => (e.payload as { phase: string }).phase)).toEqual(['review']);
+    expect(after.some((e) => e.type === 'commit')).toBe(false);
+    const states = after.filter((e) => e.type === 'task_state').map((e) => (e.payload as { to: string }).to);
+    expect(states).toEqual(['REVIEWING', 'G3', 'G4', 'PR_CREATED']);
+    expect(after.filter((e) => e.type === 'gate_results').map((e) => (e.payload as { stage: string }).stage)).toEqual(['g3', 'g4']);
+    expect(after.at(-1)).toMatchObject({ type: 'task_finished', payload: { state: 'PR_CREATED', iterations: 1 } });
+    // Gates were re-initialised with the task-start baseline, which was not replaced.
+    expect(h.gates.inits.map((i) => i.baseline)).toEqual([undefined, '{"v":"start"}']);
+    expect(h.tasks.getGateBaseline(task.id)).toBe('{"v":"start"}');
+    expect(h.workspace.signals.filter((s) => s.method === 'open')).toHaveLength(1);
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('a resumed review that fails continues the loop: iteration counts on, the implementer gets a new session', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [{ ...IMPL, sessionId: 's-old' }, { files: { 'src/a.ts': 'export const a = 2;\n' }, finalText: 'fixed' }] } },
+      reviewer: { phases: { review: [{ error: UNAVAILABLE }, failReview('a must be 2'), PASS] } },
+    });
+    const failed = await h.run();
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable', implementerSessionId: 's-old' });
+    const task = await resumeAndWait(failed.id);
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    const implCalls = h.implementer.calls.filter((c) => c.phase === 'implement');
+    expect(implCalls.map((c) => c.iteration)).toEqual([1, 2]);
+    expect(implCalls[1]!.sessionId).toBeUndefined();
+    expect(implCalls[1]!.prompt).toContain('a must be 2');
+    // Round 2 runs the full gate sequence again.
+    const stages = afterResume(task.id).filter((e) => e.type === 'gate_results').map((e) => (e.payload as { stage: string }).stage);
+    expect(stages).toEqual(['g3', 'g1', 'g2', 'g3', 'g4']);
+  });
+
+  it('max_iterations keeps counting across a resume', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: [{ error: UNAVAILABLE }, failReview('nope')] } },
+    });
+    const failed = await h.run({ maxIterations: 1 });
+    const task = await resumeAndWait(failed.id);
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 1 });
+    expect(h.implementer.calls.filter((c) => c.phase === 'implement')).toHaveLength(1);
+  });
+
+  it('a reviewer left to the default keeps the vendor that ran, even if the default changed (B-006 note)', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    const codexRev = new FakeProvider({ id: 'codex', phases: { review: [{ error: UNAVAILABLE }, PASS] } });
+    const claudeRev = new FakeProvider({ id: 'claude', phases: { review: PASS } });
+    let defaultReviewer = 'codex';
+    const asked: (string | undefined)[] = [];
+    h = resumable({
+      resolveProvider: (role, id) => {
+        if (role === 'implementer') return claudeImpl;
+        asked.push(id);
+        return (id ?? defaultReviewer) === 'claude' ? claudeRev : codexRev;
+      },
+    });
+    const failed = await h.run();
+    defaultReviewer = 'claude';
+    const task = await resumeAndWait(failed.id);
+    expect(task.state).toBe('PR_CREATED');
+    expect(asked).toEqual([undefined, 'codex']);
+    expect(claudeRev.calls).toHaveLength(0);
+    expect(codexRev.calls).toHaveLength(2);
+    // Pinned in memory only: the task still has no reviewer of its own.
+    expect(task.reviewerProvider).toBeNull();
+  });
+
+  it('refuses with a ResumeError code for every blocker, without touching the task', async () => {
+    h = resumable({ provider: fakeScenario('pass') });
+    const done = await h.run();
+    await expectCode(() => h.orchestrator.resume(done.id, { from: 'REVIEWING' }), 'not_resumable_state');
+    await expectCode(() => h.orchestrator.resume('nope', { from: 'REVIEWING' }), 'not_found');
+    h.close();
+
+    // No stored baseline (gate session without exportBaseline).
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } }, gates: { stages: { g1: G1_OK } } });
+    const noBaseline = await h.run();
+    expect(noBaseline.endReason).toBe('model_unavailable');
+    await expectCode(() => h.orchestrator.resume(noBaseline.id, { from: 'REVIEWING' }), 'no_baseline');
+    h.close();
+
+    h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } } });
+    const t = await h.run();
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'G1' as never }), 'unsupported');
+    rmSync(t.worktreePath!, { recursive: true, force: true });
+    expect(h.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('no_worktree');
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'no_worktree');
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(h.audit.list({ taskId: t.id }).some((e) => e.type === 'task_resumed')).toBe(false);
+    h.close();
+
+    // Integrity env_error in the last G1 → unverified (IMPLEMENTING only); integrity fail → refused.
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateEnvError('integrity')]] } } });
+    const env = await h.run();
+    expect(env.endReason).toBe('gate_env_error');
+    await expectCode(() => h.orchestrator.resume(env.id, { from: 'REVIEWING' }), 'integrity_unverified');
+    h.close();
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateFail('integrity', 'test deleted')]] } } });
+    const integ = await h.run({ maxIterations: 1 });
+    expect(integ.endReason).toBe('max_iterations');
+    await expectCode(() => h.orchestrator.resume(integ.id, { from: 'REVIEWING' }), 'integrity_failed');
+    h.close();
+
+    // G2 failed in the last round → the review would follow gates that did not pass.
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g2: [[gateFail('test', 'red')]] } } });
+    const g2 = await h.run({ maxIterations: 1 });
+    await expectCode(() => h.orchestrator.resume(g2.id, { from: 'REVIEWING' }), 'gates_not_passed');
+    h.close();
+
+    // An unknown reviewer override is refused up front.
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    const codexRev = new FakeProvider({ id: 'codex', phases: { review: { error: UNAVAILABLE } } });
+    h = resumable({
+      resolveProvider: (role, id) => {
+        if (role === 'implementer') return claudeImpl;
+        if (id && id !== 'codex') throw new UnsupportedProviderError(role, id);
+        return codexRev;
+      },
+    });
+    const bad = await h.run();
+    await expectCode(() => h.orchestrator.resume(bad.id, { from: 'REVIEWING', reviewer: { provider: 'copilot' } }), 'invalid_reviewer');
+    expect(h.tasks.get(bad.id)!.reviewerProvider).toBeNull();
+  });
+
+  it('review fixes: HEAD moved off the gated commit → head_changed; an empty branch → empty_diff', async () => {
+    let empty = false;
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } },
+      workspace: { diff: () => (empty ? { patch: '', files: [], linesChanged: 0 } : { patch: '+x', files: ['src/a.ts'], linesChanged: 1 }) },
+    });
+    const t = await h.run();
+    h.workspace.headOverride.set(t.id, 'sha-made-outside-aidev');
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'head_changed');
+    h.workspace.headOverride.delete(t.id);
+    empty = true;
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'empty_diff');
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(h.audit.list({ taskId: t.id }).some((e) => e.type === 'task_resumed')).toBe(false);
+  });
+
+  it('review fixes: the task ended in VERIFYING_FINDINGS → REVIEWING refused (verifying_findings)', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, { files: { 'src/a.ts': 'export const a = 2;\n' } }] } },
+      reviewer: { phases: { review: failReview('a must be 2') } },
+      // The user stops the task while the open review finding is being checked.
+      decider: { isResolved: () => (h.orchestrator.stop(h.orchestrator.runningTaskId()!), false) },
+    });
+    const t = await h.run();
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'STOPPED', iteration: 2 });
+    expect(h.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('verifying_findings');
+    expect(h.orchestrator.resumeCheck(t.id, 'IMPLEMENTING')).toBeNull();
+  });
+
+  it('review fixes: a reviewer override with the same provider keeps the model unless given', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    const codexRev = new FakeProvider({ id: 'codex', phases: { review: [{ error: 'agent hiccup' }, PASS] } });
+    h = resumable({ resolveProvider: (role) => (role === 'implementer' ? claudeImpl : codexRev) });
+    const failed = await h.run({ reviewerProvider: 'codex', reviewerModel: 'gpt-x', reviewerEffort: 'high' });
+    expect(failed.endReason).toBe('agent_error');
+    const task = await resumeAndWait(failed.id, { from: 'REVIEWING', reviewer: { provider: 'codex' } });
+    expect(task).toMatchObject({ state: 'PR_CREATED', reviewerProvider: 'codex', reviewerModel: 'gpt-x', reviewerEffort: 'high' });
+    expect(codexRev.calls.map((c) => c.model)).toEqual(['gpt-x', 'gpt-x']);
+  });
+
+  it('a queued resume waits for the running task; stopping it leaves the task as it was', async () => {
+    h = resumable({ provider: { phases: { plan: [PLAN, { hang: true }], implement: IMPL, review: { error: UNAVAILABLE } } } });
+    const failed = await h.run();
+    const other = h.orchestrator.createTask({ projectId: h.project.id, description: 'other' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.orchestrator.runningTaskId()).toBe(other.id);
+    await h.orchestrator.resume(failed.id, { from: 'REVIEWING' });
+    expect(h.orchestrator.queuedTaskIds()).toEqual([failed.id]);
+    expect(h.orchestrator.resumeCheck(failed.id, 'REVIEWING')).toBe('not_resumable_state');
+    await expectCode(() => h.orchestrator.resume(failed.id, { from: 'REVIEWING' }), 'not_resumable_state');
+    expect(h.orchestrator.stop(failed.id)).toBe(true);
+    expect(h.tasks.get(failed.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    h.orchestrator.stop(other.id);
+    await h.orchestrator.whenIdle();
+    expect(h.audit.list({ taskId: failed.id }).some((e) => e.type === 'task_resumed')).toBe(false);
+    expect(h.tasks.get(other.id)!.state).toBe('STOPPED');
+  });
+
+  it('a task STOPPED at PR approval can be resumed; recover() never resumes anything (D-07)', async () => {
+    h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    const t = h.orchestrator.createTask({ projectId: h.project.id, description: 'x', approvePR: true });
+    await new Promise((r) => setTimeout(r, 30));
+    h.orchestrator.rejectPR(t.id, 'not yet');
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'STOPPED', endReason: 'pr_rejected' });
+    expect(h.orchestrator.recover()).toEqual({ interrupted: [], queued: [] });
+    const resumed = await h.orchestrator.resume(t.id, { from: 'REVIEWING' });
+    expect(resumed.state).toBe('STOPPED'); // queued; the state changes when the run starts
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.orchestrator.pendingApproval()).toEqual({ taskId: t.id, kind: 'pr' });
+    h.orchestrator.approvePR(t.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+  });
+
+  // ---------------------------------------------------------------- resume from IMPLEMENTING (B-020)
+
+  const implCalls = () => h.implementer.calls.filter((c) => c.phase === 'implement');
+  const impl = (n: number) => ({ files: { 'src/a.ts': `export const a = ${n};\n` }, finalText: `round ${n}` });
+
+  it('B-020: a stuck task resumes into IMPLEMENTING with a note: prompt has the note and the old findings, no double IMPLEMENTING move', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2), impl(3), impl(4)] } },
+      // Round 3 repeats the findings of rounds 1-2: it is not compared with the round before the resume.
+      reviewer: { phases: { review: [failReview('a must be 2'), failReview('a must be 2'), failReview('a must be 2'), PASS] } },
+    });
+    const stuck = await h.run();
+    expect(stuck).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+    expect(h.orchestrator.resumeCheck(stuck.id, 'IMPLEMENTING')).toBeNull();
+
+    const note = 'Use the helper in src/util.ts. api_key=sk-verysecretvalue123';
+    const task = await resumeAndWait(stuck.id, { from: 'IMPLEMENTING', note });
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 4, endReason: null });
+    const calls = implCalls();
+    expect(calls.map((c) => c.iteration)).toEqual([1, 2, 3, 4]);
+    expect(calls[2]!.prompt).toContain('## User guidance');
+    expect(calls[2]!.prompt).toContain('Use the helper in src/util.ts.');
+    expect(calls[2]!.prompt).not.toContain('sk-verysecretvalue123');
+    expect(calls[2]!.prompt).toContain('a must be 2');
+    expect(calls[2]!.sessionId).toBeUndefined();
+    // Only the first round after the resume gets the note.
+    expect(calls[3]!.prompt).not.toContain('User guidance');
+    expect(calls[1]!.prompt).not.toContain('User guidance');
+
+    const after = afterResume(task.id);
+    expect(after[0]).toMatchObject({
+      type: 'task_resumed',
+      payload: { from: 'FAILED', to: 'IMPLEMENTING', iteration: 2, previousEnd: { reason: 'stuck' }, note: expect.stringContaining('[REDACTED]') },
+    });
+    const moves = after.filter((e) => e.type === 'task_state').map((e) => e.payload as { from: string; to: string });
+    expect(moves[0]).toMatchObject({ from: 'FAILED', to: 'IMPLEMENTING' });
+    expect(moves.filter((m) => m.from === 'IMPLEMENTING' && m.to === 'IMPLEMENTING')).toEqual([]);
+    expect(moves.slice(0, 3).map((m) => m.to)).toEqual(['IMPLEMENTING', 'G1', 'G2']);
+    expect(h.workspace.pullRequests).toHaveLength(1);
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('B-020: gate findings of the last round are restored (and a G2 failure does not block IMPLEMENTING)', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2)] } },
+      reviewer: { phases: { review: PASS } },
+      gates: { stages: { g2: [[gateFail('test', 'red bar in a.test')], [gatePass('test')]] } },
+    });
+    const failed = await h.run({ maxIterations: 1 });
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 1 });
+    // REVIEWING-only blocker (gates_not_passed) does not apply to IMPLEMENTING.
+    expect(h.orchestrator.resumeCheck(failed.id, 'REVIEWING')).toBe('gates_not_passed');
+    expect(h.orchestrator.resumeCheck(failed.id, 'IMPLEMENTING')).toBeNull();
+    const task = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(implCalls()[1]!.prompt).toContain('red bar in a.test');
+    expect(implCalls()[1]!.prompt).not.toContain('User guidance');
+  });
+
+  it('B-020: review findings of the last failed round are restored, and checked again before the next review', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2)] } },
+      reviewer: { phases: { review: [failReview('a must be 2'), PASS] } },
+    });
+    const failed = await h.run({ maxIterations: 1 });
+    expect(failed.endReason).toBe('max_iterations');
+    const task = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(implCalls()[1]!.prompt).toContain('a must be 2');
+    expect(afterResume(task.id).some((e) => e.type === 'finding_check')).toBe(true);
+  });
+
+  it('B-020: max_iterations keeps counting; an exhausted cap grants one more round, or a new cap can be given', async () => {
+    const failing = () =>
+      resumable({
+        provider: { phases: { plan: PLAN, implement: [IMPL, impl(2), impl(3), impl(4)] } },
+        reviewer: { phases: { review: [failReview('first'), failReview('second'), failReview('third'), failReview('fourth')] } },
+      });
+    h = failing();
+    const failed = await h.run({ maxIterations: 1 });
+    expect(failed).toMatchObject({ endReason: 'max_iterations', iteration: 1 });
+    const one = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    expect(one).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 2, maxIterations: 1 });
+    h.close();
+
+    h = failing();
+    const f2 = await h.run({ maxIterations: 1 });
+    await expectCode(() => h.orchestrator.resume(f2.id, { from: 'IMPLEMENTING', maxIterations: 1 }), 'invalid_max_iterations');
+    const three = await resumeAndWait(f2.id, { from: 'IMPLEMENTING', maxIterations: 3 });
+    expect(three).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3, maxIterations: 3 });
+    expect(implCalls().map((c) => c.iteration)).toEqual([1, 2, 3]);
+    expect(afterResume(f2.id)[0]!.payload).toMatchObject({ maxIterations: 3 });
+  });
+
+  it('B-020: common blockers still apply to IMPLEMENTING; note is validated', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } }, gates: { stages: { g1: G1_OK } } });
+    const noBaseline = await h.run();
+    await expectCode(() => h.orchestrator.resume(noBaseline.id, { from: 'IMPLEMENTING' }), 'no_baseline');
+    h.close();
+
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateFail('integrity', 'test deleted')]] } } });
+    const integ = await h.run({ maxIterations: 1 });
+    await expectCode(() => h.orchestrator.resume(integ.id, { from: 'IMPLEMENTING' }), 'integrity_failed');
+    h.close();
+
+    h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } } });
+    const t = await h.run();
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING', note: 'x'.repeat(MAX_RESUME_NOTE_CHARS + 1) }), 'invalid_note');
+    rmSync(t.worktreePath!, { recursive: true, force: true });
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING' }), 'no_worktree');
+    expect(h.audit.list({ taskId: t.id }).some((e) => e.type === 'task_resumed')).toBe(false);
+  });
+
+  it('B-020: integrity env_error (unverified) only allows IMPLEMENTING; a blank note is ignored', async () => {
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateEnvError('integrity')], [gateEnvError('integrity')], [gateEnvError('integrity')], [gatePass('integrity')]] } } });
+    const env = await h.run();
+    expect(env.endReason).toBe('gate_env_error');
+    expect(h.orchestrator.resumeCheck(env.id, 'REVIEWING')).toBe('integrity_unverified');
+    const task = await resumeAndWait(env.id, { from: 'IMPLEMENTING', note: '   ' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(afterResume(env.id)[0]!.payload).not.toHaveProperty('note');
+    expect(implCalls().at(-1)!.prompt).not.toContain('User guidance');
+  });
+});
+
+describe('Orchestrator — model_unavailable from the fake (B-009)', () => {
+  it('reviewer model the provider has no access to → FAILED/model_unavailable after plan, implement, G1, G2', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS }, unavailableModels: ['rm'] },
+    });
+    const task = await h.run({ reviewerModel: 'rm' });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(task.endDetail).toMatch(/^model: .*does not have access to model `rm`/);
+    expect(h.states(task.id)).toEqual(['CREATED', 'PLANNING', 'G_PLAN', 'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'FAILED']);
+    expect(h.gates.calls.map((c) => c.stage)).toEqual(['plan', 'g1', 'g2']);
+  });
+
+  it('a different reviewer model passes through to PR_CREATED', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS }, unavailableModels: ['rm'] },
+    });
+    const task = await h.run({ reviewerModel: 'other' });
+    expect(task.state).toBe('PR_CREATED');
+  });
+});
+
+describe('Orchestrator — fork (B-023)', () => {
+  it('copies description, resolved skill, approvals, cap and raw agents; overrides replace them; fake workspace starts from the commit', async () => {
+    h = createHarness({ provider: fakeScenario('pass') });
+    const src = await h.run({ skill: null, approvePR: false, maxIterations: 4, implementerModel: 'opus', reviewerProvider: 'codex', reviewerModel: 'gpt-5-codex' });
+    h.tasks.update(src.id, { resolvedSkill: 'review-only' });
+    const f = h.orchestrator.forkTask(src.id);
+    expect(f).toMatchObject({
+      description: src.description,
+      skill: 'review-only',
+      maxIterations: 4,
+      implementerModel: 'opus',
+      reviewerProvider: 'codex',
+      reviewerModel: 'gpt-5-codex',
+      forkedFrom: src.id,
+      forkPoint: h.workspace.commits[0]!.sha,
+    });
+    await h.orchestrator.whenIdle();
+    // The fork's worktree started with the source's files; the fake diff only lists what is new.
+    const done = h.tasks.get(f.id)!;
+    expect(readFileSync(join(done.worktreePath!, 'src/hello.txt'), 'utf8')).toBe('hello\n');
+    expect(done.baseRef).toBe(h.workspace.commits[0]!.sha);
+
+    const g = h.orchestrator.forkTask(src.id, { description: 'other', implementer: { provider: null, model: null, effort: null }, maxIterations: null, approvePlan: true });
+    expect(g).toMatchObject({ description: 'other', implementerModel: null, maxIterations: null, approvePlan: true, reviewerModel: 'gpt-5-codex' });
+    h.orchestrator.stop(g.id);
+    await h.orchestrator.whenIdle();
+    expect(() => h.orchestrator.forkTask('missing')).toThrowError(expect.objectContaining({ code: 'not_found' }));
   });
 });

@@ -33,6 +33,21 @@ export interface Task {
   prUrl: string | null;
   /** 'pr' (created with gh) or 'compare' (fallback link). */
   prKind: 'pr' | 'compare' | null;
+  /** Per-task agent selection; null = use the default. Providers are stored only (B-006 uses them). */
+  implementerProvider: string | null;
+  implementerModel: string | null;
+  implementerEffort: string | null;
+  reviewerProvider: string | null;
+  reviewerModel: string | null;
+  reviewerEffort: string | null;
+  /** SDK session id of the implementer's last turn (reference/audit; resume opens a new session). */
+  implementerSessionId: string | null;
+  /** Worktree base commit sha (D-46). */
+  baseRef: string | null;
+  /** Id of the task this one was forked from (B-023); null for ordinary tasks. */
+  forkedFrom: string | null;
+  /** Commit sha the fork's worktree starts from (its `baseRef`); null for ordinary tasks. */
+  forkPoint: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -44,10 +59,25 @@ export interface NewTaskInput {
   approvePlan?: boolean;
   approvePR?: boolean;
   maxIterations?: number | null;
+  implementerProvider?: string | null;
+  implementerModel?: string | null;
+  implementerEffort?: string | null;
+  reviewerProvider?: string | null;
+  reviewerModel?: string | null;
+  reviewerEffort?: string | null;
+  forkedFrom?: string | null;
+  forkPoint?: string | null;
 }
 
 export type TaskPatch = Partial<
-  Pick<Task, 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill'>
+  Pick<
+    Task,
+    | 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill' | 'implementerSessionId' | 'baseRef'
+    // Reviewer override given with a resume (B-019).
+    | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'
+    // Raised cap given with a resume (B-020).
+    | 'maxIterations'
+  >
 >;
 
 /** Short, sortable, branch-safe id. */
@@ -74,6 +104,16 @@ interface TaskRow {
   worktree_path: string | null;
   pr_url: string | null;
   pr_kind: string | null;
+  implementer_provider: string | null;
+  implementer_model: string | null;
+  implementer_effort: string | null;
+  reviewer_provider: string | null;
+  reviewer_model: string | null;
+  reviewer_effort: string | null;
+  implementer_session_id: string | null;
+  base_ref: string | null;
+  forked_from: string | null;
+  fork_point: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -98,10 +138,29 @@ function toTask(r: TaskRow): Task {
     worktreePath: r.worktree_path,
     prUrl: r.pr_url,
     prKind: r.pr_kind as Task['prKind'],
+    implementerProvider: r.implementer_provider,
+    implementerModel: r.implementer_model,
+    implementerEffort: r.implementer_effort,
+    reviewerProvider: r.reviewer_provider,
+    reviewerModel: r.reviewer_model,
+    reviewerEffort: r.reviewer_effort,
+    implementerSessionId: r.implementer_session_id,
+    baseRef: r.base_ref,
+    forkedFrom: r.forked_from,
+    forkPoint: r.fork_point,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
+
+/**
+ * Every `tasks` column except `gate_baseline`, which can be large (a hash per worktree file) and is
+ * only read through TaskStore.getGateBaseline().
+ */
+const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
+  state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
+  implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
+  implementer_session_id, base_ref, forked_from, fork_point, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -114,6 +173,12 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   prUrl: 'pr_url',
   prKind: 'pr_kind',
   resolvedSkill: 'resolved_skill',
+  implementerSessionId: 'implementer_session_id',
+  baseRef: 'base_ref',
+  maxIterations: 'max_iterations',
+  reviewerProvider: 'reviewer_provider',
+  reviewerModel: 'reviewer_model',
+  reviewerEffort: 'reviewer_effort',
 };
 
 export class ProjectStore {
@@ -163,8 +228,9 @@ export class TaskStore {
     this.db
       .prepare(
         `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
-           state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+           implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
+           forked_from, fork_point, state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -175,6 +241,14 @@ export class TaskStore {
         input.approvePlan ? 1 : 0,
         input.approvePR ? 1 : 0,
         input.maxIterations ?? null,
+        input.implementerProvider ?? null,
+        input.implementerModel ?? null,
+        input.implementerEffort ?? null,
+        input.reviewerProvider ?? null,
+        input.reviewerModel ?? null,
+        input.reviewerEffort ?? null,
+        input.forkedFrom ?? null,
+        input.forkPoint ?? null,
         now,
         now,
       );
@@ -182,7 +256,7 @@ export class TaskStore {
   }
 
   get(id: string): Task | undefined {
-    const r = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+    const r = this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).get(id) as TaskRow | undefined;
     return r && toTask(r);
   }
 
@@ -197,7 +271,7 @@ export class TaskStore {
       where.push(`state IN (${filter.states.map(() => '?').join(', ')})`);
       params.push(...filter.states);
     }
-    const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq`;
+    const sql = `SELECT ${TASK_COLUMNS} FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq`;
     return (this.db.prepare(sql).all(...params) as TaskRow[]).map(toTask);
   }
 
@@ -215,5 +289,20 @@ export class TaskStore {
     const t = this.get(id);
     if (!t) throw new Error(`task not found: ${id}`);
     return t;
+  }
+
+  /** Gate baselines captured at task start (GateSession.exportBaseline), or null (B-018). */
+  getGateBaseline(id: string): string | null {
+    const r = this.db.prepare('SELECT gate_baseline FROM tasks WHERE id = ?').get(id) as { gate_baseline: string | null } | undefined;
+    return r?.gate_baseline ?? null;
+  }
+
+  /**
+   * Store the task-start gate baselines. Write-once: a baseline already stored is never replaced
+   * (re-capturing on a changed worktree would defeat the integrity gate). Returns whether it was written.
+   */
+  setGateBaseline(id: string, baseline: string): boolean {
+    const r = this.db.prepare('UPDATE tasks SET gate_baseline = ? WHERE id = ? AND gate_baseline IS NULL').run(baseline, id);
+    return r.changes > 0;
   }
 }

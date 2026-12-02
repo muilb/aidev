@@ -35,8 +35,36 @@ export interface Task {
   queued: boolean;
   /** task override > gates.yaml > app default */
   effectiveMaxIterations: number;
+  /** B-007 */
+  effectiveAgents: EffectiveAgents;
+  /** Raw per-task agent choice (D-108); null = not set. */
+  implementerProvider: string | null;
+  implementerModel: string | null;
+  implementerEffort: string | null;
+  reviewerProvider: string | null;
+  reviewerModel: string | null;
+  reviewerEffort: string | null;
+  /** B-021: why the task cannot resume into each state (blocker code), null = allowed. */
+  resumable?: { reviewing: string | null; implementing: string | null };
+  /** B-023: the task this one was forked from (id, `#seq`) and the commit its worktree started from; null = not a fork. */
+  forkedFrom: string | null;
+  forkedFromSeq: number | null;
+  forkPoint: string | null;
+  baseRef: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type AgentSource = 'task' | 'settings' | 'env' | 'default';
+export interface EffectiveAgent {
+  provider: string;
+  model: string | null;
+  effort: string | null;
+  source: { provider: AgentSource; model: AgentSource; effort: AgentSource };
+}
+export interface EffectiveAgents {
+  implementer: EffectiveAgent;
+  reviewer: EffectiveAgent;
 }
 
 export interface SkillInfo {
@@ -72,8 +100,21 @@ export interface AuthStatus {
   apiKeyEnv?: string;
 }
 
+export interface AgentDefault {
+  provider: 'claude' | 'codex';
+  model?: string;
+  effort?: string;
+}
+
 export interface SettingsData {
+  defaultImplementer: AgentDefault;
+  defaultReviewer: AgentDefault;
+  /** B-006: false = not saved (reviewer follows AIDEV_REVIEWER, implementer is Claude). */
+  defaultImplementerSaved?: boolean;
+  defaultReviewerSaved?: boolean;
   defaultMaxIterations: number;
+  /** D-104: models the user switched on (replaced as a whole on PUT). */
+  enabledModels?: { provider: 'claude' | 'codex'; model: string }[];
   denylist: string[];
   apiKeys: { name: string; present: boolean }[];
 }
@@ -107,4 +148,79 @@ export interface TaskSummary {
     total: { inputTokens: number; outputTokens: number };
   };
   diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
+}
+
+/** GET /api/models row (D-104, D-110). */
+export interface ModelView {
+  provider: 'claude' | 'codex';
+  model: string;
+  enabled: boolean;
+  source: 'catalog' | 'custom' | 'default';
+  status: 'unchecked' | 'available' | 'unavailable';
+  checkedAt: string | null;
+  error?: string;
+}
+
+/** 422 body of POST /api/tasks when a role's model is cached unavailable (D-110). */
+export interface ModelBlock {
+  error: string;
+  role: 'implementer' | 'reviewer';
+  provider: string;
+  model: string;
+  suggestions: string[];
+}
+
+/** B-047: GET /api/harness/gates (D-99). */
+export type GateRunStatus = 'pass' | 'fail' | 'env_error';
+export interface GateStat {
+  projectId: string;
+  gate: string;
+  runs: number;
+  pass: number;
+  fail: number;
+  envError: number;
+  avgDurationMs: number | null;
+  flaky: boolean;
+  flakyCount: number;
+  neverFailed: boolean;
+  lastStatus: GateRunStatus;
+  lastRunAt: string;
+  recent: GateRunStatus[];
+}
+export interface GateStatsResult {
+  minRuns: number;
+  gates: GateStat[];
+}
+
+/** B-047: POST /api/projects/:id/gates/:name/test (D-102). */
+export interface GateFixtureCase {
+  kind: 'pass' | 'fail';
+  expected: 'pass' | 'fail';
+  actual: GateRunStatus | null;
+  ok: boolean;
+  summary: string;
+  findings: unknown[];
+  durationMs: number;
+}
+export interface GateSelfTestResult {
+  gate: string;
+  status: 'ok' | 'failed' | 'no_fixtures';
+  cases: GateFixtureCase[];
+  missing: ('pass' | 'fail')[];
+  fixturesDir: string;
+}
+
+/** B-047b: GET /api/projects/:id/gates (gates.yaml of the working directory). */
+export interface GateDef {
+  name: string;
+  stage: 'g1' | 'g2';
+  kind: 'builtin' | 'script';
+  use?: string;
+  run?: string;
+  runtime?: 'shell' | 'python' | 'node' | 'binary';
+  hasFixtures: { pass: boolean; fail: boolean };
+  scriptHash: string;
+}
+export interface GateDefsResult {
+  gates: GateDef[];
 }

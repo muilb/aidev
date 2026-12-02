@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-100**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-119**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -30,35 +30,35 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
 | **M8** | Danh sách agent, review nhiều agent, GitHub Copilot (chỉ đọc), swimlane. | 4d (trừ Parallel/Join) | 7 |
 | **M9** | Hoàn thiện: token/ngân sách, phím tắt, đường dẫn, mobile. | 5 | 2 |
 
-Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
+Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 
 ## 3. Bảng tổng hợp
 
 | ID | Tiêu đề | M | Cỡ | Phụ thuộc | Status |
 |---|---|---|---|---|---|
 | B-001 | `AgentRunInput.model`/`effort`, provider ưu tiên input | M1 | S | — | done |
-| B-002 | Settings: agent mặc định (provider/model/effort) + nối vào provider | M1 | M | B-001 | todo |
+| B-002 | Settings: agent mặc định (provider/model/effort) + nối vào provider | M1 | M | B-001 | done |
 | B-003 | Phân loại lỗi `model_unavailable` + `end_reason` | M1 | S | — | done |
-| B-004 | Web: thẻ lỗi có hành động (model/auth/quota) + "New session with same settings" | M1 | M | B-003 | todo |
-| B-005 | Migration 3: cột agent theo task, orchestrator truyền model mỗi lượt | M1 | M | B-001 | todo |
-| B-006 | Chọn provider theo task (registry), `AIDEV_REVIEWER` thành mặc định | M1 | M | B-005 | todo |
-| B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | todo |
-| B-008 | Danh mục model + `GET /api/models` + `enabledModels` | M1 | M | B-002 | todo |
-| B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | todo |
-| B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | todo |
-| B-011 | Web: màn hình Models & settings | M1 | M | B-008, B-010 | todo |
-| B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | todo |
+| B-004 | Web: thẻ lỗi có hành động (model/auth/quota) + "New session with same settings" | M1 | M | B-003 | done |
+| B-005 | Migration 3: cột agent theo task, orchestrator truyền model mỗi lượt | M1 | M | B-001 | done |
+| B-006 | Chọn provider theo task (registry), `AIDEV_REVIEWER` thành mặc định | M1 | M | B-005 | done |
+| B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | done |
+| B-008 | Danh mục model + `GET /api/models` + `enabledModels` | M1 | M | B-002 | done |
+| B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | done |
+| B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | done |
+| B-011 | Web: màn hình Models & settings | M1 | M | B-008, B-010 | done |
+| B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | done |
 | B-013 | `lib/timeline.ts`: gom event thành turn | M2 | M | — | done |
 | B-014 | Web: turn thu gọn + gate dạng chip | M2 | M | B-013 | done |
 | B-015 | `GET /api/tasks/:id/summary` | M2 | M | — | done |
-| B-016 | Web: stepper + thanh trên của Session detail | M2 | M | B-015 | todo |
-| B-017 | Web: inspector (Diff / Plan / Gates / Review / Logs) | M2 | M | B-014, B-016 | todo |
-| B-018 | Nền cho resume: lưu baseline gate + session id, mở state machine | M2 | M | — | todo |
-| B-019 | `Orchestrator.resume` từ REVIEWING | M2 | M | B-006, B-018 | todo |
-| B-020 | Resume từ IMPLEMENTING + `note` chèn vào prompt | M2 | S | B-019 | todo |
-| B-021 | Server: `POST /api/tasks/:id/resume`, SSE sau resume, `resumable` | M2 | S | B-019 | todo |
-| B-022 | Web: nút Resume trên thẻ lỗi + ô nhập hướng dẫn | M2 | M | B-004, B-020, B-021 | todo |
-| B-023 | Fork session (core + API + nút) | M2 | M | B-007 | todo |
+| B-016 | Web: stepper + thanh trên của Session detail | M2 | M | B-015 | done |
+| B-017 | Web: inspector (Diff / Plan / Gates / Review / Logs) | M2 | M | B-014, B-016 | done |
+| B-018 | Nền cho resume: lưu baseline gate + session id, mở state machine | M2 | M | — | done |
+| B-019 | `Orchestrator.resume` từ REVIEWING | M2 | M | B-006, B-018 | done |
+| B-020 | Resume từ IMPLEMENTING + `note` chèn vào prompt | M2 | S | B-019 | done |
+| B-021 | Server: `POST /api/tasks/:id/resume`, SSE sau resume, `resumable` | M2 | S | B-019 | done |
+| B-022 | Web: nút Resume trên thẻ lỗi + ô nhập hướng dẫn | M2 | M | B-004, B-020, B-021 | done |
+| B-023 | Fork session (core + API + nút) | M2 | M | B-007 | done |
 | B-024 | Tách `TaskRunner` khỏi `Orchestrator` (không đổi hành vi) | M3 | M | B-019 | todo |
 | B-025 | Scheduler: `maxParallel`, nhiều approval cùng lúc, recover/shutdown | M3 | M | B-024 | todo |
 | B-026 | Giới hạn `maxPerProject`, semaphore theo provider, `slots_changed` | M3 | M | B-025 | todo |
@@ -73,16 +73,17 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-035 | G0 ép `tools.writeAllow` của skill | M4 | M | B-031 | todo |
 | B-036 | Web: màn hình Skills (danh sách + form) | M4 | M | B-033 | todo |
 | B-037 | Web: Skills chế độ YAML, Duplicate, Dry-run; thẻ skill ở New session | M4 | M | B-034, B-036 | todo |
-| B-038 | Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` ở output | M5 | M | — | todo |
-| B-039 | Gate `runtime: python \| node \| binary \| shell` | M5 | M | — | todo |
-| B-040 | Helper `aidev_gate.py` (chỉ thư viện chuẩn) | M5 | M | B-038, B-039 | todo |
-| B-041 | `use: builtin/<name>` + gate `scope` | M5 | M | B-040 | todo |
-| B-042 | Gate có sẵn: `expect-fail`/`expect-pass`, `deps-changed` | M5 | M | B-041 | todo |
-| B-043 | Gate có sẵn: `secrets`, `md-links`, `todo-left` | M5 | M | B-041 | todo |
+| B-038 | Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` ở output | M5 | M | — | done |
+| B-039 | Gate `runtime: python \| node \| binary \| shell` | M5 | M | — | done |
+| B-040 | Helper `aidev_gate.py` (chỉ thư viện chuẩn) | M5 | M | B-038, B-039 | done |
+| B-041 | `use: builtin/<name>` + gate `scope` | M5 | M | B-040 | done |
+| B-042 | Gate có sẵn: `expect-fail`/`expect-pass`, `deps-changed` | M5 | M | B-041 | done |
+| B-043 | Gate có sẵn: `secrets`, `md-links`, `todo-left` | M5 | M | B-041 | done |
 | B-044 | Gate: `lock:` có tên, `parallel: true`, cache theo `cache_key` | M5 | M | B-038, B-027 | todo |
-| B-045 | Tự kiểm tra gate trên fixture (runner + API) | M5 | M | B-039 | todo |
+| B-045 | Tự kiểm tra gate trên fixture (runner + API) | M5 | M | B-039 | done |
 | B-046 | Thống kê gate từ audit: lịch sử, flaky, chưa từng fail | M5 | M | — | done |
-| B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | todo |
+| B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | done |
+| B-047b | `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy | M5 | S | B-047 | done |
 | B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | todo |
 | B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | todo |
 | B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | todo |
@@ -272,6 +273,10 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Test:** `core/test/orchestrator.test.ts`, `core/test/integration.test.ts` (git thật).
 - **Ghi chú:** D mới cập nhật D-07. `PerTaskFakeProvider` khóa theo `cwd` nên kịch bản fake tiếp tục bộ đếm cũ — cần kịch bản fake cho resume (Q22).
 
+- **Ghi chú thêm (review B-018, D-103):** `resumeBlocker` hiện chỉ chặn integrity `fail` và không nhận baseline. B-019 phải thêm: baseline NULL → không resume (blocker mới, ví dụ `no_baseline`); resume vào REVIEWING chỉ khi lần G1 cuối có integrity `pass` (`env_error` → `integrity_unverified`, chỉ cho vào IMPLEMENTING). Test `resumeBlocker(task,[g1('env_error')])` hiện trả null — cập nhật theo D-103 (đây là đổi hành vi có chủ đích, ghi trong commit). Init gate khi resume: `baseline: tasks.getGateBaseline(id)`; `handle.baseRef` từ `tasks.baseRef`; implementer bắt đầu phiên mới.
+
+- **Ghi chú thêm (từ B-006):** provider được cache theo run context; resume tạo context mới sẽ resolve lại, nên reviewer có thể đổi vendor nếu Settings/env đổi giữa chừng. B-019 ghi provider thực dùng (ví dụ ghi `tasks.reviewer_provider` ở lần resolve đầu khi đang NULL, hoặc đọc `providerId` từ audit) và dùng lại khi resume.
+
 #### B-020 — Resume từ IMPLEMENTING + `note` (S)
 - **Làm:** `resume` nhận `from:'IMPLEMENTING'` (bắt đầu một vòng mới với findings của vòng fail cuối, đọc lại từ audit) và `note?` (chèn vào prompt lượt kế tiếp dưới tiêu đề "User guidance", ghi audit `user_note`). Cho phép `maxIterations` tăng thêm khi resume task `max_iterations`.
 - **File:** `packages/core/src/orchestrator/{orchestrator,prompts}.ts`.
@@ -359,6 +364,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** YAML cũ nạp không cảnh báo; skill có `agents.reviewer.model` → lượt review dùng model đó trừ khi task chỉ định; `approvals.plan: true` bật duyệt plan khi task không chỉ định.
 - **Test:** `core/test/skills/skills.test.ts`, `core/test/orchestrator.test.ts`.
 - **Ghi chú:** `approve_plan`/`approve_pr` hiện là `NOT NULL DEFAULT 0` nên không phân biệt được "không chỉ định" — cần cột nullable hoặc cờ riêng (Q9c). `maxIterations` đã có D-23; thêm bậc skill → D mới.
+
+- **Ghi chú thêm (từ B-039):** schema `extraGates` của skill (`skills/registry.ts`, zod không strict) đang lặng lẽ bỏ `runtime`/`args` — thêm hai trường này.
 
 #### B-032 — Skill: hai nguồn + `source`/`kind` (M)
 - **Làm:** registry đọc `~/.aidev/skills` và `<repo>/.aidev/skills` (project thắng khi trùng tên); mỗi skill có `source: 'global'|'project'` và `kind: 'built-in'|'custom'|'draft'` (`built-in` = tên có trong `.seeded.json` và nội dung chưa sửa so với bản gốc). `SkillRegistry.list/get` nhận `projectPath?`.
@@ -477,6 +484,12 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** thêm `apps/web/src/pages/Harness.tsx`, `apps/web/src/lib/{harness,api,types}.ts`, `App.tsx`.
 - **Nghiệm thu:** fake mode: sau 2 session, bảng hiện đúng số lần chạy; bấm Test gate hiện kết quả.
 - **Test:** thêm `web/lib/harness.test.ts` (định dạng thống kê, sắp xếp).
+
+#### B-047b — `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy (S)
+- **Vì sao:** phát hiện ở B-047: trang Harness chỉ biết gate từ audit (D-99), nên gate chưa từng chạy không hiện, không biết builtin/script/runtime, và gate nội bộ (`plan`, `integrity`, `diff-size`, `verdict`) có nút Test vô nghĩa (404).
+- **Làm:** endpoint trả `{name, stage, kind: builtin|script, use|run, runtime, hasFixtures, scriptHash}` đọc gates.yaml từ thư mục làm việc (như D-102); trang Harness gộp với stats, hiện nguồn/runtime/fixture, ẩn nút Test cho gate nội bộ.
+- **File:** `apps/server/src/routes.ts`, `apps/web/src/{pages/Harness.tsx,lib/harness.ts,lib/api.ts,lib/types.ts}`.
+- **Test:** `server/app.test.ts`, `web/lib/harness.test.ts`.
 
 #### B-048 — Phản hồi nhanh sau mỗi lần sửa (`on: edit`) (M)
 - **Vì sao:** H5.

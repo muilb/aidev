@@ -30,7 +30,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
 | **M8** | Danh sách agent, review nhiều agent, GitHub Copilot (chỉ đọc), swimlane. | 4d (trừ Parallel/Join) | 7 |
 | **M9** | Hoàn thiện: token/ngân sách, phím tắt, đường dẫn, mobile. | 5 | 2 |
 
-Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
+Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 
 ## 3. Bảng tổng hợp
 
@@ -82,7 +82,8 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-044 | Gate: `lock:` có tên, `parallel: true`, cache theo `cache_key` | M5 | M | B-038, B-027 | todo |
 | B-045 | Tự kiểm tra gate trên fixture (runner + API) | M5 | M | B-039 | done |
 | B-046 | Thống kê gate từ audit: lịch sử, flaky, chưa từng fail | M5 | M | — | done |
-| B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | todo |
+| B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | done |
+| B-047b | `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy | M5 | S | B-047 | todo |
 | B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | todo |
 | B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | todo |
 | B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | todo |
@@ -483,6 +484,12 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** thêm `apps/web/src/pages/Harness.tsx`, `apps/web/src/lib/{harness,api,types}.ts`, `App.tsx`.
 - **Nghiệm thu:** fake mode: sau 2 session, bảng hiện đúng số lần chạy; bấm Test gate hiện kết quả.
 - **Test:** thêm `web/lib/harness.test.ts` (định dạng thống kê, sắp xếp).
+
+#### B-047b — `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy (S)
+- **Vì sao:** phát hiện ở B-047: trang Harness chỉ biết gate từ audit (D-99), nên gate chưa từng chạy không hiện, không biết builtin/script/runtime, và gate nội bộ (`plan`, `integrity`, `diff-size`, `verdict`) có nút Test vô nghĩa (404).
+- **Làm:** endpoint trả `{name, stage, kind: builtin|script, use|run, runtime, hasFixtures, scriptHash}` đọc gates.yaml từ thư mục làm việc (như D-102); trang Harness gộp với stats, hiện nguồn/runtime/fixture, ẩn nút Test cho gate nội bộ.
+- **File:** `apps/server/src/routes.ts`, `apps/web/src/{pages/Harness.tsx,lib/harness.ts,lib/api.ts,lib/types.ts}`.
+- **Test:** `server/app.test.ts`, `web/lib/harness.test.ts`.
 
 #### B-048 — Phản hồi nhanh sau mỗi lần sửa (`on: edit`) (M)
 - **Vì sao:** H5.

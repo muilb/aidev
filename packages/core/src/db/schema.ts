@@ -138,6 +138,10 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX proposals_task ON proposals(coordinator_task_id, id);
   `,
+  // 11: token budget (B-072): per-task cap on input + output tokens over all runs; NULL = the skill's, then the settings'.
+  `
+  ALTER TABLE tasks ADD COLUMN budget_cap INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

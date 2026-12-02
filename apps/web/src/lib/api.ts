@@ -80,6 +80,8 @@ export const api = {
     approvePlan: boolean;
     approvePR: boolean;
     maxIterations?: number | null;
+    /** B-072: token cap for this session. */
+    budgetCap?: number | null;
     implementer?: AgentChoicePayload;
     reviewer?: AgentChoicePayload;
     /** B-055: flow name; omitted = Auto (the Decider chooses). */
@@ -100,7 +102,7 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'allowFlowsWithoutReview' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'defaultBudgetCap' | 'allowFlowsWithoutReview' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
   models: () => request<ModelView[]>('/api/models'),
   checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
   summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),

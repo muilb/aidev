@@ -7,6 +7,7 @@ import { Inspector } from '../Inspector';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
+import { budgetBar, roleTokens } from '../lib/budget';
 import { buildStepper, totalTokens } from '../lib/stepper';
 import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
@@ -85,6 +86,17 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
       </div>
       {!isPlan && <p className="hint">Rejecting stops the session and keeps the branch and worktree.</p>}
     </div>
+  );
+}
+
+/** B-072: the token cap as a bar (`<progress>`) with "used / cap". */
+function BudgetMeter({ used, cap }: { used: number; cap: number | null | undefined }) {
+  const bar = budgetBar(used, cap);
+  if (!bar) return null;
+  return (
+    <span data-testid="task-budget" data-exhausted={bar.exhausted} data-near={bar.near}>
+      <span className="muted">Budget</span> <progress value={bar.pct} max={100} style={{ width: 80, verticalAlign: 'middle' }} /> <span className={bar.exhausted ? 'danger' : bar.near ? 'warn' : undefined}>{bar.text}</span>
+    </span>
   );
 }
 
@@ -204,8 +216,15 @@ export function TaskDetailPage() {
         {totalTokens(summary.data) > 0 && (
           <span data-testid="task-tokens">
             <span className="muted">Tokens</span> {formatTokens(totalTokens(summary.data))}
+            {roleTokens(summary.data?.tokens.byRole).map((r) => (
+              <span key={r.role} className="muted" data-testid={`task-tokens-${r.role}`}>
+                {' '}
+                · {r.role} {formatTokens(r.tokens)}
+              </span>
+            ))}
           </span>
         )}
+        {budgetBar(totalTokens(summary.data), t.effectiveBudgetCap) && <BudgetMeter used={totalTokens(summary.data)} cap={t.effectiveBudgetCap} />}
         <span>
           <span className="muted">Approvals</span> {[t.approvePlan && 'plan', t.approvePR && 'PR'].filter(Boolean).join(' + ') || 'automatic'}
         </span>
@@ -245,7 +264,7 @@ export function TaskDetailPage() {
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
-          <ResumePanel task={t} onResumed={task.reload} />
+          <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />
         </div>
       )}
       {model.warnings.length > 0 && (

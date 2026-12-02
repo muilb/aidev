@@ -130,6 +130,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   const saved = settings.get();
   const orchestrator = new Orchestrator(deps, {
     maxIterations: saved.defaultMaxIterations,
+    defaultBudgetCap: saved.defaultBudgetCap,
     // B-026: scheduler limits from Settings (defaults: 2 sessions, 1 per project, no per-provider cap).
     maxParallel: saved.maxParallel,
     maxPerProject: saved.maxPerProject,

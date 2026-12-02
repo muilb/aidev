@@ -26,6 +26,8 @@ export interface AppSettings {
   defaultReviewer: AgentDefault;
   /** App-wide default for `max_iterations` (D-23: task > gates.yaml > this). */
   defaultMaxIterations: number;
+  /** App-wide token cap (input + output, B-072; task > skill > this); null = no limit (default). */
+  defaultBudgetCap: number | null;
   /** Models the user turned on or added by hand (B-008). The catalog in models.ts is only a suggestion list. */
   enabledModels: { provider: AgentProviderId; model: string }[];
   /** Extra G0 denylist entries: case-insensitive regular expression sources. */
@@ -42,6 +44,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultMaxIterations: 5,
+  defaultBudgetCap: null,
   denylist: [],
   enabledModels: [],
   defaultImplementer: { provider: 'claude' },
@@ -131,6 +134,11 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     }
     out.defaultMaxIterations = n;
   }
+  if (p.defaultBudgetCap !== undefined) {
+    const n = p.defaultBudgetCap;
+    if (n !== null && (typeof n !== 'number' || !Number.isInteger(n) || n < 1)) return { error: 'defaultBudgetCap must be null (no limit) or an integer >= 1 (tokens)' };
+    out.defaultBudgetCap = n;
+  }
   for (const key of ['defaultImplementer', 'defaultReviewer'] as const) {
     if (p[key] === undefined) continue;
     const r = parseAgentDefault(p[key], key);
@@ -213,6 +221,7 @@ export class SettingsStore {
       try {
         const v: unknown = JSON.parse(r.value);
         if (r.key === 'defaultMaxIterations' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultMaxIterations = v;
+        if (r.key === 'defaultBudgetCap' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultBudgetCap = v;
         if (r.key === 'defaultImplementer' || r.key === 'defaultReviewer') {
           const parsed = parseAgentDefault(v, r.key);
           // Q15: a non-Claude implementer saved before B-006 is ignored (Claude, without its model/effort).

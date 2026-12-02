@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
 import { api } from '../lib/api';
+import { parseBudgetCap } from '../lib/budget';
 import { agentFormDirty, changedAgentDefaults, EFFORT_OPTIONS, PROVIDER_LABEL, reviewerSourceNote, toAgentForm, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
 import { checkAllLabel, checkAllWarning, checkedText, modelKey, modelsFor, STATUS_LABEL, STATUS_TONE, toggledEnabled, validateNewModel } from '../lib/models';
 import type { AuthStatus, ModelView, SettingsData } from '../lib/types';
@@ -293,6 +294,7 @@ export function SettingsPage() {
   const reviewer = meta.data?.reviewer;
   const REVIEWER_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude', fake: 'Fake (scripted)' };
   const [maxIter, setMaxIter] = useState('5');
+  const [budgetCap, setBudgetCap] = useState('');
   const [deny, setDeny] = useState('');
   const [noReview, setNoReview] = useState(false);
   const [impl, setImpl] = useState<AgentForm>(toAgentForm(undefined, 'claude'));
@@ -304,6 +306,7 @@ export function SettingsPage() {
   useEffect(() => {
     if (settings.data) {
       setMaxIter(String(settings.data.defaultMaxIterations));
+      setBudgetCap(settings.data.defaultBudgetCap ? String(settings.data.defaultBudgetCap) : '');
       setDeny(settings.data.denylist.join('\n'));
       setNoReview(!!settings.data.allowFlowsWithoutReview);
       setImpl(toAgentForm(settings.data.defaultImplementer, 'claude'));
@@ -317,8 +320,11 @@ export function SettingsPage() {
     setError(undefined);
     setSaved(false);
     try {
+      const cap = parseBudgetCap(budgetCap, 0);
+      if (cap.error) throw new Error(cap.error);
       await api.saveSettings({
         defaultMaxIterations: Number(maxIter),
+        defaultBudgetCap: cap.value ?? null,
         // Only the agent groups the user changed: an unchanged reviewer must keep following AIDEV_REVIEWER (B-006).
         ...changedAgentDefaults({ defaultImplementer: impl, defaultReviewer: rev }, settings.data),
         allowFlowsWithoutReview: noReview,
@@ -381,6 +387,11 @@ export function SettingsPage() {
           <span>Default max iterations</span>
           <input data-testid="setting-max-iterations" type="number" min={1} max={50} value={maxIter} onChange={(e) => setMaxIter(e.target.value)} required />
           <small className="muted">Used when a session and the repository's gates.yaml do not set a limit.</small>
+        </label>
+        <label className="narrow">
+          <span>Default token budget</span>
+          <input data-testid="setting-budget-cap" type="text" inputMode="numeric" value={budgetCap} onChange={(e) => setBudgetCap(e.target.value)} placeholder="empty = no limit (e.g. 500k)" />
+          <small className="muted">Input + output tokens of a whole session. Used when neither the session nor its skill sets one. A session that reaches it stops between agent turns and can be resumed with a higher budget.</small>
         </label>
         <label className="check">
           <input data-testid="setting-allow-no-review" type="checkbox" checked={noReview} onChange={(e) => setNoReview(e.target.checked)} />

@@ -22,6 +22,10 @@ export interface Task {
   approvePlan: boolean;
   approvePR: boolean;
   maxIterations: number | null;
+  /** B-072: token cap set on the session itself; null = the skill's, then Settings'. */
+  budgetCap?: number | null;
+  /** B-072: the cap in force (task > skill > Settings); null = no limit. */
+  effectiveBudgetCap?: number | null;
   state: string;
   iteration: number;
   endReason: string | null;
@@ -212,6 +216,8 @@ export interface SettingsData {
   defaultImplementerSaved?: boolean;
   defaultReviewerSaved?: boolean;
   defaultMaxIterations: number;
+  /** B-072: app-wide token cap (input + output); null = no limit. */
+  defaultBudgetCap?: number | null;
   /** D-121c: accept flows with `review: none` (default off). */
   allowFlowsWithoutReview?: boolean;
   /** D-104: models the user switched on (replaced as a whole on PUT). */

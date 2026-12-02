@@ -42,15 +42,15 @@ export function NeedsYouItem({ task, kind, onDone }: { task: Task & SessionRow; 
           round {roundsText(task)}
         </span>
       </div>
-      {kind === 'resume' && (
+      {(kind === 'resume' || kind === 'budget') && (
         <div className="needs-body">
           <span className="muted small">{reasonLabel(task.endReason) || truncate(task.endDetail ?? '', 140)}</span>
           <Link className="btn small-btn" to={`/tasks/${task.id}`} data-testid="needs-open">
-            Open to resume
+            {kind === 'budget' ? 'Open to raise the budget' : 'Open to resume'}
           </Link>
         </div>
       )}
-      {kind !== 'resume' && (
+      {kind !== 'resume' && kind !== 'budget' && (
         <div className="needs-body">
           {isPlan && (
             <details className="needs-plan">

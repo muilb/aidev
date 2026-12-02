@@ -23,6 +23,8 @@ export interface Task {
   approvePR: boolean;
   /** Per-task override; null → gates.yaml `loop.max_iterations` → orchestrator default. */
   maxIterations: number | null;
+  /** B-072: token cap (input + output, all runs); null → skill `budgetCap` → settings `defaultBudgetCap` → none. */
+  budgetCap: number | null;
   state: TaskState;
   iteration: number;
   endReason: EndReason | null;
@@ -69,6 +71,7 @@ export interface NewTaskInput {
   approvePlan?: boolean;
   approvePR?: boolean;
   maxIterations?: number | null;
+  budgetCap?: number | null;
   implementerProvider?: string | null;
   implementerModel?: string | null;
   implementerEffort?: string | null;
@@ -95,6 +98,8 @@ export type TaskPatch = Partial<
     | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'
     // Raised cap given with a resume (B-020).
     | 'maxIterations'
+    // Token cap given at creation or raised with a resume (B-072).
+    | 'budgetCap'
     // Flow the Decider chose at run start (B-054).
     | 'flow'
   >
@@ -115,6 +120,7 @@ interface TaskRow {
   approve_plan: number;
   approve_pr: number;
   max_iterations: number | null;
+  budget_cap: number | null;
   state: string;
   iteration: number;
   end_reason: string | null;
@@ -153,6 +159,7 @@ function toTask(r: TaskRow): Task {
     approvePlan: r.approve_plan === 1,
     approvePR: r.approve_pr === 1,
     maxIterations: r.max_iterations,
+    budgetCap: r.budget_cap,
     state: r.state as TaskState,
     iteration: r.iteration,
     endReason: r.end_reason as EndReason | null,
@@ -185,7 +192,7 @@ function toTask(r: TaskRow): Task {
  * Every `tasks` column except `gate_baseline`, which can be large (a hash per worktree file) and is
  * only read through TaskStore.getGateBaseline().
  */
-const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
+const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations, budget_cap,
   state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
   implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
   implementer_session_id, base_ref, forked_from, fork_point, flow, flow_def, parent_task_id, kind, created_at, updated_at`;
@@ -204,6 +211,7 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   implementerSessionId: 'implementer_session_id',
   baseRef: 'base_ref',
   maxIterations: 'max_iterations',
+  budgetCap: 'budget_cap',
   reviewerProvider: 'reviewer_provider',
   reviewerModel: 'reviewer_model',
   reviewerEffort: 'reviewer_effort',
@@ -256,10 +264,10 @@ export class TaskStore {
     const seqRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM tasks').get() as { next: number };
     this.db
       .prepare(
-        `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
+        `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations, budget_cap,
            implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
            forked_from, fork_point, flow, flow_def, parent_task_id, kind, state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -270,6 +278,7 @@ export class TaskStore {
         input.approvePlan ? 1 : 0,
         input.approvePR ? 1 : 0,
         input.maxIterations ?? null,
+        input.budgetCap ?? null,
         input.implementerProvider ?? null,
         input.implementerModel ?? null,
         input.implementerEffort ?? null,

@@ -41,6 +41,8 @@ export type OrchestratorEventBody =
       approvePlan: boolean;
       approvePR: boolean;
       maxIterations: number | null;
+      /** Token cap given at creation (B-072); absent when none. */
+      budgetCap?: number;
       /** Only present when the task chose an agent setting (B-007). */
       implementer?: AgentChoice;
       reviewer?: AgentChoice;
@@ -64,6 +66,8 @@ export type OrchestratorEventBody =
       note?: string;
       /** New iteration cap given with the resume (B-020). */
       maxIterations?: number;
+      /** New token cap given with the resume (B-072). */
+      budgetCap?: number;
     }
   /** A task was created by forking another (B-023): `from` = source task id, `sha` = the commit its worktree starts from. */
   | { type: 'task_forked'; taskId: string; from: string; fromSeq: number | null; sha: string }

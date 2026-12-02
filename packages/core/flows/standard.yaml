@@ -1,0 +1,68 @@
+# Built-in flow `standard` = the SPEC §4 state machine (B-049, D-121d).
+#
+#   PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL] → IMPLEMENTING → G1 → G2
+#   → REVIEWING → G3 → G4 → [AWAITING_PR_APPROVAL] → PR_CREATED
+#
+# Every failure after IMPLEMENTING loops back to `implement` with the failing step's findings.
+# Gate names: `quick`/`full` = the gates.yaml groups (g1 also runs the skill's extraGates);
+# `integrity`, `plan`, `verdict`, `diff-size` are the orchestrator's built-in gates.
+#
+# NOT expressed in this file — behaviour tied to the step kind in the interpreter (B-051), which
+# must keep it exactly (acceptance: test/eventSequence.test.ts snapshot unchanged, D-120):
+#   - approval steps pause only when the task enables approvePlan / approvePR; otherwise they
+#     auto-approve. Rejecting the plan re-plans with the comment and is not a round (D-24);
+#     rejecting the PR ends STOPPED `pr_rejected`.
+#   - a failed G_PLAN ends the task FAILED `plan_gate_failed`; it never re-plans (D-22).
+#   - a round = one entry into `implement`; on a failed round check "stuck" (D-09; same step's
+#     findings twice in a row, D-121a) before max_iterations (D-24). This flow sets no
+#     max_iterations, so gates.yaml `loop` / settings apply.
+#   - empty committed diff after implement → failed round "no changes were made"; gates and review
+#     are skipped (D-84).
+#   - an env_error result re-runs the whole stage, at most 2 times, and is not a round (D-21, D-03).
+#   - worktree restore once per round: after g2, or after g1 when g1 fails (D-91).
+#   - VERIFYING_FINDINGS runs before `review` when the previous review left open findings;
+#     unresolved ones go back to `implement` and count as a round (D-25, D-05). A G4 failure
+#     clears the open review findings.
+#   - unparsable reviewer JSON → retry once, then FAILED (SPEC §4); a "fail" verdict without
+#     findings gets a synthetic major finding before G3 (D-36).
+#   - resume from a failed step and its checks (D-114, D-116).
+name: standard
+description: Plan, implement, gates, model review, then PR (SPEC §4)
+steps:
+  - id: plan
+    kind: plan
+  - id: plan-gate
+    kind: gate
+    gates: [plan]
+    on_fail: fail
+  - id: approve-plan
+    kind: approval
+    point: plan
+  - id: implement
+    kind: implement
+  - id: g1
+    kind: gate
+    stage: g1
+    gates: [quick, integrity]
+    on_fail: implement
+  - id: g2
+    kind: gate
+    stage: g2
+    gates: [full]
+    on_fail: implement
+  - id: review
+    kind: review
+    on_fail: implement
+  - id: verdict
+    kind: gate
+    gates: [verdict]
+    on_fail: implement
+  - id: diff-size
+    kind: gate
+    gates: [diff-size]
+    on_fail: implement
+  - id: approve-pr
+    kind: approval
+    point: pr
+  - id: pr
+    kind: pr

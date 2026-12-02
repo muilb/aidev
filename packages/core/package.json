@@ -14,7 +14,8 @@
   "files": [
     "dist",
     "skills",
-    "gates-py"
+    "gates-py",
+    "flows"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-129**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-130**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -68,8 +68,8 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-030 | Web: trang Sessions có "Needs you", bộ lọc, thông báo trình duyệt | M3 | M | B-015, B-029 | done |
 | B-031 | Skill: schema mở rộng + thứ tự Settings → Skill → Session | M4 | M | B-007 | done |
 | B-032 | Skill: hai nguồn (global, project) + `source`/`kind` | M4 | M | B-031 | done |
-| B-033 | API CRUD skill (ghi nguyên tử, lỗi theo trường) | M4 | M | B-032 | todo |
-| B-034 | Skill dry-run + thống kê theo skill | M4 | S | B-033 | todo |
+| B-033 | API CRUD skill (ghi nguyên tử, lỗi theo trường) | M4 | M | B-032 | done |
+| B-034 | Skill dry-run + thống kê theo skill | M4 | S | B-033 | done |
 | B-035 | G0 ép `tools.writeAllow` của skill | M4 | M | B-031 | todo |
 | B-036 | Web: màn hình Skills (danh sách + form) | M4 | M | B-033 | todo |
 | B-037 | Web: Skills chế độ YAML, Duplicate, Dry-run; thẻ skill ở New session | M4 | M | B-034, B-036 | todo |

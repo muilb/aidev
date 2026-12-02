@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { aidevHome } from '../paths.js';
-import type { BaseAdvance, DiffResult, FileStat, RebaseResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
+import type { BaseProbe, DiffResult, FileStat, RebaseResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
 import {
   NETWORK_TIMEOUT_MS,
   WorkspaceError,
@@ -230,50 +230,72 @@ export class GitWorkspace implements Workspace {
     return note ? { kind: 'compare', url, note } : { kind: 'compare', url };
   }
 
-  /** B-059: the furthest-ahead tip of the base branch (local or remote-tracking) when it moved forward past baseRef. */
-  async baseAdvanced(handle: WorkspaceHandle, opts: WorkspaceCallOptions & { branch?: string } = {}): Promise<BaseAdvance | null> {
+  /**
+   * B-059: fetch the base branch from the remote into `refs/aidev/sync/<taskId>` (a ref only the harness names; the
+   * agent cannot write refs, G0), read the fetched tip, remove the ref, and compare. Local `refs/heads/<base>` and
+   * remote-tracking refs are never read (the agent's worktree shares them). Errors are returned, not thrown.
+   */
+  async baseAdvanced(handle: WorkspaceHandle, opts: WorkspaceCallOptions & { branch?: string } = {}): Promise<BaseProbe> {
     const { signal } = opts;
     const branch = opts.branch ?? handle.baseBranch;
-    if (!branch || !SAFE_BRANCH.test(branch)) return null;
-    const remote = await this.remoteName(handle.cwd, signal).catch(() => null);
-    const refs = [`refs/heads/${branch}`, ...(remote ? [`refs/remotes/${remote}/${branch}`] : [])];
-    let best: string | undefined;
-    for (const ref of refs) {
-      const r = await exec('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], handle.cwd, { signal });
-      signal?.throwIfAborted();
-      const sha = r.code === 0 ? r.stdout.trim() : '';
-      if (!sha || sha === best) continue;
-      if (!(await this.isAncestor(handle.cwd, handle.baseRef, sha, signal))) continue; // not a forward move
-      if (best === undefined || (await this.isAncestor(handle.cwd, best, sha, signal))) best = sha;
-    }
-    if (!best || best === handle.baseRef) return null;
-    if (await this.isAncestor(handle.cwd, best, 'HEAD', signal)) return null; // already part of the task branch
-    return { from: handle.baseRef, to: best, branch };
-  }
-
-  /** B-059: fetch the base branch into its remote-tracking ref. No remote → `{fetched: false}`; errors are returned. */
-  async fetchBase(handle: WorkspaceHandle, opts: WorkspaceCallOptions & { branch?: string } = {}): Promise<{ fetched: boolean; error?: string }> {
-    const { signal } = opts;
-    const branch = opts.branch ?? handle.baseBranch;
-    if (!branch || !SAFE_BRANCH.test(branch)) return { fetched: false };
+    if (!branch || !SAFE_BRANCH.test(branch)) return { advanced: false, reason: 'unknown_branch', detail: branch ? `unsafe branch name: ${branch}` : 'the task has no base branch' };
     let remote: string | null;
     try {
       remote = await this.remoteName(handle.cwd, signal);
     } catch (e) {
-      return { fetched: false, error: e instanceof Error ? e.message : String(e) };
+      signal?.throwIfAborted();
+      return { advanced: false, reason: 'fetch_failed', detail: e instanceof Error ? e.message : String(e) };
     }
-    if (!remote) return { fetched: false };
-    const r = await exec('git', ['fetch', '--no-tags', '--', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], handle.cwd, {
+    if (!remote) return { advanced: false, reason: 'no_remote', detail: 'the repository has no remote; local refs are not trusted as a new base' };
+    const ref = `refs/aidev/sync/${handle.taskId}`;
+    const r = await exec('git', ['fetch', '--no-tags', '--', remote, `+refs/heads/${branch}:${ref}`], handle.cwd, {
       signal,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
     signal?.throwIfAborted();
-    return r.code === 0 ? { fetched: true } : { fetched: false, error: r.stderr.trim().split('\n').slice(-3).join(' ') || `git fetch exited ${r.code}` };
+    let sha = '';
+    try {
+      if (r.code !== 0) {
+        const msg = r.stderr.trim().split('\n').slice(-3).join(' ') || `git fetch exited ${r.code}`;
+        return { advanced: false, reason: /couldn't find remote ref/i.test(r.stderr) ? 'unknown_branch' : 'fetch_failed', detail: msg };
+      }
+      const v = await exec('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], handle.cwd, { signal });
+      sha = v.code === 0 ? v.stdout.trim() : '';
+    } finally {
+      await exec('git', ['update-ref', '-d', ref], handle.cwd, {});
+    }
+    signal?.throwIfAborted();
+    if (!sha) return { advanced: false, reason: 'unknown_branch', detail: `${remote} has no branch ${branch}` };
+    const fwd = await this.checkForward(handle, sha, { signal });
+    if (fwd !== 'ok') return { advanced: false, reason: fwd === 'diverged' ? 'diverged' : 'up_to_date' };
+    return { advanced: true, from: handle.baseRef, to: sha, branch };
+  }
+
+  async checkForward(handle: WorkspaceHandle, to: string, opts: WorkspaceCallOptions = {}): Promise<'ok' | 'up_to_date' | 'diverged' | 'unknown_commit'> {
+    const { signal } = opts;
+    const v = await exec('git', ['rev-parse', '--verify', '--quiet', `${to}^{commit}`], handle.cwd, { signal });
+    signal?.throwIfAborted();
+    const sha = v.code === 0 ? v.stdout.trim() : '';
+    if (!sha) return 'unknown_commit';
+    if (!(await this.isAncestor(handle.cwd, handle.baseRef, sha, signal))) return 'diverged';
+    if (sha === handle.baseRef || (await this.isAncestor(handle.cwd, sha, 'HEAD', signal))) return 'up_to_date';
+    return 'ok';
+  }
+
+  async containsCommit(handle: WorkspaceHandle, sha: string, opts: WorkspaceCallOptions = {}): Promise<boolean> {
+    return this.isAncestor(handle.cwd, sha, 'HEAD', opts.signal);
+  }
+
+  async filesBetween(handle: WorkspaceHandle, from: string, to: string, opts: WorkspaceCallOptions = {}): Promise<string[]> {
+    const out = await git(handle.cwd, ['diff', '--name-only', '--no-renames', '-z', from, to, '--'], { signal: opts.signal });
+    return [...new Set(out.split('\0').filter(Boolean))].sort();
   }
 
   /**
    * B-059: `git rebase --onto <onto> <baseRef>` on the task branch, run by the harness with hooks disabled. A failed
-   * rebase is always aborted (worktree and HEAD back as they were); conflicting paths are returned.
+   * rebase is always aborted (worktree and HEAD back as they were); conflicting paths are returned. A rebase that
+   * failed without conflicts and never started (no rebase in progress, HEAD unchanged — e.g. an untracked ignored file
+   * the new base would overwrite) returns git's own message; anything else is a WorkspaceError.
    */
   async rebase(handle: WorkspaceHandle, onto: string, opts: WorkspaceCallOptions = {}): Promise<RebaseResult> {
     const { signal } = opts;
@@ -289,12 +311,16 @@ export class GitWorkspace implements Workspace {
     if (r.code !== 0) {
       const unmerged = await exec('git', ['diff', '--name-only', '--diff-filter=U', '-z'], handle.cwd, { signal });
       const files = unmerged.stdout.split('\0').filter(Boolean).sort();
-      const abort = await exec('git', ['-c', 'core.hooksPath=/dev/null', 'rebase', '--abort'], handle.cwd, {});
+      const abort = (await this.rebaseInProgress(handle.cwd)) ? await exec('git', ['-c', 'core.hooksPath=/dev/null', 'rebase', '--abort'], handle.cwd, {}) : undefined;
       const after = (await exec('git', ['rev-parse', 'HEAD'], handle.cwd, {})).stdout.trim();
+      const onBranch = (await exec('git', ['symbolic-ref', '-q', 'HEAD'], handle.cwd, {})).stdout.trim() === `refs/heads/${handle.branch}`;
       signal?.throwIfAborted();
-      if (abort.code !== 0 || after !== before) throw new WorkspaceError(`rebase failed and could not be aborted cleanly: ${abort.stderr.trim() || r.stderr.trim()}`);
-      if (files.length === 0) throw new WorkspaceError(`rebase failed: ${r.stderr.trim()}`);
-      return { ok: false, conflict: true, files };
+      if ((abort && abort.code !== 0) || after !== before || !onBranch || (await this.rebaseInProgress(handle.cwd))) {
+        throw new WorkspaceError(`rebase failed and could not be aborted cleanly: ${abort?.stderr.trim() || r.stderr.trim()}`);
+      }
+      if (files.length > 0) return { ok: false, conflict: true, files };
+      // No conflict and nothing to abort: git refused to start; its own message says why.
+      return { ok: false, conflict: false, files: [], error: r.stderr.trim() || r.stdout.trim() || `git rebase exited ${r.code}` };
     }
     const moved = { ...handle, baseRef: target };
     await this.assertOnBranch(moved, signal);
@@ -302,20 +328,50 @@ export class GitWorkspace implements Workspace {
     return { ok: true, newBaseRef: target, head: (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal })).trim() };
   }
 
-  /** B-059: a detached temporary worktree of `ref` (under `<home>/worktrees/.checkout-*`), removed after `fn`. */
+  /** A rebase is in progress in the worktree at `cwd` (`rebase-merge` / `rebase-apply` in its git dir). */
+  private async rebaseInProgress(cwd: string): Promise<boolean> {
+    for (const name of ['rebase-merge', 'rebase-apply']) {
+      const r = await exec('git', ['rev-parse', '--git-path', name], cwd, {});
+      if (r.code === 0 && r.stdout.trim() && existsSync(resolve(cwd, r.stdout.trim()))) return true;
+    }
+    return false;
+  }
+
+  /** Repos whose orphaned `.checkout-*` worktrees (a crash during withCheckout) were cleaned up in this process. */
+  private readonly prunedCheckouts = new Set<string>();
+  /** withCheckout directories in use right now (never removed by that cleanup). */
+  private readonly activeCheckouts = new Set<string>();
+
+  /**
+   * B-059: a detached temporary worktree of `ref` (under `<home>/worktrees/.checkout-*`), removed after `fn`. The first
+   * call for a repo after start removes orphaned `.checkout-*` directories and prunes their worktree entries.
+   */
   async withCheckout<T>(handle: WorkspaceHandle, ref: string, fn: (cwd: string) => Promise<T>, opts: WorkspaceCallOptions = {}): Promise<T> {
     const { signal } = opts;
     const root = join(this.home, 'worktrees');
     mkdirSync(root, { recursive: true });
+    if (!this.prunedCheckouts.has(handle.repoPath)) {
+      this.prunedCheckouts.add(handle.repoPath);
+      for (const name of readdirSync(root)) {
+        const dir = join(root, name);
+        if (name.startsWith('.checkout-') && !this.activeCheckouts.has(dir)) rmSync(dir, { recursive: true, force: true });
+      }
+      await exec('git', ['worktree', 'prune'], handle.repoPath, {});
+    }
     const dir = mkdtempSync(join(root, `.checkout-${handle.taskId}-`));
-    rmSync(dir, { recursive: true, force: true }); // `worktree add` wants a path that does not exist
-    const sha = (await git(handle.repoPath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { signal })).trim();
-    await this.retrying(signal, () => git(handle.repoPath, ['worktree', 'add', '--detach', dir, sha], { signal }));
+    this.activeCheckouts.add(dir);
     try {
-      return await fn(dir);
+      rmSync(dir, { recursive: true, force: true }); // `worktree add` wants a path that does not exist
+      const sha = (await git(handle.repoPath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { signal })).trim();
+      await this.retrying(signal, () => git(handle.repoPath, ['worktree', 'add', '--detach', dir, sha], { signal }));
+      try {
+        return await fn(dir);
+      } finally {
+        await exec('git', ['worktree', 'remove', '--force', dir], handle.repoPath, {});
+      }
     } finally {
-      await exec('git', ['worktree', 'remove', '--force', dir], handle.repoPath, {});
       rmSync(dir, { recursive: true, force: true });
+      this.activeCheckouts.delete(dir);
     }
   }
 

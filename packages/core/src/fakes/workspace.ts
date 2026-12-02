@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { join, relative, sep } from 'node:path';
-import type { BaseAdvance, DiffResult, PullRequestResult, RebaseResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from '../workspace/types.js';
+import type { BaseProbe, BaseSyncReason, DiffResult, PullRequestResult, RebaseResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from '../workspace/types.js';
 
 export interface FakeWorkspaceOptions {
   /** Each task gets `<rootDir>/<taskId>` as its cwd (created on demand). */
@@ -154,7 +154,10 @@ export class FakeWorkspace implements Workspace {
     return { discarded };
   }
 
-  /** B-059 test hook: the base of `taskId` moves forward with `changes` (null = delete). Returns the new tip's sha. */
+  /**
+   * B-059 test hook: the base of `taskId` moves forward with `changes` (null = delete) — on "the remote": baseAdvanced
+   * only ever sees tips made here. Returns the new tip's sha.
+   */
   advanceBase(taskId: string, changes: Record<string, string | null>): string {
     const prev = this.tips.get(taskId)?.files ?? this.bases.get(taskId) ?? new Map<string, string>();
     const files = new Map(prev);
@@ -164,24 +167,49 @@ export class FakeWorkspace implements Workspace {
     }
     const sha = `fakebase${++this.tipCount}`;
     this.tips.set(taskId, { sha, files });
+    this.baseSnaps.set(sha, files);
     return sha;
   }
 
   private readonly tips = new Map<string, { sha: string; files: Map<string, string> }>();
+  /** Files of every base commit made by advanceBase, by sha. */
+  private readonly baseSnaps = new Map<string, Map<string, string>>();
+  /** Base commits a task branch was rebased onto (so they are contained in its HEAD). */
+  private readonly contained = new Map<string, Set<string>>();
   private tipCount = 0;
   /** Rebases done (B-059), in call order. */
-  readonly rebases: { taskId: string; onto: string; conflict?: string[] }[] = [];
+  readonly rebases: { taskId: string; onto: string; conflict?: string[]; error?: string }[] = [];
+  /** B-059 test hook: the next rebase fails with this git message, without conflicts and without starting. */
+  nextRebaseError?: string;
+  /** B-059 test hook: reason returned by baseAdvanced instead of looking at the tips (e.g. `no_remote`). */
+  probeOverride?: { reason: BaseSyncReason; detail?: string };
 
-  async baseAdvanced(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseAdvance | null> {
+  async baseAdvanced(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseProbe> {
     this.signals.push({ method: 'baseAdvanced', signal: opts?.signal });
+    if (this.probeOverride) return { advanced: false, ...this.probeOverride };
     const tip = this.tips.get(handle.taskId);
-    if (!tip || tip.sha === handle.baseRef) return null;
-    return { from: handle.baseRef, to: tip.sha, branch: opts?.branch ?? handle.baseBranch ?? 'main' };
+    if (!tip) return { advanced: false, reason: 'up_to_date' };
+    const fwd = await this.checkForward(handle, tip.sha);
+    if (fwd !== 'ok') return { advanced: false, reason: fwd === 'diverged' ? 'diverged' : 'up_to_date' };
+    return { advanced: true, from: handle.baseRef, to: tip.sha, branch: opts?.branch ?? handle.baseBranch ?? 'main' };
   }
 
-  async fetchBase(_handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<{ fetched: boolean; error?: string }> {
-    this.signals.push({ method: 'fetchBase', signal: opts?.signal });
-    return { fetched: false };
+  async checkForward(handle: WorkspaceHandle, to: string, opts?: WorkspaceCallOptions): Promise<'ok' | 'up_to_date' | 'diverged' | 'unknown_commit'> {
+    this.signals.push({ method: 'checkForward', signal: opts?.signal });
+    if (to === handle.baseRef || (await this.containsCommit(handle, to))) return 'up_to_date';
+    return this.tips.get(handle.taskId)?.sha === to ? 'ok' : 'unknown_commit';
+  }
+
+  async containsCommit(handle: WorkspaceHandle, sha: string, opts?: WorkspaceCallOptions): Promise<boolean> {
+    this.signals.push({ method: 'containsCommit', signal: opts?.signal });
+    return sha === 'fake-base' || this.contained.get(handle.taskId)?.has(sha) === true || this.commits.some((c) => c.taskId === handle.taskId && c.sha === sha);
+  }
+
+  async filesBetween(handle: WorkspaceHandle, from: string, to: string, opts?: WorkspaceCallOptions): Promise<string[]> {
+    this.signals.push({ method: 'filesBetween', signal: opts?.signal });
+    const a = this.baseSnaps.get(from) ?? this.bases.get(handle.taskId) ?? new Map<string, string>();
+    const b = this.baseSnaps.get(to) ?? new Map<string, string>();
+    return [...new Set([...a.keys(), ...b.keys()])].filter((f) => a.get(f) !== b.get(f)).sort();
   }
 
   /** Files the task changed vs its base are replayed on the new base; a file both changed differently is a conflict. */
@@ -189,6 +217,12 @@ export class FakeWorkspace implements Workspace {
     this.signals.push({ method: 'rebase', signal: opts?.signal });
     const tip = this.tips.get(handle.taskId);
     if (!tip || tip.sha !== onto) throw new Error(`unknown base ${onto}`);
+    if (this.nextRebaseError !== undefined) {
+      const error = this.nextRebaseError;
+      this.nextRebaseError = undefined;
+      this.rebases.push({ taskId: handle.taskId, onto, error });
+      return { ok: false, conflict: false, files: [], error };
+    }
     const base = this.bases.get(handle.taskId) ?? new Map<string, string>();
     const mine = this.committed.get(handle.taskId) ?? new Map<string, string>();
     const touched = [...new Set([...base.keys(), ...mine.keys()])].filter((f) => base.get(f) !== mine.get(f));
@@ -208,6 +242,8 @@ export class FakeWorkspace implements Workspace {
     const sha = `fakesha${this.commits.length + 1}`;
     this.commits.push({ taskId: handle.taskId, message: `rebase onto ${onto}`, sha });
     this.rebases.push({ taskId: handle.taskId, onto });
+    if (!this.contained.has(handle.taskId)) this.contained.set(handle.taskId, new Set());
+    this.contained.get(handle.taskId)!.add(onto);
     return { ok: true, newBaseRef: onto, head: sha };
   }
 

@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-108**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-111**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -42,10 +42,10 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-004 | Web: thẻ lỗi có hành động (model/auth/quota) + "New session with same settings" | M1 | M | B-003 | done |
 | B-005 | Migration 3: cột agent theo task, orchestrator truyền model mỗi lượt | M1 | M | B-001 | done |
 | B-006 | Chọn provider theo task (registry), `AIDEV_REVIEWER` thành mặc định | M1 | M | B-005 | done |
-| B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | todo |
+| B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | done |
 | B-008 | Danh mục model + `GET /api/models` + `enabledModels` | M1 | M | B-002 | done |
-| B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | todo |
-| B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | todo |
+| B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | done |
+| B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | done |
 | B-011 | Web: màn hình Models & settings | M1 | M | B-008, B-010 | todo |
 | B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | todo |
 | B-013 | `lib/timeline.ts`: gom event thành turn | M2 | M | — | done |
@@ -75,7 +75,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-037 | Web: Skills chế độ YAML, Duplicate, Dry-run; thẻ skill ở New session | M4 | M | B-034, B-036 | todo |
 | B-038 | Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` ở output | M5 | M | — | done |
 | B-039 | Gate `runtime: python \| node \| binary \| shell` | M5 | M | — | done |
-| B-040 | Helper `aidev_gate.py` (chỉ thư viện chuẩn) | M5 | M | B-038, B-039 | todo |
+| B-040 | Helper `aidev_gate.py` (chỉ thư viện chuẩn) | M5 | M | B-038, B-039 | done |
 | B-041 | `use: builtin/<name>` + gate `scope` | M5 | M | B-040 | todo |
 | B-042 | Gate có sẵn: `expect-fail`/`expect-pass`, `deps-changed` | M5 | M | B-041 | todo |
 | B-043 | Gate có sẵn: `secrets`, `md-links`, `todo-left` | M5 | M | B-041 | todo |

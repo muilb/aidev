@@ -22,7 +22,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './origin.js';
-import { createProviders, defaultReviewerProvider, parseFakeMode, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
+import { ModelChecker } from './modelCheck.js';
+import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
 import type { SseConnection } from './sse.js';
@@ -46,6 +47,8 @@ export interface AppOptions {
   port?: number;
   /** The Vite dev server port that may call the API. Default AIDEV_DEV_PORT or 5173. */
   devPort?: number;
+  /** Test hook: clock for the model-check cache (B-010). */
+  now?: () => number;
 }
 
 export interface AppContext {
@@ -56,6 +59,8 @@ export interface AppContext {
   audit: AuditLog;
   skills: FileSkillRegistry;
   settings: SettingsStore;
+  /** Model access checks + 10-minute cache (B-010). */
+  modelCheck: ModelChecker;
   fakeMode: FakeMode | null;
   /** The default reviewer (task without its own; B-006): 'codex' | 'claude', or 'fake' in fake mode. */
   readonly reviewer: ReviewerKind | 'fake';
@@ -93,6 +98,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     createProviders({
       fakeMode,
       fakeDelayMs: opts.fakeDelayMs ?? (env.AIDEV_FAKE_DELAY_MS && Number.isFinite(delayRaw) ? delayRaw : 300),
+      fakeUnavailableModels: parseFakeUnavailable(env.AIDEV_FAKE_UNAVAILABLE),
       settings,
       reviewer: reviewerKind,
     });
@@ -122,6 +128,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     audit,
     skills,
     settings,
+    modelCheck: new ModelChecker({
+      now: opts.now,
+      provider: (id) => providers.check?.(id) ?? (providers.resolve ? providers.resolve('reviewer', id) : providers.reviewer),
+    }),
     fakeMode: providers.fakeMode,
     // The effective default reviewer, read per request: a saved Settings default can change it (B-006).
     get reviewer(): ReviewerKind | 'fake' {

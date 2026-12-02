@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { implementerProviderError } from '@aidev/core';
 import { buildApp, type AppContext } from './app.js';
 import { isLocalRemote } from './workspace.js';
 
@@ -101,6 +102,44 @@ describe('server (fake mode)', () => {
 
   it('meta reports fake mode', async () => {
     expect(await getJson('/api/meta')).toMatchObject({ fake: true, fakeMode: 'pass' });
+  });
+
+  it('B-007: task implementer/reviewer are stored, validated and reported as effectiveAgents', async () => {
+    const projectId = await registerProject();
+    const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+    const create = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+
+    // Bad input: unknown provider, non-Claude implementer (B-006 message), bad effort.
+    expect((await create({ reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    const codexImpl = await create({ implementer: { provider: 'codex' } });
+    expect(codexImpl.statusCode).toBe(400);
+    expect(codexImpl.json().error ?? codexImpl.body).toContain(implementerProviderError('codex'));
+    expect((await create({ reviewer: { provider: 'codex', effort: 'bogus' } })).statusCode).toBe(400);
+
+    // Case 1: nothing saved, nothing chosen -> defaults (reviewer codex from the built-in).
+    const r1 = await create({});
+    expect(r1.statusCode).toBe(201);
+    expect(r1.json().task.effectiveAgents).toEqual({
+      implementer: { provider: 'claude', model: null, effort: null, source: { provider: 'default', model: 'default', effort: 'default' } },
+      reviewer: { provider: 'codex', model: null, effort: null, source: { provider: 'default', model: 'default', effort: 'default' } },
+    });
+
+    // Case 2: task values win and are readable via GET.
+    const r2 = await create({ implementer: { model: 'claude-x', effort: 'high' }, reviewer: { provider: 'codex', model: 'gpt-5.4', effort: 'low' } });
+    expect(r2.statusCode).toBe(201);
+    const id2 = r2.json().task.id as string;
+    const t2 = (await getJson(`/api/tasks/${id2}`)).task;
+    expect(t2.reviewerModel).toBe('gpt-5.4');
+    expect(t2.effectiveAgents.reviewer).toEqual({ provider: 'codex', model: 'gpt-5.4', effort: 'low', source: { provider: 'task', model: 'task', effort: 'task' } });
+    expect(t2.effectiveAgents.implementer).toMatchObject({ provider: 'claude', model: 'claude-x', effort: 'high', source: { provider: 'default', model: 'task', effort: 'task' } });
+
+    // Case 3: Settings default fills in only when its provider matches the effective one.
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 'gpt-5-codex', effort: 'medium' }, defaultImplementer: { provider: 'claude', model: 'claude-def' } })).statusCode).toBe(200);
+    const r3 = (await create({ reviewer: { model: 'gpt-5.4' } })).json().task.effectiveAgents;
+    expect(r3.reviewer).toEqual({ provider: 'codex', model: 'gpt-5.4', effort: 'medium', source: { provider: 'settings', model: 'task', effort: 'settings' } });
+    expect(r3.implementer).toMatchObject({ model: 'claude-def', source: { model: 'settings' } });
+    const r4 = (await create({ reviewer: { provider: 'claude' } })).json().task.effectiveAgents;
+    expect(r4.reviewer).toEqual({ provider: 'claude', model: null, effort: null, source: { provider: 'task', model: 'default', effort: 'default' } });
   });
 
   it('validates project paths and lists skills', async () => {

@@ -25,6 +25,13 @@ export interface UsageTotals {
  * with `type` as the audit type; the emitted copy carries `auditId` and `ts`
  * (usable as the SSE event id).
  */
+/** Per-task agent choice as stored on the task (null = not chosen). */
+export interface AgentChoice {
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
 export type OrchestratorEventBody =
   | {
       type: 'task_created';
@@ -34,6 +41,9 @@ export type OrchestratorEventBody =
       approvePlan: boolean;
       approvePR: boolean;
       maxIterations: number | null;
+      /** Only present when the task chose an agent setting (B-007). */
+      implementer?: AgentChoice;
+      reviewer?: AgentChoice;
     }
   | { type: 'task_state'; taskId: string; from: TaskState; to: TaskState; iteration: number; reason?: EndReason; detail?: string }
   /**

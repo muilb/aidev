@@ -230,6 +230,14 @@ describe('Orchestrator — other paths', () => {
     expect(prompts.every((e) => !('model' in (e.payload as object)))).toBe(true);
   });
 
+  it('task_created carries the per-task agent choice only when set (B-007)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const withAgents = await h.run({ reviewerProvider: 'codex', reviewerModel: 'rm' });
+    const created = ofType(h.events, 'task_created').find((e) => e.taskId === withAgents.id)!;
+    expect(created.reviewer).toEqual({ provider: 'codex', model: 'rm', effort: null });
+    expect('implementer' in created).toBe(false);
+  });
+
   it('persists base_ref, the implementer session id and the gate baseline (B-018)', async () => {
     h = createHarness({ provider: { phases: { plan: { ...PLAN, sessionId: 's-plan' }, implement: { ...IMPL, sessionId: 's-impl' } } }, reviewer: { phases: { review: { ...PASS, sessionId: 'r-1' } } } });
     const init = h.gates.init.bind(h.gates);
@@ -997,5 +1005,28 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     h.orchestrator.approvePR(t.id);
     await h.orchestrator.whenIdle();
     expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+  });
+});
+
+describe('Orchestrator — model_unavailable from the fake (B-009)', () => {
+  it('reviewer model the provider has no access to → FAILED/model_unavailable after plan, implement, G1, G2', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS }, unavailableModels: ['rm'] },
+    });
+    const task = await h.run({ reviewerModel: 'rm' });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(task.endDetail).toMatch(/^model: .*does not have access to model `rm`/);
+    expect(h.states(task.id)).toEqual(['CREATED', 'PLANNING', 'G_PLAN', 'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'FAILED']);
+    expect(h.gates.calls.map((c) => c.stage)).toEqual(['plan', 'g1', 'g2']);
+  });
+
+  it('a different reviewer model passes through to PR_CREATED', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS }, unavailableModels: ['rm'] },
+    });
+    const task = await h.run({ reviewerModel: 'other' });
+    expect(task.state).toBe('PR_CREATED');
   });
 });

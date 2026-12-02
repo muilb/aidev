@@ -7,6 +7,9 @@
  * A missing Python is an `env_error` with install instructions, never a `fail`.
  */
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { GateDefinition } from './types.js';
 
 /** A resolved program plus the argv that precedes the gate script. */
@@ -35,6 +38,24 @@ function works(file: string, probe: string[], env: NodeJS.ProcessEnv): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Directory of the `aidev_gate` helper (B-040, Q10). `src/gates/` and `dist/gates/` are both two levels
+ * below the package root, so the same relative path works from source and from a build.
+ * Undefined if the directory is missing (never throws).
+ */
+export function gatesPyDir(): string | undefined {
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'gates-py');
+  return existsSync(join(dir, 'aidev_gate.py')) ? dir : undefined;
+}
+
+/** `PYTHONPATH` for a python gate: the helper directory first, then any PYTHONPATH already set. */
+export function withGatesPyPath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const dir = gatesPyDir();
+  if (!dir) return env;
+  const existing = env.PYTHONPATH;
+  return { ...env, PYTHONPATH: existing ? `${dir}${delimiter}${existing}` : dir };
 }
 
 const cache = new Map<string, PythonLauncher | undefined>();
@@ -71,7 +92,7 @@ export async function resolveGateLaunch(
     case 'python': {
       const py = await resolvePython(env);
       if (!py) return { ok: false, summary: PYTHON_MISSING_MESSAGE };
-      return { ok: true, file: py.file, args: [...py.args, def.run, ...args], env: { ...env, PYTHONUTF8: env.PYTHONUTF8 ?? '1' } };
+      return { ok: true, file: py.file, args: [...py.args, def.run, ...args], env: withGatesPyPath({ ...env, PYTHONUTF8: env.PYTHONUTF8 ?? '1' }) };
     }
     default:
       return { ok: false, summary: `internal: runtime ${String(def.runtime)} is not launchable` };

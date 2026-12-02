@@ -1,15 +1,16 @@
-import { GateSelfTestError, GatesConfigError, getAuthStatuses, isTerminalState, selfTestGate, type OrchestratorEvent } from '@aidev/core';
+import { GateSelfTestError, GatesConfigError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type OrchestratorEvent } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
-import { listModels } from './models.js';
-import { validateSettingsPatch } from './settings.js';
+import { listModels, type ModelRef } from './models.js';
+import { defaultReviewerProvider } from './providers.js';
+import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
 import { buildSummary } from './summary.js';
-import { toTaskView } from './taskView.js';
+import { effectiveAgents, toTaskView } from './taskView.js';
 
 class HttpError extends Error {
   constructor(
@@ -33,6 +34,9 @@ const CreateTaskBody = z.object({
   approvePlan: z.boolean().optional(),
   approvePR: z.boolean().optional(),
   maxIterations: z.number().int().min(1).max(50).nullish(),
+  // B-007: per-task agents; validated by parseAgentDefault (same rules as Settings, D-101).
+  implementer: z.record(z.string(), z.unknown()).nullish(),
+  reviewer: z.record(z.string(), z.unknown()).nullish(),
 });
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
@@ -65,9 +69,26 @@ function intParam(v: unknown, def: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
-export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
-  const { orchestrator, projects, tasks, audit, skills, settings, db } = ctx;
+/** Validates a task's `implementer`/`reviewer` body; a missing provider is checked against the role's default. */
+function parseTaskAgent(v: Record<string, unknown> | null | undefined, field: 'implementer' | 'reviewer', fallback: string) {
+  if (!v) return { provider: null, model: null, effort: null };
+  const r = parseAgentDefault({ ...v, provider: v.provider ?? fallback }, field);
+  if (r.error) throw new HttpError(400, r.error);
+  if (field === 'implementer') {
+    const err = implementerProviderError(r.value!.provider);
+    if (err) throw new HttpError(400, err);
+  }
+  return {
+    provider: typeof v.provider === 'string' ? r.value!.provider : null,
+    model: r.value!.model ?? null,
+    effort: r.value!.effort ?? null,
+  };
+}
 
+export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
+  const { orchestrator, projects, tasks, audit, skills, settings, db, modelCheck } = ctx;
+
+  const agentCtx = { settings, env: ctx.env };
   const getTask = (id: string) => {
     const t = tasks.get(id);
     if (!t) throw new HttpError(404, 'task not found');
@@ -75,7 +96,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
   const view = async (id: string) => {
     const t = getTask(id);
-    return toTaskView(t, projects.get(t.projectId), orchestrator, settings.get().defaultMaxIterations);
+    return toTaskView(t, projects.get(t.projectId), orchestrator, settings.get().defaultMaxIterations, agentCtx);
   };
   const guarded = (fn: () => void): void => {
     try {
@@ -133,8 +154,26 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const list = tasks.list({ projectId: req.query.projectId || undefined }).reverse();
     const byId = new Map(projects.list().map((p) => [p.id, p]));
     const dflt = settings.get().defaultMaxIterations;
-    return { tasks: await Promise.all(list.map((t) => toTaskView(t, byId.get(t.projectId), orchestrator, dflt))) };
+    return { tasks: await Promise.all(list.map((t) => toTaskView(t, byId.get(t.projectId), orchestrator, dflt, agentCtx))) };
   });
+
+  const cachedStatus = (m: ModelRef) => {
+    const { status, checkedAt, error } = modelCheck.get(m);
+    return { status, checkedAt, ...(error ? { error } : {}) };
+  };
+
+  /** The first role whose effective model is cached `unavailable`, as the 422 body (B-010, D-108). */
+  const unavailableAgent = (sel: Record<string, string | null>) => {
+    const eff = effectiveAgents(sel as never, settings, ctx.env);
+    for (const role of ['implementer', 'reviewer'] as const) {
+      const { provider, model } = eff[role];
+      if (!model || modelCheck.get({ provider: provider as ModelRef['provider'], model }).status !== 'unavailable') continue;
+      const rows = listModels(settings.get(), cachedStatus).filter((m) => m.provider === provider && m.model !== model && m.status !== 'unavailable' && (m.status === 'available' || m.enabled));
+      rows.sort((a, b) => Number(b.status === 'available') - Number(a.status === 'available'));
+      return { error: `model "${model}" is not available for ${provider} (${role}); pick another model`, role, provider, model, suggestions: rows.map((m) => m.model) };
+    }
+    return null;
+  };
 
   app.post('/api/tasks', async (req, reply) => {
     const body = parseBody(CreateTaskBody, req.body);
@@ -142,6 +181,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
     if (skill && !(await skills.get(skill))) throw new HttpError(400, `unknown skill: ${skill}`);
+    const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
+    const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
+    // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
+    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort });
+    if (blocked) return reply.code(422).send(blocked);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const task = orchestrator.createTask({
       projectId: body.projectId,
@@ -150,6 +194,12 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       approvePlan: body.approvePlan ?? false,
       approvePR: body.approvePR ?? false,
       maxIterations: body.maxIterations ?? null,
+      implementerProvider: impl.provider,
+      implementerModel: impl.model,
+      implementerEffort: impl.effort,
+      reviewerProvider: rev.provider,
+      reviewerModel: rev.model,
+      reviewerEffort: rev.effort,
     });
     // Recorded right after creation (still synchronous, so before the task's first event).
     if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
@@ -310,7 +360,22 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     };
   };
   app.get('/api/settings', async () => settingsView());
-  app.get('/api/models', async () => listModels(settings.get()));
+  const modelRows = () => listModels(settings.get(), cachedStatus);
+  app.get('/api/models', async () => modelRows());
+  // B-010: user-triggered access check. Body `{provider, model}` = that one model; empty body = every enabled model.
+  app.post('/api/models/check', async (req) => {
+    const b = parseBody(z.object({ provider: z.string().nullish(), model: z.string().nullish() }), req.body);
+    let refs: ModelRef[];
+    if (b.provider || b.model) {
+      const r = parseAgentDefault({ provider: b.provider, model: b.model }, 'reviewer');
+      if (r.error || !r.value?.model) throw new HttpError(400, r.error ?? 'provider and model are both required to check one model');
+      refs = [{ provider: r.value.provider, model: r.value.model }];
+    } else {
+      refs = modelRows().filter((m) => m.enabled).map((m) => ({ provider: m.provider, model: m.model }));
+    }
+    const checked = await modelCheck.check(refs);
+    return { checked, models: modelRows() };
+  });
   app.put('/api/settings', async (req) => {
     const r = validateSettingsPatch(req.body);
     if (r.error) throw new HttpError(400, r.error);

@@ -129,6 +129,113 @@ describe('server (fake mode)', () => {
     expect(c.effectiveAgents.reviewer.source.model).toBe('default');
   });
 
+  describe('B-054: flows', () => {
+    const OVERRIDE = {
+      name: 'mine',
+      description: 'standard shape with a named g1 list',
+      steps: [
+        { id: 'plan', kind: 'plan' },
+        { id: 'plan-gate', kind: 'gate', gates: ['plan'] },
+        { id: 'implement', kind: 'implement' },
+        { id: 'checks', kind: 'gate', gates: ['quick', 'integrity'], on_fail: 'implement' },
+        { id: 'slow', kind: 'gate', stage: 'g2', gates: ['full'], on_fail: 'implement' },
+        { id: 'review', kind: 'review', on_fail: 'implement' },
+        { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+        { id: 'diff-size', kind: 'gate', gates: ['diff-size'], on_fail: 'implement' },
+        { id: 'pr', kind: 'pr' },
+      ],
+    };
+    const BROKEN = 'name: broken\ndescription: x\nsteps:\n  - { id: pr, kind: pr }\n';
+    const writeFlow = (name: string, text: string) => {
+      mkdirSync(join(repo, '.aidev', 'flows'), { recursive: true });
+      writeFileSync(join(repo, '.aidev', 'flows', `${name}.yaml`), text);
+    };
+    const done = (id: string) => until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+
+    it('GET /api/flows lists built-in + project flows with step summaries, and the invalid files as errors', async () => {
+      const projectId = await registerProject();
+      writeFlow('mine', `name: mine\ndescription: project flow\nsteps:\n${OVERRIDE.steps.map((x) => `  - ${JSON.stringify(x)}`).join('\n')}\n`);
+      writeFlow('broken', BROKEN);
+      const plain = await getJson('/api/flows');
+      expect(plain.flows.map((f: any) => [f.name, f.source])).toEqual([['standard', 'builtin']]);
+      expect(plain.errors).toEqual([]);
+      const r = await getJson(`/api/flows?projectId=${projectId}`);
+      expect(r.flows.map((f: any) => [f.name, f.source])).toEqual([['mine', 'project'], ['standard', 'builtin']]);
+      const std = r.flows.find((f: any) => f.name === 'standard');
+      expect(std.description).toMatch(/SPEC/);
+      expect(std.steps[0]).toEqual({ id: 'plan', kind: 'plan' });
+      expect(std.steps.find((x: any) => x.id === 'g1')).toEqual({ id: 'g1', kind: 'gate', stage: 'g1', gates: ['quick', 'integrity'], on_fail: 'implement' });
+      expect(std.steps.find((x: any) => x.id === 'approve-pr')).toEqual({ id: 'approve-pr', kind: 'approval', point: 'pr' });
+      expect(r.errors.length).toBeGreaterThan(0);
+      expect(r.errors[0]).toMatchObject({ file: expect.stringContaining('broken.yaml'), path: expect.any(String), message: expect.any(String) });
+      expect((await app.inject({ method: 'GET', url: '/api/flows?projectId=nope' })).statusCode).toBe(404);
+    });
+
+    it('POST /api/tasks: no flow (standard, chosen at run time), a flow by name, a flow override', async () => {
+      const projectId = await registerProject();
+      const mk = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+      const none = await mk({});
+      expect(none.json().task).toMatchObject({ flow: 'standard', flowDef: null });
+      await done(none.json().task.id);
+      const named = await mk({ flow: 'standard' });
+      expect(named.statusCode).toBe(201);
+      expect(named.json().task).toMatchObject({ flow: 'standard' });
+      await done(named.json().task.id);
+      const over = await mk({ flowOverride: OVERRIDE });
+      expect(over.statusCode).toBe(201);
+      expect(over.json().task).toMatchObject({ flow: 'override' });
+      expect(JSON.parse(over.json().task.flowDef)).toEqual(OVERRIDE);
+      await done(over.json().task.id);
+    });
+
+    it('POST /api/tasks: unknown or broken flow, bad override, both fields, review none, unknown gate -> 400', async () => {
+      const projectId = await registerProject();
+      writeFlow('broken', BROKEN);
+      const mk = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+      const unknown = await mk({ flow: 'nope' });
+      expect(unknown.statusCode).toBe(400);
+      expect(unknown.json().issues[0].message).toMatch(/unknown flow "nope"/);
+      const broken = await mk({ flow: 'broken' });
+      expect(broken.statusCode).toBe(400);
+      expect(broken.json().issues.length).toBeGreaterThan(0);
+      const bad = await mk({ flowOverride: { ...OVERRIDE, steps: [{ id: 'pr', kind: 'pr' }, { id: 'x', kind: 'nope' }] } });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json()).toMatchObject({ error: expect.any(String), issues: [expect.objectContaining({ path: expect.any(String), message: expect.any(String) })] });
+      const both = await mk({ flow: 'standard', flowOverride: OVERRIDE });
+      expect(both.statusCode).toBe(400);
+      expect(both.json().error).toMatch(/not both/);
+      // `review: none` needs the Settings switch (D-121c).
+      const noReview = { ...OVERRIDE, review: 'none', steps: OVERRIDE.steps.filter((x) => x.kind !== 'review') };
+      expect((await mk({ flowOverride: noReview })).statusCode).toBe(400);
+      // Gate names must be known: gates.yaml, built-ins, the skill's extra gates.
+      const withGate = (name: string) => ({ ...OVERRIDE, steps: OVERRIDE.steps.map((x) => (x.id === 'checks' ? { ...x, gates: [name, 'integrity'] } : x)) });
+      const strange = await mk({ flowOverride: withGate('lint-ghost') });
+      expect(strange.statusCode).toBe(400);
+      expect(strange.json().issues[0]).toMatchObject({ path: 'steps.3.gates.0', message: expect.stringMatching(/unknown gate "lint-ghost"/) });
+      mkdirSync(join(repo, '.aidev'), { recursive: true });
+      writeFileSync(join(repo, '.aidev', 'gates.yaml'), 'gates:\n  quick:\n    - { name: lint-ghost, run: "true" }\n');
+      expect((await mk({ flowOverride: withGate('lint-ghost') })).statusCode).toBe(201);
+    });
+
+    it('allowFlowsWithoutReview is a boolean Settings switch (default off)', async () => {
+      expect((await getJson('/api/settings')).allowFlowsWithoutReview).toBe(false);
+      expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { allowFlowsWithoutReview: 'yes' }, headers: LOCAL })).statusCode).toBe(400);
+      const on = await app.inject({ method: 'PUT', url: '/api/settings', payload: { allowFlowsWithoutReview: true }, headers: LOCAL });
+      expect(on.json().allowFlowsWithoutReview).toBe(true);
+      expect((await getJson('/api/settings')).allowFlowsWithoutReview).toBe(true);
+    });
+
+    it('a skill defaultFlow is shown by the skill API and must be a slug', async () => {
+      const dir = join(tmp, 'home', 'skills', 'quicky');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'skill.yaml'), 'description: d\nimplementPrompt: i\nreviewCriteria: r\ndefaultFlow: quick\n');
+      expect((await getJson('/api/skills/quicky')).skill.defaultFlow).toBe('quick');
+      const bad = await post('/api/skills', { name: 'bad-flow', description: 'd', implementPrompt: 'i', reviewCriteria: 'r', defaultFlow: 'Not A Slug' });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().issues[0]).toMatchObject({ field: 'defaultFlow' });
+    });
+  });
+
   it('B-032: GET /api/skills?projectId= merges the repo working-directory skills over the global ones', async () => {
     const projectId = await registerProject();
     const dir = join(repo, '.aidev', 'skills', 'fix-bug');

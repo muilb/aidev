@@ -42,6 +42,8 @@ export interface Skill {
   maxIterations?: number;
   /** B-031: default approvals; only used by `POST /api/tasks` when the body omits them and the skill was chosen explicitly. */
   approvals?: { plan?: boolean; pr?: boolean };
+  /** B-054: flow the Decider falls back to for this skill (a slug; existence is checked when the task runs). */
+  defaultFlow?: string;
   /** B-031: stored only; enforced by B-035. */
   tools?: { bash?: boolean; writeAllow?: string[] };
 }

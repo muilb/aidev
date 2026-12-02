@@ -1,5 +1,5 @@
 import type { Finding } from '../types.js';
-import type { Decider, FindingResolution, SkillChoice, SkillOption } from './types.js';
+import type { Decider, FindingResolution, FlowChoice, FlowOption, SkillChoice, SkillOption } from './types.js';
 
 const BUG_RE = /\bfix\w*|\w*bug\w*|\bcrash\w*|\bregression\w*|\bbroken\b|\bexception\w*|\bfail\w*/i;
 
@@ -14,6 +14,10 @@ export class FallbackDecider implements Decider {
     if (BUG_RE.test(taskDescription) && has('fix-bug')) skill = 'fix-bug';
     else if (has('implement-feature')) skill = 'implement-feature';
     return { skill: skill ?? options[0]?.name ?? '', source: 'fallback' };
+  }
+
+  async chooseFlow(input: { taskDescription: string; options: FlowOption[]; defaultFlow?: string }): Promise<FlowChoice> {
+    return { flow: input.defaultFlow ?? 'standard', source: 'fallback' };
   }
 
   async isFindingResolved(_input: { taskDescription: string; finding: Finding; diff: string }): Promise<FindingResolution> {

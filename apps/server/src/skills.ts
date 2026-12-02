@@ -200,6 +200,7 @@ function skillView(s: Skill) {
     ...(s.outputFormat !== undefined ? { outputFormat: s.outputFormat } : {}),
     extraGates: s.extraGates,
     ...(s.maxIterations !== undefined ? { maxIterations: s.maxIterations } : {}),
+    ...(s.defaultFlow !== undefined ? { defaultFlow: s.defaultFlow } : {}),
     ...(s.approvals ? { approvals: s.approvals } : {}),
     ...(s.agents ? { agents: s.agents } : {}),
     ...(s.tools ? { tools: s.tools } : {}),
@@ -217,6 +218,7 @@ function skillSummary(s: Skill) {
     ...(s.whenToUse ? { whenToUse: s.whenToUse } : {}),
     ...(s.agents ? { agents: s.agents } : {}),
     ...(s.maxIterations !== undefined ? { maxIterations: s.maxIterations } : {}),
+    ...(s.defaultFlow !== undefined ? { defaultFlow: s.defaultFlow } : {}),
     ...(s.approvals ? { approvals: s.approvals } : {}),
     ...(s.tools ? { tools: s.tools } : {}),
   };

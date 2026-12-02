@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs';
 import type { AuditLog } from '../audit/auditLog.js';
 import type { ProjectStore, Task, TaskStore } from '../db/stores.js';
-import type { Decider, FindingResolution, SkillChoice } from '../decider/types.js';
+import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import { runFlow, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepResult } from '../flows/interpreter.js';
-import { loadFlow } from '../flows/loader.js';
+import { DEFAULT_FLOW, loadFlow, loadFlows } from '../flows/loader.js';
 import type { FlowDefinition } from '../flows/schema.js';
+import { FlowsConfigError } from '../flows/schema.js';
+import { parseFlow } from '../flows/validate.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
 import { MODEL_PREFIX } from '../providers/errors.js';
 import { isBlockedToolCall } from '../providers/g0.js';
@@ -45,6 +47,8 @@ export interface TaskRunnerDeps {
    * error ends the task FAILED `config_error`.
    */
   loadFlow?: (name: string | null, worktree: string) => Promise<FlowDefinition>;
+  /** Settings switch (D-121c), read when a flow is loaded: only then is `review: none` accepted (B-054). Default off. */
+  allowFlowsWithoutReview?: () => boolean;
 }
 
 /** The part of the orchestrator config a run reads (all defaults already applied). */
@@ -397,7 +401,57 @@ export class TaskRunner {
    */
   private async loadTaskFlow(ctx: RunContext, name: string | null): Promise<FlowDefinition> {
     const cwd = ctx.handle!.cwd;
-    return this.collab(ctx, 'config_error', () => (this.deps.loadFlow ? this.deps.loadFlow(name, cwd) : loadFlow(name, { repoPath: cwd })));
+    const allowFlowsWithoutReview = this.deps.allowFlowsWithoutReview?.() === true;
+    return this.collab(ctx, 'config_error', async () => {
+      // B-054: a flow override given at creation (`tasks.flow_def`) is validated again here and wins over the name.
+      if (ctx.task.flowDef) {
+        let raw: unknown;
+        try {
+          raw = JSON.parse(ctx.task.flowDef);
+        } catch {
+          throw new FlowsConfigError([{ file: 'flow_def', path: '', message: 'stored flow override is not valid JSON' }]);
+        }
+        const r = parseFlow(raw, 'flow_def', { allowFlowsWithoutReview });
+        if (!r.flow) throw new FlowsConfigError(r.issues);
+        return r.flow;
+      }
+      return this.deps.loadFlow ? this.deps.loadFlow(name, cwd) : loadFlow(name, { repoPath: cwd, allowFlowsWithoutReview });
+    });
+  }
+
+  /**
+   * B-054: the flow name of a fresh run. A task with `flow`/`flow_def` keeps it; otherwise the Decider chooses
+   * (skill `defaultFlow` → else `standard`) and a non-standard answer is stored in `tasks.flow` so a resume reuses it.
+   * `flow_selected` is audited only when the Decider was really asked (Jev) or the answer is not `standard`.
+   */
+  private async chooseFlowName(ctx: RunContext): Promise<string | null> {
+    const { task } = ctx;
+    if (task.flow || task.flowDef) return task.flow;
+    const defaultFlow = ctx.skill?.defaultFlow;
+    let options: { name: string; description: string }[] = [];
+    try {
+      const all = await loadFlows({ repoPath: ctx.handle!.cwd, allowFlowsWithoutReview: this.deps.allowFlowsWithoutReview?.() === true });
+      options = all.flows.map((f) => ({ name: f.name, description: f.description }));
+    } catch {
+      /* the flow itself is loaded (and checked) next; the Decider then has nothing to pick from */
+    }
+    let choice: FlowChoice;
+    let failed = false;
+    try {
+      choice = await this.deps.decider.chooseFlow({ taskDescription: task.description, options, ...(defaultFlow ? { defaultFlow } : {}), signal: ctx.stop.signal });
+    } catch (e) {
+      failed = true;
+      choice = { flow: defaultFlow ?? DEFAULT_FLOW, source: 'fallback' };
+      this.record({ type: 'decider_error', taskId: task.id, call: 'chooseFlow', error: errorMessage(e), fallback: choice }, 'system');
+      this.checkStopped(ctx);
+    }
+    // A Jev answer that is not a known flow falls back to the default; a fallback answer is loaded as is (unknown → config_error).
+    if (choice.source === 'jev' && !options.some((o) => o.name === choice.flow)) choice = { flow: defaultFlow ?? DEFAULT_FLOW, source: 'fallback' };
+    if (choice.flow !== DEFAULT_FLOW) this.deps.tasks.update(task.id, { flow: choice.flow });
+    if (!failed && (choice.source === 'jev' || choice.flow !== DEFAULT_FLOW)) {
+      this.record({ type: 'flow_selected', taskId: task.id, flow: choice.flow, choice }, choice.source === 'jev' ? 'jev' : 'system');
+    }
+    return choice.flow;
   }
 
   /**
@@ -465,7 +519,7 @@ export class TaskRunner {
     // Persist the task-start baselines so a later re-init (resume, B-019) compares against them (B-018).
     const baseline = gates.exportBaseline?.();
     if (baseline !== undefined) deps.tasks.setGateBaseline(task.id, baseline);
-    const flow = await this.loadTaskFlow(ctx, task.flow);
+    const flow = await this.loadTaskFlow(ctx, await this.chooseFlowName(ctx));
     // Cap for the whole task (D-121a): task → skill → flow → gates.yaml → settings.
     const maxIterations = task.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);

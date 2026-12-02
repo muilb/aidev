@@ -85,6 +85,10 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN flow TEXT;
   `,
+  // 7: flow override (B-054): JSON of a full flow definition given at task creation (D-131); NULL = none.
+  `
+  ALTER TABLE tasks ADD COLUMN flow_def TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

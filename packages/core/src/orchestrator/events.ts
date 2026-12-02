@@ -1,7 +1,7 @@
 import type { AgentEvent } from '../providers/types.js';
 import type { AgentPhase } from '../providers/phase.js';
 import type { GateResult, GateStage } from '../gates/types.js';
-import type { FindingResolution, SkillChoice } from '../decider/types.js';
+import type { FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import type { DiffResult, PullRequestResult } from '../workspace/types.js';
 import type { EndReason, Finding, ReviewResult, TaskState } from '../types.js';
 import type { ResumeState } from './stateMachine.js';
@@ -69,6 +69,8 @@ export type OrchestratorEventBody =
   | { type: 'task_forked'; taskId: string; from: string; fromSeq: number | null; sha: string }
   | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string; baseBranch?: string }
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
+  /** B-054: the Decider chose the flow (only recorded when it was really asked, or chose something other than `standard`). */
+  | { type: 'flow_selected'; taskId: string; flow: string; choice: FlowChoice }
   | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string }
   | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
@@ -81,7 +83,7 @@ export type OrchestratorEventBody =
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
-  | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'isFindingResolved'; error: string; fallback: unknown }
+  | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
   | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; review?: ReviewResult; parseError?: string }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }

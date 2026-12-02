@@ -557,14 +557,14 @@ export class Orchestrator {
       review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
     }
     this.transition(ctx, 'G3');
-    const g3 = await this.runGateStage(ctx, gates, 'g3', { review });
+    const g3 = await this.runGateStage(ctx, gates, 'g3', { review, plan });
     if (g3.some((r) => r.status === 'fail')) {
       const reviewFindings = review.findings.length > 0 ? review.findings : this.gateFindings(g3);
       return fail(reviewFindings, review.findings);
     }
 
     this.transition(ctx, 'G4');
-    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff() });
+    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff(), plan });
     if (g4.some((r) => r.status === 'fail')) return fail(this.gateFindings(g4), []);
     return { passed: true };
   }

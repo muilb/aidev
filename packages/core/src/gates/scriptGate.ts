@@ -58,16 +58,20 @@ export interface ParsedContract {
 /** Keep the finite-number entries of a `metrics` object (first MAX_METRICS); undefined when none. */
 export function parseMetrics(raw: unknown): Record<string, number> | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const out: Record<string, number> = {};
+  const out: Record<string, number> = Object.create(null) as Record<string, number>;
   let n = 0;
   for (const [k, v] of Object.entries(raw)) {
     if (n >= MAX_METRICS) break;
+    if (FORBIDDEN_KEYS.has(k)) continue;
     if (typeof v !== 'number' || !Number.isFinite(v) || !k || k.length > MAX_METRIC_NAME_CHARS) continue;
     out[k] = v;
     n++;
   }
-  return n > 0 ? out : undefined;
+  // A plain object again (toEqual/JSON friendly); the forbidden keys were never copied.
+  return n > 0 ? { ...out } : undefined;
 }
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function parseCacheKey(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_CACHE_KEY_CHARS ? raw : undefined;

@@ -794,3 +794,33 @@ console.log(JSON.stringify({summary:JSON.stringify({sane,plan:c.plan,files:c.cha
     expect(JSON.parse(res.cases[0]!.summary)).toEqual({ sane: true, plan: 'the plan', files: [{ path: 'src/good.py', added: 1, removed: 0 }] });
   });
 });
+
+describe('gate contract v2 review fixes (B-038)', () => {
+  it('context file cannot be written → gates still run without AIDEV_CONTEXT (v1 passes, warning in summary)', async () => {
+    const r = repo({
+      ...BASE_FILES,
+      'src/value.txt': 'value=good\n',
+      '.aidev/gates/noctx.cjs': `process.exit(process.env.AIDEV_CONTEXT === undefined ? 0 : 1)`,
+      '.aidev/gates.yaml': 'gates:\n  quick:\n    - { name: check, run: "node .aidev/gates/check.mjs src/value.txt value=good" }\n    - { name: noctx, run: .aidev/gates/noctx.cjs, runtime: node }\n',
+    });
+    const s = await new ScriptGateRunner({ contextDir: join(tempDir(), 'missing', 'dir') }).init({ taskId: 't1', workspace: r.handle, extraGates: [] });
+    const res = await s.run('g1', stageInput(r));
+    expect(res.map((x) => [x.gate, x.status])).toEqual([
+      ['integrity', 'pass'],
+      ['check', 'pass'],
+      ['noctx', 'pass'],
+    ]);
+    expect(res[1]!.summary).toMatch(/^ok \[warning: AIDEV_CONTEXT not set: /);
+    await s.dispose?.();
+  });
+
+  it('metrics ignore __proto__/constructor/prototype and they do not count toward the limit', () => {
+    const many = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`m${i}`, i]));
+    const text = `{"summary":"s","metrics":{"__proto__":{"x":1},"constructor":1,"prototype":2,${JSON.stringify(many).slice(1)}}`;
+    const metrics = parseGateStdout(text)!.metrics!;
+    expect(Object.keys(metrics)).toHaveLength(50);
+    expect(Object.keys(metrics)).not.toContain('constructor');
+    expect(Object.getPrototypeOf(metrics)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+});

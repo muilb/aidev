@@ -5,7 +5,7 @@
  * the user or an agent (description, plan, review, summaries) goes through `redactSecrets`.
  * Gates that ignore the variable (contract v1) behave exactly as before.
  */
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redactSecrets } from '../providers/errors.js';
@@ -67,7 +67,7 @@ export function buildGateContext(input: GateContextInput): GateContextV2 {
     iteration: input.iteration,
     worktree: input.worktree,
     base_ref: input.baseRef ?? null,
-    changed_files: input.changedFiles.map((f) => ({ path: f.path, added: f.added, removed: f.removed })),
+    changed_files: input.changedFiles.map((f) => ({ path: redactSecrets(f.path), added: f.added, removed: f.removed })),
     plan: redactOrNull(input.plan),
     review: input.review
       ? { verdict: input.review.verdict, findings: input.review.findings.map((f) => ({ ...f, message: redactSecrets(f.message) })) }
@@ -77,7 +77,7 @@ export function buildGateContext(input: GateContextInput): GateContextV2 {
       gate: r.gate,
       status: r.status,
       summary: redactSecrets(r.summary),
-      ...(r.metrics ? { metrics: r.metrics } : {}),
+      ...(r.metrics ? { metrics: Object.fromEntries(Object.entries(r.metrics).map(([k, v]) => [redactSecrets(k), v])) } : {}),
     })),
   };
 }
@@ -85,14 +85,30 @@ export function buildGateContext(input: GateContextInput): GateContextV2 {
 /** A per-session temp directory holding the context file; `dispose()` removes it. */
 export class GateContextFile {
   private dir: string | undefined;
+  private current: string | undefined;
+  private seq = 0;
 
-  /** Write `context` (atomically: temp file + rename) and return its absolute path. */
-  write(context: unknown): string {
-    this.dir ??= mkdtempSync(join(tmpdir(), 'aidev-gate-ctx-'));
-    const path = join(this.dir, 'context.json');
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(context, null, 2), { mode: 0o600 });
-    renameSync(tmp, path);
+  /** `baseDir`: where the per-session temp dir is created (default `os.tmpdir()`). */
+  constructor(private readonly baseDir?: string) {}
+
+  /**
+   * Write `context` to a new file (`context-<label>-<n>.json`, never overwriting one a gate may still
+   * have open — renaming over an open file fails on Windows) and return its absolute path. The
+   * previous file is removed best-effort.
+   */
+  write(context: unknown, label = 'ctx'): string {
+    this.dir ??= mkdtempSync(join(this.baseDir ?? tmpdir(), 'aidev-gate-ctx-'));
+    const path = join(this.dir, `context-${label.replace(/[^A-Za-z0-9_-]/g, '_')}-${++this.seq}.json`);
+    writeFileSync(path, JSON.stringify(context, null, 2), { mode: 0o600, flag: 'wx' });
+    const previous = this.current;
+    this.current = path;
+    if (previous) {
+      try {
+        unlinkSync(previous);
+      } catch {
+        /* still open (Windows) or gone: removed with the directory on dispose */
+      }
+    }
     return path;
   }
 
@@ -104,5 +120,6 @@ export class GateContextFile {
   dispose(): void {
     if (this.dir) rmSync(this.dir, { recursive: true, force: true });
     this.dir = undefined;
+    this.current = undefined;
   }
 }

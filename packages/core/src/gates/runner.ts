@@ -32,6 +32,8 @@ export interface ScriptGateRunnerOptions {
   env?: NodeJS.ProcessEnv;
   /** Override how `runtime: python` gates find Python (tests; default uv → python3 → py). */
   resolvePython?: PythonResolver;
+  /** Parent directory of the `AIDEV_CONTEXT` temp dir (default `os.tmpdir()`); must be outside the worktree. */
+  contextDir?: string;
 }
 
 export class ScriptGateRunner implements GateRunner {
@@ -106,7 +108,7 @@ export class ScriptGateSession implements GateSession {
   /** Aborted by dispose(): kills running gate processes and prevents new ones. */
   private readonly disposed = new AbortController();
   /** Temp dir (outside the worktree) holding the `AIDEV_CONTEXT` file; removed by dispose(). */
-  private readonly contextFile = new GateContextFile();
+  private readonly contextFile: GateContextFile;
   /** Latest results per stage of the current iteration, for the context's `previous_results`. */
   private history: { iteration: number; stages: { stage: GateStage; results: GateResult[] }[] } = { iteration: -1, stages: [] };
 
@@ -116,6 +118,7 @@ export class ScriptGateSession implements GateSession {
     private readonly extraGates: GateDefinition[],
     private readonly options: ScriptGateRunnerOptions = {},
   ) {
+    this.contextFile = new GateContextFile(options.contextDir);
     this.loop = config.maxIterations !== undefined ? { maxIterations: config.maxIterations } : {};
   }
 
@@ -140,16 +143,23 @@ export class ScriptGateSession implements GateSession {
     };
     const scripts = async (defs: GateDefinition[], results: GateResult[]) => {
       if (defs.length === 0) return results;
-      let contextPath: string;
+      // The context is an extra (contract v2): failing to write it (EACCES, disk full…) must not turn
+      // the gates into env_error. They run without AIDEV_CONTEXT and the summary carries a warning.
+      let contextPath: string | undefined;
+      let warning: string | undefined;
       try {
         contextPath = await this.writeContext(stage, input, signal);
       } catch (e) {
-        for (const def of defs) {
-          results.push(signal.aborted ? abortedResult(def.name) : { gate: def.name, status: 'env_error', summary: `gate context: ${errorMessage(e)}`, findings: [] });
-        }
-        return results;
+        warning = `AIDEV_CONTEXT not set: ${errorMessage(e)}`;
       }
-      for (const def of defs) results.push(signal.aborted ? abortedResult(def.name) : await this.script(def, stage, input, contextPath, signal));
+      for (const def of defs) {
+        if (signal.aborted) {
+          results.push(abortedResult(def.name));
+          continue;
+        }
+        const r = await this.script(def, stage, input, contextPath, signal);
+        results.push(warning && r.summary !== 'aborted' ? { ...r, summary: `${r.summary} [warning: ${warning}]` } : r);
+      }
       return results;
     };
     switch (stage) {
@@ -207,16 +217,17 @@ export class ScriptGateSession implements GateSession {
         review: input.review,
         previous: previous.flatMap((s) => s.results.map((result) => ({ stage: s.stage, result }))),
       }),
+      stage,
     );
   }
 
-  private script(def: GateDefinition, stage: GateStage, input: GateStageInput, contextPath: string, signal: AbortSignal): Promise<GateResult> {
+  private script(def: GateDefinition, stage: GateStage, input: GateStageInput, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
     const env = {
       ...(this.options.env ?? defaultGateEnv()),
       AIDEV_TASK_ID: input.taskId,
       AIDEV_ITERATION: String(input.iteration),
       AIDEV_STAGE: stage,
-      [GATE_CONTEXT_ENV]: contextPath,
+      ...(contextPath !== undefined ? { [GATE_CONTEXT_ENV]: contextPath } : {}),
     };
     return runScriptGate(def, {
       cwd: input.workspace.cwd,

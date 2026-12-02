@@ -149,7 +149,7 @@ async function runCase(def: GateDefinition, repo: string, fixtureDir: string, ki
         own = undefined; // invalid JSON: the gate still gets the defaults
       }
     }
-    env[GATE_CONTEXT_ENV] = contextFile.write(fixtureContext(tmp, files, own));
+    env[GATE_CONTEXT_ENV] = contextFile.write(fixtureContext(tmp, files, own), kind);
     const r = await runScriptGate(def, {
       cwd: tmp,
       env,

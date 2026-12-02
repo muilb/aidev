@@ -6,11 +6,12 @@
  */
 import { createHash } from 'node:crypto';
 import type { BuiltinGate, BuiltinRunContext } from './builtinCore.js';
+import { depsChangedGate, expectFailGate, expectPassGate } from './builtinExpect.js';
 import { scopeGate } from './builtinScope.js';
 import { mdLinksGate, secretsGate, todoLeftGate } from './builtinText.js';
 import type { GateDefinition, GateResult } from './types.js';
 
-const ALL: BuiltinGate[] = [scopeGate, secretsGate, mdLinksGate, todoLeftGate];
+const ALL: BuiltinGate[] = [scopeGate, secretsGate, mdLinksGate, todoLeftGate, expectFailGate, expectPassGate, depsChangedGate];
 const REGISTRY = new Map<string, BuiltinGate>(ALL.map((g) => [g.name, g]));
 
 export const BUILTIN_PREFIX = 'builtin/';

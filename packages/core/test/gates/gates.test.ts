@@ -23,6 +23,7 @@ import {
   selfTestGate,
   type GateSession,
 } from '../../src/gates/index.js';
+import { expandTemplate } from '../../src/gates/builtinExpect.js';
 import type { Finding, ReviewResult } from '../../src/types.js';
 import {
   CHECK_FILE_GATE,
@@ -1202,5 +1203,138 @@ describe('builtin/todo-left (B-043)', () => {
     t.change({ 'src/b.ts': '// TODO fix\n' });
     const res = await t.gate(allow);
     expect(res.findings.map((f) => f.file)).toEqual(['src/b.ts']);
+  });
+});
+
+describe('builtin/expect-fail and builtin/expect-pass (B-042)', () => {
+  const FILES = {
+    ...BASE_FILES,
+    'tools/has.mjs': 'const [want, ...rest] = process.argv.slice(2);\nprocess.exit(rest.includes(want) ? 0 : 1);\n',
+  };
+  const run = (kind: 'expect-fail' | 'expect-pass', cmd: string, extra = '') => `{ name: gate, use: builtin/${kind}, with: { run: "${cmd}"${extra} } }`;
+
+  it('expect-fail: a test that already passes fails the gate with "must fail before the fix"', async () => {
+    const t = taskRepo(FILES);
+    const res = await t.gate(run('expect-fail', 'node .aidev/gates/exit.mjs 0'));
+    expect(res.status).toBe('fail');
+    expect(res.summary).toContain('must fail before the fix');
+    expect(res.findings).toHaveLength(1);
+  });
+
+  it('expect-fail: a failing test passes the gate', async () => {
+    const t = taskRepo(FILES);
+    const res = await t.gate(run('expect-fail', 'node .aidev/gates/exit.mjs 1'));
+    expect(res).toMatchObject({ status: 'pass', findings: [] });
+    expect(res.summary).toContain('exit code 1');
+  });
+
+  it('expect-pass: exit 0 passes, non-zero fails with the output tail', async () => {
+    const t = taskRepo(FILES);
+    expect((await t.gate(run('expect-pass', 'node .aidev/gates/exit.mjs 0'))).status).toBe('pass');
+    const bad = await t.gate(run('expect-pass', 'node .aidev/gates/noisy.mjs'));
+    expect(bad.status).toBe('fail');
+    expect(bad.findings[0]!.message).toContain('line 300');
+  });
+
+  it('a command that cannot be run is env_error, not a verdict', async () => {
+    const t = taskRepo(FILES);
+    const res = await t.gate(run('expect-fail', 'definitely-not-a-command-xyz'));
+    expect(res.status).toBe('env_error');
+  });
+
+  it('timeout: with.timeout bounds the command; a hang is a fail', async () => {
+    const t = taskRepo(FILES);
+    const res = await t.gate(run('expect-pass', 'node .aidev/gates/hang.mjs hang.pid', ', timeout: 1'));
+    expect(res.status).toBe('fail');
+    expect(res.summary).toContain('timed out after 1s');
+  });
+
+  it('{{changed_tests}} expands to the changed test files in run', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'test/new.test.ts': 'x\n', 'test/my test.test.ts': 'x\n', 'src/plain.ts': 'x\n' });
+    expect((await t.gate(run('expect-pass', 'node tools/has.mjs test/new.test.ts {{changed_tests}}'))).status).toBe('pass');
+    expect((await t.gate(run('expect-pass', 'node tools/has.mjs src/plain.ts {{changed_tests}}'))).status).toBe('fail');
+    expect((await t.gate(run('expect-pass', 'node tools/has.mjs src/plain.ts {{changed_files}}'))).status).toBe('pass');
+  });
+
+  it('{{changed_tests}} is also replaced in `args` (runtime node), one argv element per file', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'test/new.test.ts': 'x\n', 'test/my test.test.ts': 'x\n' });
+    const def = (want: string) => `{ name: gate, use: builtin/expect-pass, with: { runtime: node, run: tools/has.mjs, args: ["${want}", "{{changed_tests}}"] } }`;
+    expect((await t.gate(def('test/my test.test.ts'))).status).toBe('pass');
+    expect((await t.gate(def('test/nothere.test.ts'))).status).toBe('fail');
+  });
+
+  it('{{changed_tests}} with no changed test file fails and asks for a test', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'src/plain.ts': 'x\n' });
+    const res = await t.gate(run('expect-fail', 'node tools/has.mjs x {{changed_tests}}'));
+    expect(res.status).toBe('fail');
+    expect(res.findings[0]!.message).toContain('no (existing) test file');
+  });
+
+  it('config: `with.run` is required; `args` needs a non-shell runtime', () => {
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/expect-fail }]\n')).toThrow(/invalid `with`/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/expect-fail, with: { run: ls, args: [a] } }]\n')).toThrow(/args/);
+  });
+
+  it('scriptHash covers the command: another `run` or timeout gives another hash', async () => {
+    const t = taskRepo(FILES);
+    const a = await t.gate(run('expect-pass', 'node .aidev/gates/exit.mjs 0'));
+    const b = await t.gate(run('expect-pass', 'node .aidev/gates/exit.mjs 0', ', timeout: 5'));
+    const c = await t.gate(run('expect-fail', 'node .aidev/gates/exit.mjs 0'));
+    expect(new Set([a.scriptHash, b.scriptHash, c.scriptHash]).size).toBe(3);
+  });
+
+  it('expandTemplate: shell quoting per platform', () => {
+    const vars = { changed_tests: ["a b.test.ts", "it's.test.ts"], changed_files: [] };
+    expect(expandTemplate({ run: 'vitest {{changed_tests}}' }, vars, 'linux').run).toBe(`vitest 'a b.test.ts' 'it'\\''s.test.ts'`);
+    expect(expandTemplate({ run: 'vitest {{changed_tests}}' }, vars, 'win32').run).toBe(`vitest "a b.test.ts" "it's.test.ts"`);
+    expect(expandTemplate({ run: 'x {{changed_files}}' }, vars, 'linux').emptyVar).toBe('{{changed_files}}');
+  });
+});
+
+describe('builtin/deps-changed (B-042)', () => {
+  const PKG = (extra: Record<string, unknown> = {}) => `${JSON.stringify({ name: 'x', scripts: { build: 'tsc' }, dependencies: { a: '1.0.0' }, ...extra }, null, 2)}\n`;
+  const FILES = { 'package.json': PKG(), 'pnpm-lock.yaml': 'lock: 1\n', 'src/a.ts': 'x\n', 'packages/p/package.json': PKG() };
+  const DEPS = '{ name: gate, use: builtin/deps-changed }';
+
+  it('no dependency file changed → pass, no findings', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'src/a.ts': 'y\n' });
+    expect(await t.gate(DEPS)).toMatchObject({ status: 'pass', findings: [] });
+  });
+
+  it('a changed lockfile is reported; default severity is minor and advisory (does not fail the gate, Q12e)', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'pnpm-lock.yaml': 'lock: 2\n' });
+    const res = await t.gate(DEPS);
+    expect(res.status).toBe('pass');
+    expect(res.findings).toEqual([expect.objectContaining({ file: 'pnpm-lock.yaml', severity: 'minor' })]);
+    expect(res.summary).toContain('needs human review');
+  });
+
+  it('with.severity: major makes the lockfile change fail the gate', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'pnpm-lock.yaml': 'lock: 2\n' });
+    const res = await t.gate('{ name: gate, use: builtin/deps-changed, with: { severity: major } }');
+    expect(res.status).toBe('fail');
+    expect(res.findings[0]).toMatchObject({ file: 'pnpm-lock.yaml', severity: 'major' });
+  });
+
+  it('package.json counts only when a dependency field changed (at any depth)', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'package.json': PKG({ scripts: { build: 'tsc -b' }, version: '2.0.0' }) });
+    expect((await t.gate(DEPS)).findings).toEqual([]);
+    t.change({ 'packages/p/package.json': PKG({ devDependencies: { vitest: '^4' } }) });
+    expect((await t.gate(DEPS)).findings.map((f) => f.file)).toEqual(['packages/p/package.json']);
+  });
+
+  it('with.files replaces the default list and is taken literally', async () => {
+    const t = taskRepo(FILES);
+    t.change({ 'pnpm-lock.yaml': 'lock: 2\n', 'src/a.ts': 'y\n' });
+    const res = await t.gate('{ name: gate, use: builtin/deps-changed, with: { files: ["src/**"], severity: major } }');
+    expect(res.status).toBe('fail');
+    expect(res.findings.map((f) => f.file)).toEqual(['src/a.ts']);
   });
 });

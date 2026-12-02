@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-130**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-131**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -87,7 +87,7 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | todo |
 | B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | done |
 | B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | done |
-| B-051 | Trình chạy flow + `standard` giống hệt hiện tại + cột `tasks.flow` | M6 | M | B-049, B-050 | todo |
+| B-051 | Trình chạy flow + `standard` giống hệt hiện tại + cột `tasks.flow` | M6 | M | B-049, B-050 | done |
 | B-052 | Flow `quick` và `docs` | M6 | M | B-051, B-041, B-043 | todo |
 | B-053 | Flow `bugfix` | M6 | M | B-052, B-042 | todo |
 | B-054 | API flow + chọn flow khi tạo task + Decider `chooseFlow` | M6 | M | B-051 | todo |
@@ -532,6 +532,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** fake mode: flow `quick` ra PR_CREATED không có state PLANNING/REVIEWING trong audit; flow `docs` fail khi agent sửa `src/`.
 - **Test:** `core/test/flows/flows.test.ts`, `core/test/integration.test.ts`.
 - **Ghi chú:** `quick` bỏ review của model — lệch mục tiêu SPEC §1, cần D mới (Q12c).
+
+- **Ghi chú thêm (từ B-051 + review, bắt buộc trước khi cho chọn flow khác `standard`):** (1) `stateMachine.ts` `TRANSITIONS` chỉ mở đường của `standard` — flow hợp lệ theo validator (không plan, không g2, hai gate cùng stage, on_fail về plan, không review) sẽ chết `invalid task transition`; mở bảng chuyển cho các shape validator cho phép (hoặc để validator từ chối shape chưa hỗ trợ) và dời lệnh chuyển PLANNING đầu `runTask` vào bước plan. (2) Resume nên đọc flow từ `baseRef` (bản trước khi agent chạy), không từ HEAD của nhánh task. (3) `feedback` của plan xóa sau khi plan chạy. (4) `implement` của host đang bỏ qua `step.prompt`/`allow_write`; flow không plan thì `plan = ''`, prompt implement bỏ mục plan. (5) `previous_results` khóa theo stage — hai bước cùng stage ghi đè nhau. (6) `resumeBlocker` giả định có g1 + g2.
 
 #### B-053 — Flow `bugfix` (M)
 - **Làm:** `bugfix.yaml` như phân tích mục 4.1: `repro` (chỉ ghi file test) → `must-fail` (`expect-fail`, `on_fail: repro`) → `fix` → `checks` (`expect-pass` + quick/integrity/full) → review → PR. Biến `{{changed_tests}}` lấy từ diff của bước `repro`. Kịch bản fake mới `bugfix`.

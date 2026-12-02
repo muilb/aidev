@@ -12,6 +12,15 @@ export interface AgentRunInput {
   model?: string;
   /** Reasoning effort for this run; each provider validates it against its SDK (D-96). */
   effort?: string;
+  /**
+   * Write scope of this run (B-035). Each entry is one glob list (worktree-relative, `/`-separated, `gates/glob.ts`
+   * syntax); a write target must match a glob of **every** list (skill `tools.writeAllow` ∩ flow step `allow_write`).
+   * Unset = no extra restriction; an empty list = nothing is writable. Only narrows: protected paths stay blocked.
+   * Providers without a write guard ignore it (the `scope` gate is the backstop).
+   */
+  writeScopes?: string[][];
+  /** false: no shell tools (Bash / PowerShell) this run (skill `tools.bash`, B-035). Unset = provider default. */
+  bash?: boolean;
 }
 
 export interface AgentProvider {

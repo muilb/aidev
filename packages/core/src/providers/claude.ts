@@ -10,6 +10,8 @@
  *  - G0 is a `PreToolUse` hook (fail closed: `onFailure: 'block'`).
  *  - Plan and review phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
  *    Review prompts also ask for structured output with the SPEC §4 schema (`outputFormat`).
+ *  - Skill/flow scope (B-035): `input.writeScopes` goes to G0 (`write_scope`); `input.bash === false` removes the
+ *    shell tools (as in the plan phase) and G0 denies them too.
  *  - MCP: `strictMcpConfig: true` with no servers, and G0 denies `mcp__*` tools.
  *  - Settings: user + project (not `local`). They cannot widen the run: `tools` caps the
  *    available tools, MCP config is ignored, G0 still runs (D-64).
@@ -134,8 +136,15 @@ export class ClaudeProvider implements AgentProvider {
     const phase = parsePhaseMarker(input.prompt)?.phase;
     const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
     const readOnly = phase === 'plan' || phase === 'review';
-    const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : configured;
-    const guard = createG0Guard({ ...o.g0, worktree: input.cwd });
+    const noShell = input.bash === false;
+    const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : noShell ? configured.filter((t) => !CLAUDE_SHELL_TOOLS.includes(t)) : configured;
+    const disallowed = readOnly ? [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] : noShell ? [...CLAUDE_SHELL_TOOLS] : undefined;
+    const guard = createG0Guard({
+      ...o.g0,
+      worktree: input.cwd,
+      ...(input.writeScopes ? { writeScopes: input.writeScopes } : {}),
+      ...(noShell ? { bash: false } : {}),
+    });
     return {
       ...o.extraOptions,
       cwd: input.cwd,
@@ -144,7 +153,7 @@ export class ClaudeProvider implements AgentProvider {
       permissionPrompts: 'none',
       tools,
       allowedTools: tools,
-      ...(readOnly ? { disallowedTools: [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] } : {}),
+      ...(disallowed ? { disallowedTools: disallowed } : {}),
       ...(phase === 'review' && o.useOutputSchema !== false ? { outputFormat: { type: 'json_schema' as const, schema: REVIEW_OUTPUT_SCHEMA } } : {}),
       mcpServers: {},
       strictMcpConfig: true,

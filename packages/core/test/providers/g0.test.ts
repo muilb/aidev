@@ -547,3 +547,82 @@ describe('G0 SDK hook', () => {
     expect(isBlockedToolCall({ type: 'tool_call', name: 'Write', input: {} })).toBe(false);
   });
 });
+
+describe('G0 write scope (B-035)', () => {
+  const scoped = (writeScopes: string[][], extra: Partial<Parameters<typeof createG0Guard>[0]> = {}) =>
+    createG0Guard({ worktree: wt, homeDir: home, appHome, writeScopes, ...extra });
+  const write = (g: G0Guard, file_path: string) => g.check('Write', { file_path, content: '' });
+
+  it('file tools: targets outside writeAllow are blocked with rule write_scope', () => {
+    const g = scoped([['docs/**']]);
+    expect(write(g, 'src/a.ts')).toMatchObject({ allowed: false, rule: 'write_scope', path: 'src/a.ts', reason: expect.stringMatching(/src\/a\.ts.*docs\/\*\*/) });
+    expect(write(g, 'docs/a.md')).toEqual({ allowed: true });
+    expect(write(g, join(wt, 'docs', 'sub', 'b.md'))).toEqual({ allowed: true });
+    expect(verdict(g.check('Edit', { file_path: 'README.md', old_string: 'a', new_string: 'b' }))).toBe('write_scope');
+    expect(verdict(g.check('MultiEdit', { file_path: 'src/a.ts', edits: [] }))).toBe('write_scope');
+    expect(verdict(g.check('NotebookEdit', { notebook_path: 'nb.ipynb', new_source: '' }))).toBe('write_scope');
+    // reads are not affected
+    expect(g.check('Read', { file_path: 'src/a.ts' })).toEqual({ allowed: true });
+  });
+
+  it('allow only narrows: protected paths, `..` escapes and symlinks stay blocked', () => {
+    const g = scoped([['**']]);
+    expect(verdict(write(g, '.aidev/x'))).toBe('protected_path');
+    expect(verdict(scoped([['.aidev/**']]).check('Write', { file_path: '.aidev/x', content: '' }))).toBe('protected_path');
+    expect(verdict(write(g, '../../../x'))).toBe('outside_worktree');
+    expect(write(g, '../x')).toMatchObject({ allowed: false }); // the app data dir (other worktrees)
+    expect(verdict(write(scoped([['docs/**']]), 'docs/../../../../x'))).toBe('outside_worktree');
+    // `docs/../src/a.ts` is inside the worktree but outside the scope
+    expect(verdict(write(scoped([['docs/**']]), 'docs/../src/a.ts'))).toBe('write_scope');
+    // a link inside the scope that resolves outside it
+    expect(verdict(write(scoped([['src-link/**']]), 'src-link/a.ts'))).toBe('write_scope');
+    expect(write(scoped([['src-link/**', 'src/**']]), 'src-link/a.ts')).toEqual({ allowed: true });
+  });
+
+  it('several lists: a target must match every one (skill ∩ flow step)', () => {
+    const g = scoped([['docs/**', 'src/**'], ['docs/**/*.md']]);
+    expect(write(g, 'docs/a.md')).toEqual({ allowed: true });
+    expect(verdict(write(g, 'docs/a.ts'))).toBe('write_scope');
+    expect(verdict(write(g, 'src/a.md'))).toBe('write_scope');
+    expect(verdict(write(scoped([[]]), 'docs/a.md'))).toBe('write_scope');
+    expect(write(scoped([]), 'src/a.ts')).toEqual({ allowed: true });
+  });
+
+  it('shell write targets are checked against the scope (best effort, D-19)', () => {
+    const g = scoped([['docs/**']]);
+    const sh = (command: string, cwd?: string) => verdict(g.check('Bash', { command }, cwd));
+    expect(sh('echo hi > src/a.ts')).toBe('write_scope');
+    expect(sh('echo hi > docs/a.md')).toBe('allowed');
+    expect(sh('cp README.md src/b.ts')).toBe('write_scope');
+    expect(sh('mv src/a.ts docs/a.ts')).toBe('write_scope'); // the source is removed
+    expect(sh('rm -f src/a.ts')).toBe('write_scope');
+    expect(sh("sed -i 's/a/b/' src/a.ts")).toBe('write_scope');
+    expect(sh('cd src && touch x.ts')).toBe('write_scope');
+    expect(sh('echo hi > a.md', join(wt, 'docs'))).toBe('allowed');
+    expect(sh('npm test > /dev/null 2>&1')).toBe('allowed');
+    expect(sh('cat src/a.ts | grep x')).toBe('allowed');
+    expect(sh('echo x > .aidev/gates.yaml')).toBe('protected_path');
+  });
+
+  it('bash: false denies the shell tools', () => {
+    const g = createG0Guard({ worktree: wt, homeDir: home, appHome, bash: false });
+    for (const t of ['Bash', 'PowerShell', 'Monitor']) {
+      expect(g.check(t, { command: 'ls' })).toMatchObject({ allowed: false, rule: 'denylist', ruleId: 'shell-disabled' });
+    }
+    expect(write(g, 'src/a.ts')).toEqual({ allowed: true });
+  });
+
+  it('Windows paths: backslashes and case-insensitive matching', () => {
+    const fs: G0Fs = { lstat: (p) => (/^c:\\(?:users(?:\\me(?:\\wt(?:\\(?:src|docs))?)?)?)?\\?$/i.test(p) ? 'other' : undefined), readlink: () => '' };
+    const g = createG0Guard({ worktree: 'C:\\Users\\me\\wt', platform: 'win32', fs, homeDir: 'C:\\Users\\me', appHome: 'C:\\Users\\me\\.aidev', writeScopes: [['docs/**']] });
+    const w = (file_path: string) => verdict(g.check('Write', { file_path, content: '' }));
+    expect(w('C:\\Users\\me\\wt\\docs\\a.md')).toBe('allowed');
+    expect(w('docs\\sub\\b.md')).toBe('allowed');
+    expect(w('Docs\\a.md')).toBe('allowed');
+    expect(w('C:\\Users\\me\\wt\\src\\a.ts')).toBe('write_scope');
+    expect(w('docs\\..\\src\\a.ts')).toBe('write_scope');
+    expect(w('docs\\..\\..\\x')).toBe('outside_worktree');
+    expect(verdict(g.check('PowerShell', { command: 'Set-Content -Path src\\a.ts -Value 1' }))).toBe('write_scope');
+    expect(verdict(g.check('PowerShell', { command: 'Set-Content -Path docs\\a.md -Value 1' }))).toBe('allowed');
+  });
+});

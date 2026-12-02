@@ -222,6 +222,50 @@ describe('ClaudeProvider options', () => {
     expect(sdk.calls[1]!.options.disallowedTools).toBeUndefined();
   });
 
+  it('bash: false removes the shell tools from the implement turn (B-035)', async () => {
+    sdk.script = async function* (o) {
+      const r = await callPreToolUse(o, 'Bash', { command: 'ls' }, 'b1');
+      yield fx.assistant('s', [{ type: 'text', text: String(decision(r)) }]);
+      yield fx.success('s', 'done');
+    };
+    const events = await collect(
+      new ClaudeProvider({ tools: ['Read', 'Write', 'Edit', 'Bash', 'PowerShell'] }).run({ cwd: wt, prompt: `${phaseMarker('implement', 1)}\nDo it`, signal: new AbortController().signal, bash: false }),
+    );
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Write', 'Edit']);
+    expect(o.allowedTools).toEqual(o.tools);
+    expect(o.disallowedTools).toEqual(['Bash', 'PowerShell']);
+    // G0 denies them too (defense in depth)
+    expect(events).toContainEqual({ type: 'message', text: 'deny' });
+    expect(events.filter(isBlockedToolCall)[0]).toMatchObject({ input: { rule: 'denylist', ruleId: 'shell-disabled' } });
+  });
+
+  it('writeScopes reach G0: writes outside are denied with rule write_scope (B-035)', async () => {
+    const decisions: Record<string, string | undefined> = {};
+    sdk.script = async function* (o) {
+      const calls: [string, string, unknown][] = [
+        ['w1', 'Write', { file_path: 'src/a.ts', content: 'x' }],
+        ['w2', 'Write', { file_path: 'docs/a.md', content: 'x' }],
+        ['w3', 'Write', { file_path: '.aidev/x', content: 'x' }],
+        ['w4', 'Bash', { command: 'echo x > src/a.ts' }],
+      ];
+      yield fx.assistant('s', calls.map(([id, name, input]) => ({ type: 'tool_use' as const, id, name, input: input as Record<string, unknown> })));
+      for (const [id, name, input] of calls) {
+        const r = await callPreToolUse(o, name, input, id);
+        decisions[id] = decision(r);
+        yield fx.toolResult('s', id, decision(r) === 'deny', 'x');
+      }
+      yield fx.success('s', 'done');
+    };
+    const events = await collect(
+      new ClaudeProvider().run({ cwd: wt, prompt: `${phaseMarker('implement', 1)}\nDo it`, signal: new AbortController().signal, writeScopes: [['docs/**', '.aidev/**']] }),
+    );
+    expect(decisions).toEqual({ w1: 'deny', w2: undefined, w3: 'deny', w4: 'deny' });
+    expect(events.filter(isBlockedToolCall).map((e) => (e.input as { rule: string }).rule)).toEqual(['write_scope', 'protected_path', 'write_scope']);
+    expect(events.filter((e) => e.type === 'file_change')).toEqual([{ type: 'file_change', path: 'docs/a.md' }]);
+    expect(sdk.calls[0]!.options.disallowedTools).toBeUndefined();
+  });
+
   it('review phase: read-only tools, structured output, fresh session, G0 attached', async () => {
     sdk.script = async function* () {
       yield fx.success('rev-1', 'ignored');

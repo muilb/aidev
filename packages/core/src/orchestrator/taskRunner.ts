@@ -161,6 +161,22 @@ function skillAwareAgent(ctx: RunContext, role: AgentRole, providerId: string): 
   return { model: taskModel ?? (skillApplies ? sk.model : undefined) ?? undefined, effort: taskEffort ?? (skillApplies ? sk.effort : undefined) ?? undefined };
 }
 
+/** Write scope / shell switch of one agent turn (B-035); fields are set only when restricting. */
+export interface TurnScope {
+  writeScopes?: string[][];
+  bash?: false;
+}
+
+/**
+ * Scope of an implement turn (B-035): skill `tools.writeAllow` and the flow step's `allow_write` are kept as separate
+ * lists, so G0 checks each write target against both (= the intersection, without intersecting globs). The skill's
+ * `tools.bash: false` removes the shell tools. Plan/review turns get no scope (they are read-only anyway).
+ */
+export function implementScope(skill: Pick<Skill, 'tools'> | undefined, stepAllowWrite: string[] | undefined): TurnScope {
+  const lists = [skill?.tools?.writeAllow, stepAllowWrite].filter((l): l is string[] => l !== undefined).map((l) => [...l]);
+  return { ...(lists.length ? { writeScopes: lists } : {}), ...(skill?.tools?.bash === false ? { bash: false as const } : {}) };
+}
+
 const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 'codex' };
 
 /**
@@ -412,7 +428,8 @@ export class TaskRunner {
       end: (end) => this.endWith(end),
       plan: (_step, input) => this.stepPlan({ ...input, forkedFrom }),
       approval: (step) => this.stepApproval(step.point),
-      implement: (_step, input) => this.stepImplement({ plan: input.plan, findings: input.findings, note: input.note, alreadyImplementing: input.alreadyEntered }),
+      implement: (step, input) =>
+        this.stepImplement({ plan: input.plan, findings: input.findings, note: input.note, alreadyImplementing: input.alreadyEntered, allowWrite: step.allow_write }),
       roundDiff: (reviewOnly) => this.roundDiff(reviewOnly),
       // Each stage gets exactly the inputs it always got (the gate context and the fakes see them).
       gate: (step, { stage, gates, plan, diff, review }) =>
@@ -590,7 +607,14 @@ export class TaskRunner {
    * already moved there, B-020), implementer turn with the previous round's findings (+ the resume note), commit,
    * then the round's diff (`roundDiff`; an empty diff fails the round, D-84).
    */
-  private async stepImplement(input: { plan: string; findings: Finding[]; note?: string; alreadyImplementing?: boolean }): Promise<StepResult<RoundDiff>> {
+  private async stepImplement(input: {
+    plan: string;
+    findings: Finding[];
+    note?: string;
+    alreadyImplementing?: boolean;
+    /** The flow step's `allow_write` (D-123). */
+    allowWrite?: string[];
+  }): Promise<StepResult<RoundDiff>> {
     const ctx = this.rc;
     const { deps } = this;
     const { task } = ctx;
@@ -602,6 +626,8 @@ export class TaskRunner {
       'implementer',
       'implement',
       implementPrompt({ task: task.description, plan: input.plan, iteration: ctx.iteration, skill: ctx.skill, findings: input.findings, note: input.note }),
+      undefined,
+      implementScope(ctx.skill, input.allowWrite),
     );
     const { sha } = await this.collab(ctx, 'workspace_error', () =>
       deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal: ctx.stop.signal }),
@@ -901,6 +927,7 @@ export class TaskRunner {
     phase: AgentPhase,
     prompt: string,
     sessionId?: string,
+    scope?: TurnScope,
   ): Promise<{ finalText: string; sessionId: string }> {
     const provider = this.providerFor(ctx, role);
     let release: () => void;
@@ -911,7 +938,7 @@ export class TaskRunner {
       throw e;
     }
     try {
-      return await this.agentTurn(ctx, provider, role, phase, prompt, sessionId);
+      return await this.agentTurn(ctx, provider, role, phase, prompt, sessionId, scope);
     } finally {
       release();
     }
@@ -925,12 +952,13 @@ export class TaskRunner {
     phase: AgentPhase,
     prompt: string,
     sessionId?: string,
+    scope: TurnScope = {},
   ): Promise<{ finalText: string; sessionId: string }> {
     const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
     // Model/effort of this role: task (B-005) > skill (B-031); neither → not passed, the provider keeps its own default.
     const { model, effort } = skillAwareAgent(ctx, role, provider.id);
-    this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}) }, actor);
+    this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}), ...scope }, actor);
 
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(new Error('agent timeout')), this.config.agentTimeoutMs);
@@ -948,7 +976,7 @@ export class TaskRunner {
     try {
       // Inside try: a synchronous throw from run() must still clear the timer and listeners.
       iterator = provider
-        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal, model, effort })
+        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal, model, effort, ...scope })
         [Symbol.asyncIterator]();
       while (!done) {
         const r = await Promise.race([iterator.next(), aborted]);

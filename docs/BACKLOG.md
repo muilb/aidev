@@ -144,6 +144,7 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** chuỗi lỗi thật của ảnh chụp (`gpt-5.4`, "does not have access") được phân loại `model`; "rate limit" vẫn là `quota`; lỗi khác không đổi; task kết thúc `FAILED/model_unavailable`.
 - **Test:** `core/test/providers/errors.test.ts`, `core/test/orchestrator.test.ts` (FakeProvider trả `error` có tiền tố).
 - **Ghi chú:** cần chuỗi lỗi nguyên văn của cả hai SDK; nếu chưa có, lấy từ audit của task #2 (`end_detail`). Ghi D mới (mở rộng D-30/D-55).
+- **Chuỗi lỗi thật (Codex, task bị lỗi model, `end_reason=agent_error`):** ``codex: Project `proj_…` does not have access to model `gpt-5.4` ``. Lưu ý: (a) message đã có tiền tố vendor `codex:` từ `codex.ts:129`, nên kết quả sau `formatAgentError` là `model: codex: …`; (b) tên model nằm trong dấu backtick → trích được cho `end_detail`; (c) trong test dùng project id giả (`proj_TEST`), không dùng id thật. Chưa có chuỗi thật của Claude SDK.
 
 #### B-004 — Web: thẻ lỗi có hành động + "New session with same settings" (M)
 - **Vì sao:** V2; "bước đầu nên làm ngay" ở kế hoạch mục 4. Chưa cần resume.

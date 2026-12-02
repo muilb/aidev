@@ -11,6 +11,7 @@ import type { Actor, EndReason, Finding, ReviewResult, TaskState } from '../type
 import { isTerminalState } from '../types.js';
 import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
 import type { AgentRole, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, UsageTotals } from './events.js';
+import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { findingSetKey } from './findings.js';
 import { DEFAULT_MAX_PATCH_CHARS, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
@@ -25,6 +26,11 @@ export interface OrchestratorDeps {
   implementer: AgentProvider;
   /** Codex in production: REVIEWING. May be the same instance as `implementer` in tests. */
   reviewer: AgentProvider;
+  /**
+   * Optional per-task provider choice (B-006): called once per role per run with the task's
+   * `<role>_provider` (undefined = not chosen). Absent → `implementer` / `reviewer` above.
+   */
+  resolveProvider?: ResolveProvider;
   gates: GateRunner;
   workspace: Workspace;
   decider: Decider;
@@ -71,6 +77,8 @@ interface RunContext {
   skill?: Skill;
   gates?: GateSession;
   implementerSession?: string;
+  /** Provider of each role, resolved on first use and kept for the run (a review retry resumes the same vendor). */
+  providers?: Partial<Record<AgentRole, AgentProvider>>;
   usage: Record<AgentRole, UsageTotals>;
   /** Set right before createPullRequest starts; from then on stop() is refused (D-41). */
   prStarted?: boolean;
@@ -596,11 +604,37 @@ export class Orchestrator {
         iteration: ctx.iteration,
         attempt,
         role: 'reviewer',
-        providerId: this.deps.reviewer.id,
+        providerId: this.providerFor(ctx, 'reviewer').id,
         ...(parsed.ok ? { review: parsed.review } : { parseError: parsed.error }),
       },
-      agentActor('reviewer', this.deps.reviewer),
+      agentActor('reviewer', this.providerFor(ctx, 'reviewer')),
     );
+  }
+
+  /**
+   * The provider of `role` for this run (B-006). The implementer must be Claude (Q15); a resolver
+   * error (unknown provider) ends the task FAILED `agent_error` before any prompt is recorded.
+   */
+  private providerFor(ctx: RunContext, role: AgentRole): AgentProvider {
+    const cached = ctx.providers?.[role];
+    if (cached) return cached;
+    const chosen = (role === 'implementer' ? ctx.task.implementerProvider : ctx.task.reviewerProvider) ?? undefined;
+    if (role === 'implementer') {
+      const err = implementerProviderError(chosen);
+      if (err) throw new TaskEnd('FAILED', 'agent_error', err);
+    }
+    let provider: AgentProvider;
+    if (this.deps.resolveProvider) {
+      try {
+        provider = this.deps.resolveProvider(role, chosen);
+      } catch (e) {
+        throw new TaskEnd('FAILED', 'agent_error', errorMessage(e));
+      }
+    } else {
+      provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
+    }
+    ctx.providers = { ...ctx.providers, [role]: provider };
+    return provider;
   }
 
   private async resolveSkill(ctx: RunContext): Promise<Skill | undefined> {
@@ -725,7 +759,7 @@ export class Orchestrator {
     prompt: string,
     sessionId?: string,
   ): Promise<{ finalText: string; sessionId: string }> {
-    const provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
+    const provider = this.providerFor(ctx, role);
     const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
     // Per-task model/effort of this role (B-005); null → not passed, provider keeps its own default.

@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import type { AgentProvider, AgentRunInput } from '@aidev/core';
-import { applyAgentDefaults, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
+import { applyAgentDefaults, createProviderResolver, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
+import { FakeProvider, fakeScenario, implementerProviderError, UnsupportedProviderError } from '@aidev/core';
+import type { SettingsStore } from './settings.js';
 
 const LOCAL = { origin: 'http://localhost:5173' };
 
@@ -291,6 +293,178 @@ describe('AIDEV_REVIEWER (no SDK calls)', () => {
       expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ fake: true, reviewer: 'fake' });
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe('provider per task (B-006, no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-res-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('reviewer = task ?? saved Settings default ?? AIDEV_REVIEWER ?? codex; /api/meta reports the default', async () => {
+    for (const [reviewerEnv, expected] of [[undefined, 'codex'], ['claude', 'claude'], ['codex', 'codex']] as const) {
+      const home = mkdtempSync(join(tmp, 'h-'));
+      const { app, ctx } = await buildApp({ env: { ...env, AIDEV_HOME: home, ...(reviewerEnv ? { AIDEV_REVIEWER: reviewerEnv } : {}) }, fakeMode: null, webDist: null });
+      try {
+        const resolve = ctx.deps.resolveProvider!;
+        // Nothing chosen anywhere → the environment default (AIDEV_REVIEWER), also shown by /api/settings and /api/meta.
+        expect(resolve('reviewer', undefined).id).toBe(expected);
+        expect(resolve('reviewer', undefined)).toBe(ctx.deps.reviewer);
+        expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: expected });
+        expect((await app.inject({ method: 'GET', url: '/api/settings' })).json().defaultReviewer).toEqual({ provider: expected });
+        // The task's choice wins.
+        expect(resolve('reviewer', 'claude').id).toBe('claude');
+        expect(resolve('reviewer', 'codex').id).toBe('codex');
+        expect(resolve('reviewer', 'claude')).not.toBe(ctx.deps.implementer);
+        // A saved Settings default wins over AIDEV_REVIEWER, and is read per call.
+        const other = expected === 'claude' ? 'codex' : 'claude';
+        await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: other } } });
+        expect(resolve('reviewer', undefined).id).toBe(other);
+        expect((await app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: other });
+        expect(resolve('reviewer', expected).id).toBe(expected);
+        // Implementer is Claude.
+        expect(resolve('implementer', undefined)).toBe(ctx.deps.implementer);
+        expect(resolve('implementer', 'claude')).toBe(ctx.deps.implementer);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
+  it('implementer other than claude and unknown providers are rejected with clear errors', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      const resolve = ctx.deps.resolveProvider!;
+      expect(() => resolve('implementer', 'codex')).toThrow(UnsupportedProviderError);
+      expect(() => resolve('implementer', 'codex')).toThrow(implementerProviderError('codex')!);
+      expect(() => resolve('reviewer', 'copilot')).toThrow(/unknown reviewer provider "copilot" \(expected one of: claude, codex\)/);
+      // Settings cannot make Codex the default implementer either (same message).
+      const r = await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultImplementer: { provider: 'codex' } } });
+      expect(r.statusCode).toBe(400);
+      expect(r.json().error).toContain(implementerProviderError('codex')!);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Settings model/effort reach a reviewer only when its provider matches the default (D-101)', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'codex', model: 'gpt-5-codex', effort: 'high' } } });
+      const input: AgentRunInput = { cwd: tmp, prompt: 'x', signal: new AbortController().signal };
+      // Task picks Claude as reviewer: the Codex default model must not reach it.
+      const claudeRev = ctx.deps.resolveProvider!('reviewer', 'claude') as SettingsAwareClaudeProvider;
+      expect(applyAgentDefaults(input, claudeRev.defaults(), claudeRev.id)).not.toHaveProperty('model');
+      const codexRev = ctx.deps.resolveProvider!('reviewer', undefined) as SettingsAwareCodexProvider;
+      expect(applyAgentDefaults(input, codexRev.defaults(), codexRev.id)).toMatchObject({ model: 'gpt-5-codex', effort: 'high' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('createProviderResolver works on any registry; fake mode has no resolver (behaviour unchanged)', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: 'pass', webDist: null });
+    try {
+      expect(ctx.deps.resolveProvider).toBeUndefined();
+      expect(ctx.reviewer).toBe('fake');
+      const stub = (id: 'claude' | 'codex'): AgentProvider => ({ id, run: async function* () {} });
+      const reg = { implementer: { claude: stub('claude') }, reviewer: { claude: stub('claude'), codex: stub('codex') } };
+      const resolve = createProviderResolver(reg, ctx.settings);
+      expect(resolve('reviewer', undefined)).toBe(reg.reviewer.codex);
+      expect(resolve('reviewer', 'claude')).toBe(reg.reviewer.claude);
+      expect(resolve('implementer', undefined)).toBe(reg.implementer.claude);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('B-006 review fixes (no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-fix-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('a Codex implementer saved before B-006 is ignored: Claude implements, without that model', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: null, webDist: null });
+    try {
+      ctx.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('defaultImplementer', JSON.stringify({ provider: 'codex', model: 'gpt-5-codex', effort: 'high' }));
+      expect(ctx.settings.get().defaultImplementer).toEqual({ provider: 'claude' });
+      expect(ctx.settings.saved().defaultImplementer).toBe(false);
+      expect((await app.inject({ method: 'GET', url: '/api/settings' })).json()).toMatchObject({ defaultImplementer: { provider: 'claude' }, defaultImplementerSaved: false });
+      const impl = ctx.deps.resolveProvider!('implementer', undefined) as SettingsAwareClaudeProvider;
+      expect(impl).toBe(ctx.deps.implementer);
+      expect(applyAgentDefaults({ cwd: tmp, prompt: 'x', signal: new AbortController().signal }, impl.defaults(), impl.id)).not.toHaveProperty('model');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('a task runs with Claude when the DB holds an old Codex implementer default', async () => {
+    const repo = makeRepo(join(tmp, 'repo'));
+    const seen: string[] = [];
+    const claude = new FakeProvider({ ...fakeScenario('pass', { delayMs: 0 }), id: 'claude' });
+    const codex = new FakeProvider({ ...fakeScenario('pass', { delayMs: 0 }), id: 'codex' });
+    // Set right after buildApp; the resolver only runs once a task starts.
+    let appSettings: SettingsStore | undefined;
+    const { app, ctx } = await buildApp({
+      env,
+      fakeMode: null,
+      webDist: null,
+      providers: {
+        implementer: claude,
+        reviewer: codex,
+        fakeMode: 'pass',
+        // The real resolver over fakes; it reads the app's own settings through this closure.
+        resolve: (role, id) => {
+          seen.push(`${role}:${id ?? '-'}`);
+          return createProviderResolver({ implementer: { claude }, reviewer: { claude, codex } }, appSettings!)(role, id);
+        },
+      },
+    });
+    appSettings = ctx.settings;
+    try {
+      ctx.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('defaultImplementer', JSON.stringify({ provider: 'codex' }));
+      const project = ctx.projects.create({ name: 'r', path: repo });
+      const t = ctx.orchestrator.createTask({ projectId: project.id, description: 'add hello' });
+      await ctx.orchestrator.whenIdle();
+      expect(ctx.tasks.get(t.id)!.state).toBe('PR_CREATED');
+      expect(seen).toEqual(['implementer:-', 'reviewer:-']);
+      expect(claude.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
+      expect(codex.calls.map((c) => c.phase)).toEqual(['review']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('GET then PUT of only the denylist does not save defaultReviewer (AIDEV_REVIEWER keeps applying)', async () => {
+    const home = join(tmp, 'home');
+    const a = await buildApp({ env: { ...env, AIDEV_HOME: home, AIDEV_REVIEWER: 'claude' }, fakeMode: null, webDist: null });
+    try {
+      const s0 = (await a.app.inject({ method: 'GET', url: '/api/settings' })).json();
+      expect(s0).toMatchObject({ defaultReviewer: { provider: 'claude' }, defaultReviewerSaved: false, defaultImplementerSaved: false });
+      const r = await a.app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['rm\\s+-rf'] } });
+      expect(r.json()).toMatchObject({ defaultReviewerSaved: false });
+    } finally {
+      await a.app.close();
+    }
+    // Restart with a different AIDEV_REVIEWER: the new value applies.
+    const b = await buildApp({ env: { ...env, AIDEV_HOME: home, AIDEV_REVIEWER: 'codex' }, fakeMode: null, webDist: null });
+    try {
+      expect(b.ctx.deps.resolveProvider!('reviewer', undefined).id).toBe('codex');
+      expect((await b.app.inject({ method: 'GET', url: '/api/meta' })).json()).toMatchObject({ reviewer: 'codex' });
+      const put = await b.app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'claude' } } });
+      expect(put.json()).toMatchObject({ defaultReviewer: { provider: 'claude' }, defaultReviewerSaved: true });
+    } finally {
+      await b.app.close();
     }
   });
 });

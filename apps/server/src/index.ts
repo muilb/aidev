@@ -9,7 +9,7 @@ if (ctx.fakeMode) {
   app.log.warn(`FAKE MODE (${ctx.fakeMode}): agents are scripted. Gates, git worktrees, the database and the audit log are real; the decider is the local fallback, gh is disabled, and branches are only pushed to remotes that are local paths.`);
 }
 if (ctx.reviewer === 'claude') {
-  app.log.warn('AIDEV_REVIEWER=claude: Claude also reviews (separate read-only session). A different vendor is a stronger check (D-95).');
+  app.log.warn('Default reviewer is Claude (AIDEV_REVIEWER or Settings): Claude also reviews (separate read-only session). A different vendor is a stronger check (D-95).');
 }
 app.log.info(`aidev listening on http://${host}:${port}`);
 

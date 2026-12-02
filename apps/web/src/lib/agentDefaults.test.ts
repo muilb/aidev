@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeAgent, reviewerProviderNote, toAgentForm, toAgentPayload, withProvider } from './agentDefaults';
+import { agentFormDirty, changedAgentDefaults, describeAgent, reviewerProviderNote, reviewerSourceNote, toAgentForm, toAgentPayload, withProvider } from './agentDefaults';
 
 describe('agentDefaults', () => {
   it('maps settings to form and back; empty = cleared', () => {
@@ -20,5 +20,37 @@ describe('agentDefaults', () => {
     expect(reviewerProviderNote('codex', 'claude')).toMatch(/currently Claude/);
     expect(reviewerProviderNote('codex', 'codex')).toMatch(/currently the same/);
     expect(reviewerProviderNote('codex', undefined)).toMatch(/no effect yet/);
+  });
+});
+
+describe('agent defaults: only changed groups are saved (B-006)', () => {
+  const loaded = { defaultImplementer: { provider: 'claude' as const }, defaultReviewer: { provider: 'claude' as const, model: 'opus' } };
+  const forms = () => ({ defaultImplementer: toAgentForm(loaded.defaultImplementer, 'claude'), defaultReviewer: toAgentForm(loaded.defaultReviewer, 'codex') });
+
+  it('unchanged forms send nothing (a value derived from AIDEV_REVIEWER is not pinned)', () => {
+    expect(changedAgentDefaults(forms(), loaded)).toEqual({});
+    // whitespace / an effort the provider ignores do not count as a change
+    expect(changedAgentDefaults({ ...forms(), defaultReviewer: { provider: 'claude', model: ' opus ', effort: 'ultra' } }, loaded)).toEqual({});
+  });
+
+  it('sends only the changed group', () => {
+    const f = forms();
+    f.defaultReviewer = withProvider(f.defaultReviewer, 'codex');
+    expect(changedAgentDefaults(f, loaded)).toEqual({ defaultReviewer: { provider: 'codex', model: 'opus', effort: '' } });
+    const g = forms();
+    g.defaultImplementer = { ...g.defaultImplementer, model: 'sonnet' };
+    expect(changedAgentDefaults(g, loaded)).toEqual({ defaultImplementer: { provider: 'claude', model: 'sonnet', effort: '' } });
+  });
+
+  it('before settings load, compares with the fallbacks', () => {
+    expect(agentFormDirty(toAgentForm(undefined, 'codex'), undefined, 'codex')).toBe(false);
+    expect(changedAgentDefaults({ defaultImplementer: toAgentForm(undefined, 'claude'), defaultReviewer: toAgentForm(undefined, 'codex') }, undefined)).toEqual({});
+  });
+
+  it('says when the reviewer follows AIDEV_REVIEWER', () => {
+    expect(reviewerSourceNote(false, false, 'claude')).toMatch(/Not saved: .*AIDEV_REVIEWER \(currently Claude\)/);
+    expect(reviewerSourceNote(true, false, 'codex')).toMatch(/^Saved:/);
+    expect(reviewerSourceNote(false, true, 'codex')).toMatch(/instead of AIDEV_REVIEWER/);
+    expect(reviewerSourceNote(undefined, false, 'fake')).toMatch(/Fake mode/);
   });
 });

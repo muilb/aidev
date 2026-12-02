@@ -128,6 +128,24 @@ describe('server (fake mode)', () => {
     expect(c.effectiveAgents.reviewer.source.model).toBe('default');
   });
 
+  it('B-032: GET /api/skills?projectId= merges the repo working-directory skills over the global ones', async () => {
+    const projectId = await registerProject();
+    const dir = join(repo, '.aidev', 'skills', 'fix-bug');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'skill.yaml'), 'description: project fix\nimplementPrompt: i\nreviewCriteria: r\n');
+    const other = join(repo, '.aidev', 'skills', 'repo-only');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'skill.yaml'), 'description: only here\nimplementPrompt: i\nreviewCriteria: r\ndraft: true\n');
+    const plain = (await getJson('/api/skills')).skills as { name: string; source: string; kind: string; description: string }[];
+    expect(plain.map((s) => [s.name, s.source, s.kind])).toEqual([['fix-bug', 'global', 'built-in'], ['implement-feature', 'global', 'built-in']]);
+    const merged = (await getJson(`/api/skills?projectId=${projectId}`)).skills as typeof plain;
+    expect(merged.map((s) => [s.name, s.source, s.kind])).toEqual([['fix-bug', 'project', 'custom'], ['implement-feature', 'global', 'built-in'], ['repo-only', 'project', 'draft']]);
+    expect(merged[0]!.description).toBe('project fix');
+    expect((await app.inject({ method: 'GET', url: '/api/skills?projectId=nope' })).statusCode).toBe(404);
+    // an explicit project-only skill is accepted when creating a task
+    expect((await post('/api/tasks', { projectId, description: 'x', skill: 'repo-only' })).statusCode).toBe(201);
+  });
+
   it('B-007: task implementer/reviewer are stored, validated and reported as effectiveAgents', async () => {
     const projectId = await registerProject();
     const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });

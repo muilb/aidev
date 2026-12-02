@@ -12,8 +12,19 @@ export interface SkillAgent {
   effort?: string;
 }
 
+/** B-032: where the definition came from; a project skill (`<repo>/.aidev/skills`) wins over a global one (`~/.aidev/skills`) of the same name. */
+export type SkillSource = 'global' | 'project';
+/**
+ * B-032: `built-in` = seeded from the package and not edited since (D-34: only a label, the file is the user's);
+ * `draft` = the YAML has `draft: true`; everything else is `custom`.
+ */
+export type SkillKind = 'built-in' | 'custom' | 'draft';
+
 export interface Skill {
   name: string;
+  /** Always set by FileSkillRegistry; optional so in-memory skills (tests, fakes) need not say. */
+  source?: SkillSource;
+  kind?: SkillKind;
   description: string;
   /** Prepended to the implementer prompt. */
   implementPrompt: string;
@@ -36,6 +47,7 @@ export interface Skill {
 }
 
 export interface SkillRegistry {
-  list(): Promise<Skill[]>;
-  get(name: string): Promise<Skill | undefined>;
+  /** `projectPath`: a repo root or a task worktree whose `.aidev/skills` is merged over the global skills (B-032). */
+  list(projectPath?: string): Promise<Skill[]>;
+  get(name: string, projectPath?: string): Promise<Skill | undefined>;
 }

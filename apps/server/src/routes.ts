@@ -111,7 +111,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   // worktree (committed files, like the run itself), a queued one from the repo's working directory.
   const skillOf = async (t: Task, p: Project | undefined) => {
     const name = t.resolvedSkill ?? t.skill;
-    return name ? skills.get(name) : undefined;
+    return name ? skills.get(name, t.worktreePath ?? p?.path) : undefined;
   };
   const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf };
   const getTask = (id: string) => {
@@ -165,11 +165,20 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   // ------------------------------------------------------------ skills
 
-  app.get('/api/skills', async () => {
-    const list = await skills.list();
+  /**
+   * `?projectId=` merges the project's `<repo>/.aidev/skills` (read from the repo's working directory, like D-102/D-119;
+   * running tasks read the committed copy in the worktree, like gates.yaml, D-46/D-82). Unknown project → 404.
+   */
+  app.get<{ Querystring: { projectId?: string } }>('/api/skills', async (req) => {
+    const projectId = req.query.projectId || undefined;
+    const project = projectId ? projects.get(projectId) : undefined;
+    if (projectId && !project) throw new HttpError(404, 'project not found');
+    const list = await skills.list(project?.path);
     return {
       skills: list.map((s) => ({
         name: s.name,
+        source: s.source,
+        kind: s.kind,
         description: s.description,
         extraGates: s.extraGates.map((g) => g.name),
         ...(s.whenToUse ? { whenToUse: s.whenToUse } : {}),
@@ -214,7 +223,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
-    const chosenSkill = skill ? await skills.get(skill) : undefined;
+    const chosenSkill = skill ? await skills.get(skill, projects.get(body.projectId)!.path) : undefined;
     if (skill && !chosenSkill) throw new HttpError(400, `unknown skill: ${skill}`);
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));

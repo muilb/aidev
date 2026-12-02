@@ -155,3 +155,73 @@ describe('skill schema (B-031)', () => {
     expect(warnings[0]!.message).toContain(field);
   });
 });
+
+describe('two sources, source and kind (B-032)', () => {
+  const yaml = (d: string, extra = '') => `description: ${d}\nimplementPrompt: i\nreviewCriteria: r\n${extra}`;
+  const put = async (dir: string, name: string, text: string) => {
+    await mkdir(join(dir, name), { recursive: true });
+    await writeFile(join(dir, name, 'skill.yaml'), text);
+  };
+
+  it('project skills are merged over global ones by name; source says where each came from', async () => {
+    const dir = skillsDir({ AIDEV_HOME: home });
+    const repo = join(home, 'repo');
+    await put(dir, 'a', yaml('global a'));
+    await put(dir, 'b', yaml('global b'));
+    await put(join(repo, '.aidev', 'skills'), 'b', yaml('project b'));
+    await put(join(repo, '.aidev', 'skills'), 'c', yaml('project c'));
+    const reg = new FileSkillRegistry(dir);
+    expect((await reg.list()).map((s) => [s.name, s.source])).toEqual([['a', 'global'], ['b', 'global']]);
+    expect((await reg.list(repo)).map((s) => [s.name, s.source, s.description])).toEqual([
+      ['a', 'global', 'global a'],
+      ['b', 'project', 'project b'],
+      ['c', 'project', 'project c'],
+    ]);
+    expect(await reg.get('b', repo)).toMatchObject({ source: 'project', description: 'project b' });
+    expect(await reg.get('b')).toMatchObject({ source: 'global', description: 'global b' });
+    expect(await reg.get('c')).toBeUndefined();
+    // a repo without .aidev/skills is just the global list
+    expect((await reg.list(join(home, 'none'))).map((s) => s.name)).toEqual(['a', 'b']);
+  });
+
+  it('kind: built-in only while seeded and untouched; edited -> custom; draft flag -> draft', async () => {
+    const dir = skillsDir({ AIDEV_HOME: home });
+    await seedBuiltinSkills(dir);
+    const reg = new FileSkillRegistry(dir);
+    expect((await reg.list()).map((s) => [s.name, s.kind])).toEqual([['fix-bug', 'built-in'], ['implement-feature', 'built-in']]);
+    const file = join(dir, 'fix-bug', 'skill.yaml');
+    await writeFile(file, (await readFile(file, 'utf8')) + '# tweaked\n');
+    expect((await reg.get('fix-bug'))!.kind).toBe('custom');
+    // a skill with a built-in's name that was never seeded is custom; a project skill is never built-in
+    await rm(join(dir, '.seeded.json'));
+    expect((await reg.get('implement-feature'))!.kind).toBe('custom');
+    await put(dir, 'wip', yaml('w', 'draft: true\n'));
+    expect(await reg.get('wip')).toMatchObject({ kind: 'draft', source: 'global' });
+    expect(await reg.get('wip')).not.toHaveProperty('draft');
+  });
+
+  it('a project copy of a built-in is custom, and warnings say which directory is broken', async () => {
+    const dir = skillsDir({ AIDEV_HOME: home });
+    await seedBuiltinSkills(dir);
+    const repo = join(home, 'repo');
+    const builtin = await readFile(join(dir, 'fix-bug', 'skill.yaml'), 'utf8');
+    await put(join(repo, '.aidev', 'skills'), 'fix-bug', builtin);
+    await put(join(repo, '.aidev', 'skills'), 'broken', 'description: only\n');
+    const reg = new FileSkillRegistry(dir);
+    expect(await reg.get('fix-bug', repo)).toMatchObject({ source: 'project', kind: 'custom' });
+    expect(reg.lastWarnings).toMatchObject([{ name: 'broken', source: 'project' }]);
+  });
+
+  it('does not cache: a hand edit shows in the next list', async () => {
+    const dir = skillsDir({ AIDEV_HOME: home });
+    const repo = join(home, 'repo');
+    await put(dir, 'a', yaml('one'));
+    const reg = new FileSkillRegistry(dir);
+    expect((await reg.get('a', repo))!.description).toBe('one');
+    await put(dir, 'a', yaml('two'));
+    await put(join(repo, '.aidev', 'skills'), 'a', yaml('three'));
+    expect((await reg.get('a', repo))!.description).toBe('three');
+    await rm(join(repo, '.aidev'), { recursive: true });
+    expect((await reg.get('a', repo))!.description).toBe('two');
+  });
+});

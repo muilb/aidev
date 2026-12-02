@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -1578,5 +1578,21 @@ describe('Orchestrator — skill defaults (B-031)', () => {
     });
     await h.run();
     expect(seen).toEqual(['use for docs', 'plain b']);
+  });
+
+  it('asks the registry for project skills in the task worktree (committed copy), not the repo path (B-032)', async () => {
+    const skills: Skill[] = [{ name: 's', ...base } as Skill];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills });
+    const get = vi.spyOn(InMemorySkillRegistry.prototype, 'get');
+    const list = vi.spyOn(InMemorySkillRegistry.prototype, 'list');
+    try {
+      const t = await h.run({ skill: 's' });
+      expect(get.mock.calls[0]).toEqual(['s', t.worktreePath]);
+      await h.run();
+      expect(list.mock.calls[0]![0]).toBe(h.tasks.list()[1]!.worktreePath);
+    } finally {
+      get.mockRestore();
+      list.mockRestore();
+    }
   });
 });

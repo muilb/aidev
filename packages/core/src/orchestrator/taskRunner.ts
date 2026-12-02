@@ -516,7 +516,7 @@ export class TaskRunner {
 
     // The skill actually used by the first run (D-39); the Decider is not asked again.
     if (stored.resolvedSkill) {
-      ctx.skill = await this.collab(ctx, 'config_error', () => deps.skills.get(stored.resolvedSkill!));
+      ctx.skill = await this.collab(ctx, 'config_error', () => deps.skills.get(stored.resolvedSkill!, ctx.handle?.cwd));
       if (!ctx.skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${stored.resolvedSkill}`);
     }
     const baseline = deps.tasks.getGateBaseline(stored.id);
@@ -832,10 +832,10 @@ export class TaskRunner {
     let skill: Skill | undefined;
     let choice: SkillChoice | undefined;
     if (task.skill) {
-      skill = await this.collab(ctx, 'config_error', () => deps.skills.get(task.skill!));
+      skill = await this.collab(ctx, 'config_error', () => deps.skills.get(task.skill!, ctx.handle?.cwd));
       if (!skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${task.skill}`);
     } else {
-      const all = await this.collab(ctx, 'config_error', () => deps.skills.list());
+      const all = await this.collab(ctx, 'config_error', () => deps.skills.list(ctx.handle?.cwd));
       if (all.length > 0) {
         try {
           choice = await deps.decider.chooseSkill({

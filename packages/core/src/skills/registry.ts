@@ -7,7 +7,7 @@ import { gateHarnessFields, refineGateDefinition } from '../gates/config.js';
 import { AGENT_EFFORTS, AGENT_PROVIDER_IDS } from '../agents/types.js';
 import { implementerProviderError } from '../orchestrator/agentProviders.js';
 import { aidevHome } from '../paths.js';
-import type { Skill, SkillRegistry } from './types.js';
+import type { Skill, SkillRegistry, SkillSource } from './types.js';
 
 const nullToUndef = (v: unknown) => (v === null ? undefined : v);
 
@@ -62,6 +62,7 @@ const SkillFileSchema = z.object({
     )
     .default([])),
   outputFormat: z.preprocess(nullToUndef, z.string().optional()),
+  draft: z.preprocess(nullToUndef, z.boolean().optional()),
   whenToUse: z.preprocess(nullToUndef, z.string().trim().min(1).optional()),
   agents: z.preprocess(
     nullToUndef,
@@ -79,6 +80,8 @@ const KNOWN_KEYS = new Set(Object.keys(SkillFileSchema.shape));
 export interface SkillWarning {
   name: string;
   message: string;
+  /** Which directory the broken skill is in (B-032). */
+  source?: SkillSource;
 }
 
 export interface SkillLoadResult {
@@ -134,8 +137,17 @@ export async function seedBuiltinSkills(dest: string = skillsDir(), source: stri
   return seeded;
 }
 
-/** Load all skills; invalid ones are reported in `warnings`, never thrown. */
-export async function loadSkills(dir: string = skillsDir()): Promise<SkillLoadResult> {
+export interface LoadSkillsOptions {
+  /** Default 'global'. */
+  source?: SkillSource;
+  /** Is this skill, as read from disk, an untouched built-in? Only asked for global skills. */
+  isBuiltin?: (name: string, rawText: string) => Promise<boolean>;
+}
+
+/** Load all skills of one directory; invalid ones are reported in `warnings`, never thrown. */
+export async function loadSkills(dir: string = skillsDir(), opts: LoadSkillsOptions = {}): Promise<SkillLoadResult> {
+  const source = opts.source ?? 'global';
+  const warn = (name: string, message: string) => result.warnings.push({ name, message, source });
   const result: SkillLoadResult = { skills: [], warnings: [] };
   let entries;
   try {
@@ -147,36 +159,76 @@ export async function loadSkills(dir: string = skillsDir()): Promise<SkillLoadRe
     try {
       // stat (not dirent) so symlinked skill directories are followed.
       if (!(await stat(join(dir, entry.name))).isDirectory()) continue;
-      const raw = parse(await readFile(join(dir, entry.name, 'skill.yaml'), 'utf8'));
+      const text = await readFile(join(dir, entry.name, 'skill.yaml'), 'utf8');
+      const raw = parse(text);
       const parsed = SkillFileSchema.safeParse(raw);
       if (!parsed.success) {
-        result.warnings.push({ name: entry.name, message: parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ') });
+        warn(entry.name, parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; '));
         continue;
       }
       const unknown = raw && typeof raw === 'object' ? Object.keys(raw).filter((k) => !KNOWN_KEYS.has(k)) : [];
-      if (unknown.length > 0) result.warnings.push({ name: entry.name, message: `unknown keys ignored: ${unknown.join(', ')}` });
-      result.skills.push({ name: entry.name, ...parsed.data });
+      if (unknown.length > 0) warn(entry.name, `unknown keys ignored: ${unknown.join(', ')}`);
+      const { draft, ...def } = parsed.data;
+      const kind = draft ? 'draft' : source === 'global' && (await opts.isBuiltin?.(entry.name, text)) ? 'built-in' : 'custom';
+      result.skills.push({ name: entry.name, source, kind, ...def });
     } catch (err) {
-      result.warnings.push({ name: entry.name, message: err instanceof Error ? err.message : String(err) });
+      warn(entry.name, err instanceof Error ? err.message : String(err));
     }
   }
   return result;
 }
 
-/** File-based registry; re-reads the directory on each call so edits apply to new tasks. */
+/** `<root>/.aidev/skills` of a repo or a task worktree. */
+export function projectSkillsDir(root: string): string {
+  return join(root, '.aidev', 'skills');
+}
+
+const normalizeText = (t: string) => t.replace(/\r\n/g, '\n');
+
+/**
+ * File-based registry (B-032): global skills from `dir`, plus the project's from `<projectPath>/.aidev/skills` when a
+ * path is given (the project one wins by name). Nothing is cached: every call re-reads the disk, so a hand edit shows
+ * at once and new tasks see it.
+ */
 export class FileSkillRegistry implements SkillRegistry {
   lastWarnings: SkillWarning[] = [];
 
-  constructor(private readonly dir: string = skillsDir()) {}
+  constructor(
+    private readonly dir: string = skillsDir(),
+    private readonly builtinDir: string = builtinSkillsDir(),
+  ) {}
 
-  async list(): Promise<Skill[]> {
-    const { skills, warnings } = await loadSkills(this.dir);
-    this.lastWarnings = warnings;
-    return skills;
+  /** Names listed in `<dir>/.seeded.json`. */
+  private async seededNames(): Promise<Set<string>> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(join(this.dir, MARKER), 'utf8'));
+      if (Array.isArray(parsed)) return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+    } catch {
+      /* never seeded */
+    }
+    return new Set();
   }
 
-  async get(name: string): Promise<Skill | undefined> {
-    return (await this.list()).find((s) => s.name === name);
+  async list(projectPath?: string): Promise<Skill[]> {
+    const seeded = await this.seededNames();
+    const isBuiltin = async (name: string, text: string) => {
+      if (!seeded.has(name)) return false;
+      try {
+        return normalizeText(await readFile(join(this.builtinDir, name, 'skill.yaml'), 'utf8')) === normalizeText(text);
+      } catch {
+        return false;
+      }
+    };
+    const global = await loadSkills(this.dir, { source: 'global', isBuiltin });
+    const project = projectPath ? await loadSkills(projectSkillsDir(projectPath), { source: 'project' }) : { skills: [], warnings: [] };
+    this.lastWarnings = [...global.warnings, ...project.warnings];
+    const byName = new Map<string, Skill>();
+    for (const s of [...global.skills, ...project.skills]) byName.set(s.name, s);
+    return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+
+  async get(name: string, projectPath?: string): Promise<Skill | undefined> {
+    return (await this.list(projectPath)).find((s) => s.name === name);
   }
 }
 

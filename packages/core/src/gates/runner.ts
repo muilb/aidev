@@ -6,6 +6,7 @@ import { DEFAULT_GATE_TIMEOUT_SEC, loadGatesConfig, type GatesConfig } from './c
 import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
 import { abortedResult, defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
+import type { PythonResolver } from './runtime.js';
 import { snapshotWorktree } from './snapshot.js';
 import type {
   GateDefinition,
@@ -26,6 +27,8 @@ export interface ScriptGateRunnerOptions {
    * Default: `process.env` minus SCRUBBED_ENV_VARS (API keys, GitHub tokens).
    */
   env?: NodeJS.ProcessEnv;
+  /** Override how `runtime: python` gates find Python (tests; default uv → python3 → py). */
+  resolvePython?: PythonResolver;
 }
 
 export class ScriptGateRunner implements GateRunner {
@@ -37,7 +40,7 @@ export class ScriptGateRunner implements GateRunner {
     const cwd = input.workspace.cwd;
     const config = await loadGatesConfig(cwd);
     const defs = [...config.quick, ...config.full, ...input.extraGates];
-    const protectedFiles = [...new Set(defs.flatMap((d) => referencedScripts(d.run, cwd)))].sort();
+    const protectedFiles = [...new Set(defs.flatMap((d) => referencedScripts(d, cwd)))].sort();
     const baseline = await captureIntegrityBaseline(cwd, { protectedFiles, ...(input.signal ? { signal: input.signal } : {}) });
     return new ScriptGateSession(config, baseline, input.extraGates, this.options);
   }
@@ -111,6 +114,7 @@ export class ScriptGateSession implements GateSession {
       env,
       defaultTimeoutSec: this.options.defaultTimeoutSec ?? DEFAULT_GATE_TIMEOUT_SEC,
       signal,
+      ...(this.options.resolvePython ? { resolvePython: this.options.resolvePython } : {}),
     }).catch((e: unknown) => ({ gate: def.name, status: 'env_error' as const, summary: `gate crashed: ${errorMessage(e)}`, findings: [] }));
   }
 }

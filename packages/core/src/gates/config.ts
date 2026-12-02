@@ -13,12 +13,19 @@ export const GATES_CONFIG_PATH = '.aidev/gates.yaml';
 /** Timeout used when a gate does not set `timeout` (seconds). */
 export const DEFAULT_GATE_TIMEOUT_SEC = 600;
 
-const gateDefinitionSchema = z.strictObject({
-  name: z.string().trim().min(1),
-  run: z.string().trim().min(1),
-  timeout: z.number().positive().optional(),
-  retry_on_flaky: z.number().int().nonnegative().optional(),
-});
+const gateDefinitionSchema = z
+  .strictObject({
+    name: z.string().trim().min(1),
+    run: z.string().trim().min(1),
+    runtime: z.enum(['shell', 'python', 'node', 'binary']).optional(),
+    args: z.array(z.string()).optional(),
+    timeout: z.number().positive().optional(),
+    retry_on_flaky: z.number().int().nonnegative().optional(),
+  })
+  .refine((g) => !(g.args !== undefined && (g.runtime ?? 'shell') === 'shell'), {
+    message: '`args` requires runtime python, node or binary (a shell gate takes its arguments inside `run`)',
+    path: ['args'],
+  });
 
 const gatesConfigSchema = z.strictObject({
   gates: z

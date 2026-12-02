@@ -23,6 +23,14 @@ export {
   MAX_FINDING_MESSAGE_CHARS,
   type ScriptGateContext,
 } from './scriptGate.js';
+export {
+  defaultPythonResolver,
+  resolveGateLaunch,
+  PYTHON_MISSING_MESSAGE,
+  type PythonLauncher,
+  type PythonResolver,
+  type GateLaunch,
+} from './runtime.js';
 export { runCommand, killProcessTree, type RunCommandInput, type RunCommandResult } from './process.js';
 export {
   INTEGRITY_GATE,

@@ -485,7 +485,7 @@ describe('integration: flows quick and docs (B-052)', () => {
       ['md-links', 'pass'],
     ]);
     const prompt = ofType(env.events, 'agent_prompt').find((e) => e.phase === 'implement')!;
-    expect(prompt.writeScopes).toEqual([['docs/**', '**/*.md']]);
+    expect(prompt.writeScopes).toEqual([['docs/**', '**/README.md', 'CHANGELOG.md']]);
   });
 
   it('docs: a change under src/ fails the scope gate every round and never reaches review or a PR', async () => {
@@ -512,6 +512,7 @@ steps:
   - { id: g1, kind: gate, gates: [quick, integrity], on_fail: implement }
   - { id: review, kind: review, on_fail: implement }
   - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
+  - { id: approve-pr, kind: approval, point: pr }
   - { id: pr, kind: pr }
 `;
     const env = setup('gates: {}\n', { phases: { implement: { files: { 'hello.txt': 'hello\n' } }, review: { error: 'model: codex: no access to model `x`' } } });

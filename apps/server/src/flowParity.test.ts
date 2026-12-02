@@ -12,8 +12,21 @@ const STANDARD: FlowDraft = JSON.parse(JSON.stringify({ ...std, source: undefine
 const clientPaths = (f: FlowDraft, allow: boolean) => validateDraft(f, { allowFlowsWithoutReview: allow }).map((i) => i.path).sort();
 const serverPaths = (f: FlowDraft, allow: boolean) => parseFlow(f, 'flow', { allowFlowsWithoutReview: allow }).issues.map((i) => i.path).sort();
 
+const draftOf = async (name: string): Promise<FlowDraft> => JSON.parse(JSON.stringify({ ...(await loadFlow(name)), source: undefined, file: undefined }));
+const QUICK = await draftOf('quick');
+const DOCS = await draftOf('docs');
+
 const CASES: [string, FlowDraft][] = [
   ['standard', STANDARD],
+  ['quick', QUICK],
+  ['docs', DOCS],
+  ['review without verdict', removeStep(STANDARD, 7)],
+  ['review without verdict, quick', patchStep(QUICK, QUICK.steps.findIndex((s) => s.kind === 'gate' && s.gates?.includes('verdict')), { gates: ['diff-size'] })],
+  ['verdict only after the next implement step', addStep(removeStep(STANDARD, 7), 'implement', 8)],
+  ['pr without approval', removeStep(STANDARD, 9)],
+  ['pr after a gate instead of the approval', moveStep(STANDARD, 9, -1)],
+  ['approval plan right before pr', patchStep(STANDARD, 9, { point: 'plan' })],
+  ['docs without approval', removeStep(DOCS, DOCS.steps.findIndex((s) => s.kind === 'approval'))],
   ['bad name and description', { ...STANDARD, name: 'Bad Name', description: '' }],
   ['bad max_iterations', { ...STANDARD, max_iterations: 0 }],
   ['no steps', { ...STANDARD, steps: [] }],

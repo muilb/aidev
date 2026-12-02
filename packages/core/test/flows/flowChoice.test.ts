@@ -18,6 +18,7 @@ steps:
   - { id: review, kind: review, on_fail: implement }
   - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
   - { id: diff-size, kind: gate, gates: [diff-size], on_fail: implement }
+  - { id: approve-pr, kind: approval, point: pr }
   - { id: pr, kind: pr }
 `;
 
@@ -33,6 +34,7 @@ const INLINE = {
     { id: 'review', kind: 'review', on_fail: 'implement' },
     { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
     { id: 'diff-size', kind: 'gate', gates: ['diff-size'], on_fail: 'implement' },
+    { id: 'approve-pr', kind: 'approval', point: 'pr' },
     { id: 'pr', kind: 'pr' },
   ],
 };

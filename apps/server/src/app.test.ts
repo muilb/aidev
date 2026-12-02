@@ -250,6 +250,7 @@ describe('server (fake mode)', () => {
         { id: 'review', kind: 'review', on_fail: 'implement' },
         { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
         { id: 'diff-size', kind: 'gate', gates: ['diff-size'], on_fail: 'implement' },
+        { id: 'approve-pr', kind: 'approval', point: 'pr' },
         { id: 'pr', kind: 'pr' },
       ],
     };
@@ -308,7 +309,7 @@ describe('server (fake mode)', () => {
       expect(broken.json().issues.length).toBeGreaterThan(0);
       const bad = await mk({ flowOverride: { ...OVERRIDE, steps: [{ id: 'pr', kind: 'pr' }, { id: 'x', kind: 'nope' }] } });
       expect(bad.statusCode).toBe(400);
-      expect(bad.json()).toMatchObject({ error: expect.any(String), issues: [expect.objectContaining({ path: expect.any(String), message: expect.any(String) })] });
+      expect(bad.json()).toMatchObject({ error: expect.any(String), issues: expect.arrayContaining([expect.objectContaining({ path: expect.any(String), message: expect.any(String) })]) });
       const both = await mk({ flow: 'standard', flowOverride: OVERRIDE });
       expect(both.statusCode).toBe(400);
       expect(both.json().error).toMatch(/not both/);
@@ -364,7 +365,7 @@ describe('server (fake mode)', () => {
       // Invalid: field issues, nothing written.
       const bad = await post('/api/flows', { flow: { ...custom, name: 'bad', steps: [{ id: 'pr', kind: 'pr' }] } });
       expect(bad.statusCode).toBe(400);
-      expect(bad.json()).toMatchObject({ error: expect.any(String), issues: [expect.objectContaining({ path: expect.any(String), message: expect.any(String) })] });
+      expect(bad.json()).toMatchObject({ error: expect.any(String), issues: expect.arrayContaining([expect.objectContaining({ path: expect.any(String), message: expect.any(String) })]) });
       expect(existsSync(join(dir, 'bad.yaml'))).toBe(false);
       expect((await post('/api/flows', { yaml: 'a: [' })).statusCode).toBe(400);
       expect((await post('/api/flows', {})).statusCode).toBe(400);
@@ -395,6 +396,7 @@ describe('server (fake mode)', () => {
           { id: 'g1', kind: 'gate', stage: 'g1', gates: ['quick', 'integrity'], on_fail: 'implement' },
           { id: 'review', kind: 'review', on_fail: 'implement' },
           { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+          { id: 'approve-pr', kind: 'approval', point: 'pr' },
           { id: 'pr', kind: 'pr' },
         ],
       };

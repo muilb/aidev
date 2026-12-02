@@ -119,12 +119,12 @@ describe('flow docs (B-052)', () => {
     expect(task).toMatchObject({ state: 'PR_CREATED', flow: 'docs' });
     expect(states(h, task.id)).toEqual(['CREATED', 'IMPLEMENTING', 'G1', 'REVIEWING', 'G3', 'G4', 'PR_CREATED']);
     const impl = prompts(h, task.id, 'implement')[0]!;
-    expect(impl.writeScopes).toEqual([['docs/**', '**/*.md']]);
+    expect(impl.writeScopes).toEqual([['docs/**', '**/README.md', 'CHANGELOG.md']]);
     expect(impl.prompt).toContain('## Step instructions\nThis is a documentation-only task.');
     expect(impl.prompt).not.toContain('## Plan');
     expect(h.gates.calls[0]!.input).toMatchObject({
       step: 'g1',
-      gates: ['integrity', { name: 'scope', use: 'builtin/scope', with: { allow_write: ['docs/**', '**/*.md'] } }, { name: 'md-links', use: 'builtin/md-links' }],
+      gates: ['integrity', { name: 'scope', use: 'builtin/scope', with: { allow_write: ['docs/**', '**/README.md', 'CHANGELOG.md'] } }, { name: 'md-links', use: 'builtin/md-links' }],
     });
   });
 
@@ -149,6 +149,7 @@ steps:
   - { id: guard, kind: gate, gates: [integrity], on_fail: implement }
   - { id: review, kind: review, on_fail: implement }
   - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
+  - { id: approve-pr, kind: approval, point: pr }
   - { id: pr, kind: pr }
 `;
   const REPLAN = `name: replan
@@ -160,6 +161,7 @@ steps:
   - { id: g1, kind: gate, gates: [quick, integrity], on_fail: plan }
   - { id: review, kind: review, on_fail: implement }
   - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
+  - { id: approve-pr, kind: approval, point: pr }
   - { id: pr, kind: pr }
 `;
 
@@ -235,6 +237,7 @@ steps:
   - { id: g1, kind: gate, gates: [quick, integrity], on_fail: implement }
   - { id: review, kind: review, on_fail: implement }
   - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
+  - { id: approve-pr, kind: approval, point: pr }
   - { id: pr, kind: pr }
 `;
   // What the agent commits into .aidev/flows during the task: an extra g2 step and a renamed g1 step.
@@ -281,6 +284,8 @@ describe('interpreter: plan feedback is consumed (B-052)', () => {
           { id: 'implement', kind: 'implement' },
           { id: 'g1', kind: 'gate', gates: ['quick'], on_fail: 'plan' },
           { id: 'review', kind: 'review', on_fail: 'implement' },
+          { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+          { id: 'approve-pr', kind: 'approval', point: 'pr' },
           { id: 'pr', kind: 'pr' },
         ],
       },
@@ -323,7 +328,7 @@ describe('interpreter: plan feedback is consumed (B-052)', () => {
 
 describe('loadFlowAt / loadFlowAtSync (B-052)', () => {
   const flowText = (description: string) =>
-    `name: mine\ndescription: ${description}\nsteps:\n  - { id: implement, kind: implement }\n  - { id: g1, kind: gate, gates: [quick], on_fail: implement }\n  - { id: review, kind: review }\n  - { id: pr, kind: pr }\n`;
+    `name: mine\ndescription: ${description}\nsteps:\n  - { id: implement, kind: implement }\n  - { id: g1, kind: gate, gates: [quick], on_fail: implement }\n  - { id: review, kind: review }\n  - { id: verdict, kind: gate, gates: [verdict] }\n  - { id: approve-pr, kind: approval, point: pr }\n  - { id: pr, kind: pr }\n`;
 
   it('the project file comes from the reader; without it, global then built-in', async () => {
     harness({}, { mine: flowText('global') });

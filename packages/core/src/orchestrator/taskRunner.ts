@@ -283,29 +283,57 @@ function isStandardTask(task: Pick<Task, 'flow' | 'flowDef'>): boolean {
   return !task.flowDef && (task.flow === null || task.flow === DEFAULT_FLOW);
 }
 
-/** Resume shape of the flow each task last loaded in this process (B-052); a flow never changes for a task. */
-const flowShapes = new Map<string, ResumeFlowShape>();
+/** Most tasks whose resume shape is cached at once (oldest-used dropped first). */
+const FLOW_SHAPE_CACHE_MAX = 64;
+
+interface CachedShape {
+  key: string;
+  /** null: the flow could not be read (cached too, so a broken flow is not re-read on every request). */
+  shape: ResumeFlowShape | null;
+}
+
+/** Resume shape of the flow of each task (B-052): from its last run or the last lookup; a small LRU (Map order = recency). */
+const flowShapes = new Map<string, CachedShape>();
+
+/** What the shape depends on: the base commit and the flow (name, or the stored `flow_def`). */
+function flowShapeKey(task: Pick<Task, 'baseRef' | 'flow' | 'flowDef'>): string {
+  return `${task.baseRef ?? ''}\0${task.flowDef ? `def:${task.flowDef}` : (task.flow ?? '')}`;
+}
+
+function cacheShape(taskId: string, key: string, shape: ResumeFlowShape | null): void {
+  flowShapes.delete(taskId);
+  flowShapes.set(taskId, { key, shape });
+  while (flowShapes.size > FLOW_SHAPE_CACHE_MAX) flowShapes.delete(flowShapes.keys().next().value!);
+}
 
 /**
  * The resume shape of a task's flow for `resumeBlocker` (B-052), or undefined for `standard` (and when the flow
  * cannot be read: the resumed run loads it again and ends `config_error`). Synchronous for
- * Orchestrator.resumeCheck: the shape the task's last run loaded, else `flow_def`, else the named flow with the
- * project source read from the base commit (`git show <baseRef>:.aidev/flows/<name>.yaml`).
+ * Orchestrator.resumeCheck: the shape cached for this task (its last run, or an earlier call here, a failure too,
+ * keyed by task, base commit and flow), else `flow_def`, else the named flow with the project source read from the
+ * base commit (`git show <baseRef>:.aidev/flows/<name>.yaml`, at most one spawn per task and flow). Callers ask
+ * only when they need it (REVIEWING, or an integrity result to judge); a result computed without the worktree
+ * on disk is not cached.
  */
 export function taskResumeFlowShape(deps: Pick<TaskRunnerDeps, 'allowFlowsWithoutReview'>, task: Task): ResumeFlowShape | undefined {
   if (isStandardTask(task)) return undefined;
+  const key = flowShapeKey(task);
   const known = flowShapes.get(task.id);
-  if (known) return known;
+  if (known && known.key === key) {
+    cacheShape(task.id, key, known.shape); // most recently used
+    return known.shape ?? undefined;
+  }
   const allowFlowsWithoutReview = deps.allowFlowsWithoutReview?.() === true;
+  const worktreeThere = !!task.worktreePath && existsSync(task.worktreePath);
   let flow: FlowDefinition | undefined;
   try {
     if (task.flowDef) flow = parseFlow(JSON.parse(task.flowDef), 'flow_def', { allowFlowsWithoutReview }).flow;
     else {
       const readProjectFile = (file: string): string | null => {
-        if (!task.worktreePath || !task.baseRef || !existsSync(task.worktreePath)) return null;
+        if (!worktreeThere || !task.baseRef) return null;
         try {
           const spec = `${task.baseRef}:.aidev/flows/${file}`;
-          return execFileSync('git', ['show', spec], { cwd: task.worktreePath, env: cleanEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 });
+          return execFileSync('git', ['show', spec], { cwd: task.worktreePath!, env: cleanEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 });
         } catch {
           return null;
         }
@@ -313,12 +341,11 @@ export function taskResumeFlowShape(deps: Pick<TaskRunnerDeps, 'allowFlowsWithou
       flow = loadFlowAtSync(task.flow, { allowFlowsWithoutReview, readProjectFile });
     }
   } catch {
-    return undefined;
+    flow = undefined;
   }
-  if (!flow) return undefined;
-  const shape = resumeFlowShape(flow);
-  flowShapes.set(task.id, shape);
-  return shape;
+  const shape = flow ? resumeFlowShape(flow) : null;
+  if (task.flowDef || worktreeThere) cacheShape(task.id, key, shape);
+  return shape ?? undefined;
 }
 
 /** The state a task was in when it last ended (the `from` of its last move into a terminal state). */
@@ -506,7 +533,7 @@ export class TaskRunner {
    */
   private async loadTaskFlow(ctx: RunContext, name: string | null, atBase = false): Promise<FlowDefinition> {
     const flow = await this.readTaskFlow(ctx, name, atBase);
-    if (!isStandardTask(ctx.task)) flowShapes.set(ctx.task.id, resumeFlowShape(flow));
+    if (!isStandardTask(ctx.task)) cacheShape(ctx.task.id, flowShapeKey(this.deps.tasks.get(ctx.task.id) ?? ctx.task), resumeFlowShape(flow));
     return flow;
   }
 

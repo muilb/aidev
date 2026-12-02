@@ -382,6 +382,16 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
     }
   });
 
+  // D-121c: a review has effect only through the verdict gate (G3) after it, before the next writing step / pr.
+  steps.forEach((s, i) => {
+    if (s.kind !== 'review') return;
+    let end = steps.findIndex((r, j) => j > i && (isWrite(r) || r.kind === 'pr'));
+    if (end < 0) end = steps.length;
+    if (!steps.some((r, j) => j > i && j < end && internalOf(r) === 'verdict')) {
+      add(at(i, 'kind'), 'a review step must be followed by a gate step running the "verdict" gate (G3) before the next implement step or the pr step');
+    }
+  });
+
   const seenPoint = new Set<string>();
   steps.forEach((s, i) => {
     if (s.kind !== 'approval') return;
@@ -406,6 +416,8 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
   const pr = prIdx[0];
   if (pr !== undefined) {
     if (pr !== steps.length - 1) add(at(pr, 'kind'), 'the pr step must be the last step');
+    const before = steps[pr - 1];
+    if (!(before?.kind === 'approval' && before.point === 'pr')) add(at(pr, 'kind'), 'the pr step must come directly after an approval step with point "pr" (so the task\'s PR approval takes effect)');
     const from = lastWriteBefore(pr);
     if (from < 0) add(at(pr, 'kind'), 'the pr step needs an implement step before it');
     else {

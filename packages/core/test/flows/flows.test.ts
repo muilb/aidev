@@ -27,9 +27,18 @@ function base(): { name: string; description: string; review?: string; steps: Re
       { id: 'implement', kind: 'implement' },
       { id: 'checks', kind: 'gate', gates: ['quick'], on_fail: 'implement' },
       { id: 'review', kind: 'review', on_fail: 'implement' },
+      { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+      { id: 'approve-pr', kind: 'approval', point: 'pr' },
       { id: 'pr', kind: 'pr' },
     ],
   };
+}
+/** `base()` for `review: none`: no review, no verdict gate (D-121c). */
+function noReview(): ReturnType<typeof base> {
+  const f = base();
+  f.steps.splice(2, 2);
+  f.review = 'none';
+  return f;
 }
 const issues = (raw: unknown, opts = {}) => parseFlow(raw, 'f.yaml', opts).issues.map((i) => `${i.path}: ${i.message}`);
 
@@ -79,8 +88,8 @@ describe('flow shape', () => {
       'steps.0.role: unknown field',
       'steps.1.stage: stage must be "g1" or "g2"',
       'steps.1.gates: a gate step needs at least one gate',
-      'steps.4.kind: kind must be one of plan, approval, implement, gate, review, pr',
-      'steps.5.point: point must be "plan" or "pr"',
+      'steps.6.kind: kind must be one of plan, approval, implement, gate, review, pr',
+      'steps.7.point: point must be "plan" or "pr"',
     ]);
   });
 
@@ -127,38 +136,59 @@ describe('flow validation', () => {
   });
 
   it('pr without a gate after the last implement', () => {
-    const f = base();
+    // the verdict gate counts as a gate, so this only bites for `review: none`
+    const f = noReview();
     f.steps.splice(1, 1);
-    expect(issues(f)).toEqual(['steps.2.kind: the pr step must come after at least one gate step following the last implement step']);
+    expect(issues(f, { allowFlowsWithoutReview: true })).toEqual(['steps.2.kind: the pr step must come after at least one gate step following the last implement step']);
   });
 
   it('pr without a review', () => {
     const f = base();
-    f.steps.splice(2, 1);
-    expect(issues(f)).toEqual(['steps.2.kind: the pr step must come after a review step following the last implement step (or declare "review: none", D-121c)']);
+    f.steps.splice(2, 2); // review and verdict
+    expect(issues(f)).toEqual(['steps.3.kind: the pr step must come after a review step following the last implement step (or declare "review: none", D-121c)']);
   });
 
   it('pr must be last, unique, and present', () => {
     const f = base();
     f.steps.push({ id: 'after', kind: 'review' });
-    expect(issues(f)).toContain('steps.3.kind: the pr step must be the last step');
+    expect(issues(f)).toContain('steps.5.kind: the pr step must be the last step');
     const g = base();
     g.steps.push({ id: 'pr2', kind: 'pr' });
-    expect(issues(g)).toContain('steps.4.kind: a flow may have only one pr step');
+    expect(issues(g)).toContain('steps.6.kind: a flow may have only one pr step');
     const h = base();
     h.steps.pop();
-    expect(issues(h)).toEqual(['steps: a flow must end with a pr step (no other final state yet, D-121b)']);
+    expect(issues(h)).toEqual([
+      'steps.4.point: an approval with point "pr" must come directly before the pr step',
+      'steps: a flow must end with a pr step (no other final state yet, D-121b)',
+    ]);
   });
 
   it('review: none is rejected unless allowed', () => {
-    const f = base();
-    f.steps.splice(2, 1);
-    f.review = 'none';
+    const f = noReview();
     expect(issues(f)).toEqual(['review: flows without a model review are disabled (Settings: allowFlowsWithoutReview; deviates from SPEC §1)']);
     expect(issues(f, { allowFlowsWithoutReview: true })).toEqual([]);
     // still needs a gate
     f.steps.splice(1, 1);
-    expect(issues(f, { allowFlowsWithoutReview: true })).toEqual(['steps.1.kind: the pr step must come after at least one gate step following the last implement step']);
+    expect(issues(f, { allowFlowsWithoutReview: true })).toEqual(['steps.2.kind: the pr step must come after at least one gate step following the last implement step']);
+  });
+
+  it('every review step needs a verdict gate after it, before the next implement step or the pr step', () => {
+    const f = base();
+    f.steps.splice(3, 1);
+    expect(issues(f)).toEqual(['steps.2.kind: a review step must be followed by a gate step running the "verdict" gate (G3) before the next implement step or the pr step']);
+    // a verdict after the next implement step does not count for the earlier review
+    const g = base();
+    g.steps.splice(3, 0, { id: 'fix', kind: 'implement' });
+    expect(issues(g).filter((m) => m.startsWith('steps.2.kind'))).toHaveLength(1);
+  });
+
+  it('the pr step must come directly after an approval step with point "pr"', () => {
+    const f = base();
+    f.steps.splice(4, 1);
+    expect(issues(f)).toEqual(['steps.4.kind: the pr step must come directly after an approval step with point "pr" (so the task\'s PR approval takes effect)']);
+    const g = base();
+    g.steps[4] = { id: 'extra', kind: 'gate', gates: ['quick'] }; // a gate instead of the approval
+    expect(issues(g)).toEqual([expect.stringMatching(/^steps\.5\.kind: the pr step must come directly after an approval/)]);
   });
 
   it('review: none conflicts with a review step', () => {
@@ -190,7 +220,7 @@ describe('flow validation', () => {
 
   it('verdict gate needs a review after the last implement', () => {
     const f = base();
-    f.steps.splice(2, 0, { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' });
+    f.steps.splice(2, 0, { id: 'verdict0', kind: 'gate', gates: ['verdict'], on_fail: 'implement' });
     expect(issues(f)).toEqual(['steps.2.gates: the "verdict" gate (G3) needs a review step after the last implement step and before it']);
   });
 
@@ -210,12 +240,15 @@ describe('flow validation', () => {
   it('approval pr must sit right before pr, once', () => {
     const f = base();
     f.steps.splice(2, 0, { id: 'ap', kind: 'approval', point: 'pr' });
-    expect(issues(f)).toEqual(['steps.2.point: an approval with point "pr" must come directly before the pr step']);
+    expect(issues(f)).toEqual([
+      'steps.2.point: an approval with point "pr" must come directly before the pr step',
+      'steps.5.point: only one approval step may use point "pr"',
+    ]);
     const g = base();
-    g.steps.splice(3, 0, { id: 'ap', kind: 'approval', point: 'pr' }, { id: 'ap2', kind: 'approval', point: 'pr' });
+    g.steps.splice(5, 0, { id: 'ap2', kind: 'approval', point: 'pr' });
     expect(issues(g)).toEqual([
-      'steps.3.point: an approval with point "pr" must come directly before the pr step',
-      'steps.4.point: only one approval step may use point "pr"',
+      'steps.4.point: an approval with point "pr" must come directly before the pr step',
+      'steps.5.point: only one approval step may use point "pr"',
     ]);
   });
 });
@@ -267,14 +300,13 @@ describe('loadFlows', () => {
     expect(r.flows.map((f) => f.name)).toEqual(['docs', 'quick']); // the other built-ins (B-052)
     expect(r.errors.map((e) => [e.name, e.source, e.issues.map((i) => i.path)])).toEqual([
       ['renamed', 'project', ['name']],
-      ['standard', 'project', ['steps.0.kind']],
+      ['standard', 'project', ['steps.0.kind', 'steps.0.kind']], // implement-before-pr rule and approval-before-pr rule,
     ]);
   });
 
   it('review: none file is an error unless allowFlowsWithoutReview', async () => {
-    const f = base();
-    f.steps.splice(2, 1);
-    await writeFile(join(projectFlowsDir(repo), 'mini.yaml'), stringify({ ...f, review: 'none' }));
+    const f = noReview();
+    await writeFile(join(projectFlowsDir(repo), 'mini.yaml'), stringify(f));
     const off = await loadFlows({ env: env(), repoPath: repo });
     expect(off.errors.map((e) => [e.name, e.issues[0]!.path])).toEqual([['mini', 'review']]);
     const on = await loadFlows({ env: env(), repoPath: repo, allowFlowsWithoutReview: true });

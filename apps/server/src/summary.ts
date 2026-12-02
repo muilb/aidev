@@ -130,11 +130,13 @@ export function stepsFor(state: string, lastActive: string, approvePlan: boolean
 /**
  * B-030: best guess of `lastActive` for a FAILED/STOPPED task without reading its audit log (the list must stay cheap).
  * Exact for every non-terminal state; for terminal ones it is inferred from the plan, the round counter and `endReason`.
+ * `stepKeys`: the stepper of the task's flow (`flowStepKeys`); default the six fixed steps of `standard`.
  */
-export function guessLastActive(t: { state: string; plan: string | null; iteration: number; endReason: string | null }): string {
+export function guessLastActive(t: { state: string; plan: string | null; iteration: number; endReason: string | null }, stepKeys: StepKey[] = STEP_KEYS): string {
   if (!TERMINAL.has(t.state)) return t.state;
   if (t.endReason === 'pr_error' || t.endReason === 'pr_rejected') return 'AWAITING_PR_APPROVAL';
-  if (t.plan === null) return 'PLANNING';
+  // No plan yet means PLANNING only for a flow that has a plan step (B-052: quick/docs go straight to IMPLEMENTING).
+  if (t.plan === null && stepKeys.includes('plan')) return 'PLANNING';
   if (t.iteration === 0) return 'IMPLEMENTING';
   if (t.endReason === 'gate_env_error') return 'G1';
   if (t.endReason === 'max_iterations' || t.endReason === 'stuck' || t.endReason === 'review_parse_error' || t.endReason === 'model_unavailable') return 'REVIEWING';

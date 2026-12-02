@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-143**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-144**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -30,7 +30,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
 | **M8** | Danh sách agent, review nhiều agent, GitHub Copilot (chỉ đọc), swimlane. | 4d (trừ Parallel/Join) | 7 |
 | **M9** | Hoàn thiện: token/ngân sách, phím tắt, đường dẫn, mobile. | 5 | 2 |
 
-Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
+Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 
 ## 3. Bảng tổng hợp
 
@@ -108,8 +108,9 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-069 | `CopilotProvider` (chỉ đọc) + trạng thái đăng nhập | M8 | M | B-006 | todo |
 | B-070 | Web: danh sách agent ở New session + provider Copilot ở Settings | M8 | M | B-067, B-069, B-055 | todo |
 | B-071 | Web: component swimlane (Live board + tab Flow) | M8 | M | B-062, B-055 | todo |
-| B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | todo |
+| B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | done |
 | B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | done |
+| B-074 | Web: form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session | M9 | S | B-054, B-072 | todo |
 
 ## 4. Chi tiết từng item
 
@@ -682,6 +683,12 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** thêm `apps/web/src/lib/shortcuts.ts`, `apps/web/src/App.tsx`, `styles.css`.
 - **Nghiệm thu:** phím tắt không kích hoạt trong `textarea`/`input`; trang session không còn đường dẫn `~/.aidev/worktrees/...` ngoài Logs.
 - **Test:** thêm `web/lib/shortcuts.test.ts`.
+
+#### B-074 — Form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session (S)
+- **Vì sao:** phát hiện sau B-072: form skill (B-036) chỉ serialize các trường nó biết, nên lưu bằng form làm mất `defaultFlow` (B-054) và `budgetCap` (B-072). New session chưa có ô `budgetCap`.
+- **Làm:** `lib/skillForm.ts` giữ nguyên các trường chưa biết khi chuyển form ↔ object; thêm ô `defaultFlow` (chọn từ `/api/flows`) và `budgetCap`; New session thêm ô ngân sách token (gợi ý từ skill/settings).
+- **File:** `apps/web/src/lib/skillForm.ts`, `apps/web/src/pages/{Skills,NewTask}.tsx`.
+- **Test:** `web/lib/skillForm.test.ts` (round-trip giữ trường lạ).
 
 ## 5. Làm tiếp theo
 

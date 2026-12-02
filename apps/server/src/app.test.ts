@@ -208,6 +208,36 @@ describe('server (fake mode)', () => {
     await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'STOPPED');
   });
 
+  it('summary: waiting for plan approval, then all steps done with usage matching task_finished', async () => {
+    const projectId = await registerProject();
+    expect((await app.inject({ method: 'GET', url: '/api/tasks/nope/summary' })).statusCode).toBe(404);
+    const id = (await post('/api/tasks', { projectId, description: 'Add a hello file', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    const waiting = await getJson(`/api/tasks/${id}/summary`);
+    expect(waiting.state).toBe('AWAITING_PLAN_APPROVAL');
+    expect(Object.fromEntries(waiting.steps.map((s: { key: string; status: string }) => [s.key, s.status]))).toMatchObject({
+      plan: 'done',
+      approval: 'waiting',
+      implement: 'pending',
+      pr: 'pending',
+    });
+    expect((await post(`/api/tasks/${id}/plan/approve`)).statusCode).toBe(200);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const s = await getJson(`/api/tasks/${id}/summary`);
+    expect(s.steps.map((x: { status: string }) => x.status)).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { type: string; data: any }[];
+    const usage = history.find((e) => e.type === 'task_finished')!.data.usage;
+    expect(s.tokens.byRole).toEqual(usage);
+    // byTurn sums to the same totals as task_finished.usage
+    const sumTurns = (role: string, k: 'inputTokens' | 'outputTokens') =>
+      s.tokens.byTurn.filter((t: { role: string }) => t.role === role).reduce((a: number, t: any) => a + t[k], 0);
+    expect(sumTurns('implementer', 'inputTokens')).toBe(usage.implementer.inputTokens);
+    expect(sumTurns('reviewer', 'outputTokens')).toBe(usage.reviewer.outputTokens);
+    expect(s.diff.files).toBeGreaterThan(0);
+    expect(s.diff.additions).toBeGreaterThan(0);
+    expect(s.iterations).toBe(1);
+  });
+
   it('validates task input', async () => {
     const projectId = await registerProject();
     expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);

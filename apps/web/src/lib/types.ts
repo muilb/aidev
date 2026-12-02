@@ -92,3 +92,19 @@ export interface Meta {
 export function isTerminal(state: string): boolean {
   return (TERMINAL as readonly string[]).includes(state);
 }
+
+export type SummaryStepKey = 'plan' | 'approval' | 'implement' | 'gates' | 'review' | 'pr';
+export type SummaryStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'waiting';
+
+/** GET /api/tasks/:id/summary */
+export interface TaskSummary {
+  state: string;
+  iterations: number;
+  steps: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
+  tokens: {
+    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number }[];
+    byRole: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }>;
+    total: { inputTokens: number; outputTokens: number };
+  };
+  diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
+}

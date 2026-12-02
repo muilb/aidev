@@ -6,6 +6,7 @@ import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js
 import { aidevWarnings, validateRepoPath } from './projects.js';
 import { validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
+import { buildSummary } from './summary.js';
 import { toTaskView } from './taskView.js';
 
 class HttpError extends Error {
@@ -200,6 +201,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!e) return { diff: null };
     const p = e.payload as { iteration: number; diff: { patch: string; files: string[]; linesChanged: number }; truncated: boolean };
     return { diff: { iteration: p.iteration, ...p.diff, truncated: p.truncated } };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/tasks/:id/summary', async (req) => {
+    getTask(req.params.id);
+    return buildSummary(audit.list({ taskId: req.params.id, limit: 1_000_000 }));
   });
 
   // ------------------------------------------------------------ SSE

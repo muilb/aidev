@@ -1,0 +1,148 @@
+/** Task summary derived purely from the audit events of one task (B-015). */
+
+export interface SummaryEvent {
+  type: string;
+  payload: unknown;
+}
+
+export type StepKey = 'plan' | 'approval' | 'implement' | 'gates' | 'review' | 'pr';
+export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'waiting';
+type Role = 'implementer' | 'reviewer';
+interface Tokens {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface SummaryStep {
+  key: StepKey;
+  status: StepStatus;
+  /** Current iteration for implement/gates/review (null for other steps, or before the first round). */
+  iteration: number | null;
+}
+
+export interface TurnUsage extends Tokens {
+  role: Role;
+  phase: string;
+  iteration: number;
+}
+
+export interface TaskSummary {
+  state: string;
+  iterations: number;
+  steps: SummaryStep[];
+  tokens: { byTurn: TurnUsage[]; byRole: Record<Role, Tokens>; total: Tokens };
+  /** From the latest `diff` event. additions/deletions are null when the stored patch was truncated. */
+  diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
+}
+
+const STEP_KEYS: StepKey[] = ['plan', 'approval', 'implement', 'gates', 'review', 'pr'];
+const TERMINAL = new Set(['PR_CREATED', 'STOPPED', 'FAILED']);
+
+/** Which step a (non-terminal) state belongs to. */
+const STATE_STEP: Record<string, StepKey> = {
+  PLANNING: 'plan',
+  G_PLAN: 'plan',
+  AWAITING_PLAN_APPROVAL: 'approval',
+  IMPLEMENTING: 'implement',
+  G1: 'gates',
+  G2: 'gates',
+  VERIFYING_FINDINGS: 'review',
+  REVIEWING: 'review',
+  G3: 'review',
+  G4: 'review',
+  AWAITING_PR_APPROVAL: 'pr',
+};
+
+function countPatch(patch: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const l of patch.split('\n')) {
+    if (l.startsWith('+++') || l.startsWith('---')) continue;
+    if (l.startsWith('+')) additions++;
+    else if (l.startsWith('-')) deletions++;
+  }
+  return { additions, deletions };
+}
+
+export function buildSummary(events: SummaryEvent[]): TaskSummary {
+  let approvePlan = true;
+  let state = 'CREATED';
+  let lastActive = 'CREATED';
+  let iteration = 0;
+  let finishedUsage: Record<Role, Tokens> | undefined;
+  let finishedIterations: number | undefined;
+  let diff: TaskSummary['diff'] = null;
+  const byTurn: TurnUsage[] = [];
+
+  for (const e of events) {
+    const p = (e.payload ?? {}) as Record<string, any>;
+    switch (e.type) {
+      case 'task_created':
+        approvePlan = p.approvePlan !== false;
+        break;
+      case 'task_state':
+        state = p.to;
+        if (!TERMINAL.has(p.to)) lastActive = p.to;
+        if (typeof p.iteration === 'number') iteration = p.iteration;
+        break;
+      case 'task_finished':
+        if (p.usage) finishedUsage = p.usage;
+        if (typeof p.iterations === 'number') finishedIterations = p.iterations;
+        break;
+      case 'diff': {
+        const d = p.diff ?? {};
+        const truncated = p.truncated === true;
+        diff = {
+          iteration: p.iteration,
+          files: Array.isArray(d.files) ? d.files.length : 0,
+          linesChanged: d.linesChanged ?? 0,
+          ...(truncated ? { additions: null, deletions: null } : countPatch(String(d.patch ?? ''))),
+          truncated,
+        };
+        break;
+      }
+      case 'agent_event': {
+        const ev = p.event;
+        if (ev?.type !== 'usage') break;
+        const turn = byTurn.find((t) => t.role === p.role && t.phase === p.phase && t.iteration === p.iteration);
+        if (turn) {
+          turn.inputTokens += ev.inputTokens ?? 0;
+          turn.outputTokens += ev.outputTokens ?? 0;
+        } else {
+          byTurn.push({ role: p.role, phase: p.phase, iteration: p.iteration, inputTokens: ev.inputTokens ?? 0, outputTokens: ev.outputTokens ?? 0 });
+        }
+        break;
+      }
+    }
+  }
+
+  // ---- steps: everything before the current position is done, everything after is pending.
+  const terminal = TERMINAL.has(state);
+  let pos: number;
+  if (state === 'PR_CREATED') pos = STEP_KEYS.length;
+  else {
+    const key = STATE_STEP[terminal ? lastActive : state];
+    pos = key ? STEP_KEYS.indexOf(key) : -1;
+  }
+  const steps: SummaryStep[] = STEP_KEYS.map((key, i) => {
+    let status: StepStatus;
+    if (i < pos) status = 'done';
+    else if (i > pos) status = 'pending';
+    else if (terminal) status = 'failed'; // the step the task ended in (FAILED or STOPPED)
+    else status = key === 'approval' || state === 'AWAITING_PR_APPROVAL' ? 'waiting' : 'running';
+    if (key === 'approval' && !approvePlan) status = 'skipped';
+    const hasIter = key === 'implement' || key === 'gates' || key === 'review';
+    return { key, status, iteration: hasIter && status !== 'pending' && iteration > 0 ? iteration : null };
+  });
+
+  // ---- tokens
+  const sum = (role: Role): Tokens =>
+    byTurn.filter((t) => t.role === role).reduce((a, t) => ({ inputTokens: a.inputTokens + t.inputTokens, outputTokens: a.outputTokens + t.outputTokens }), { inputTokens: 0, outputTokens: 0 });
+  const byRole = finishedUsage ?? { implementer: sum('implementer'), reviewer: sum('reviewer') };
+  const total = {
+    inputTokens: byRole.implementer.inputTokens + byRole.reviewer.inputTokens,
+    outputTokens: byRole.implementer.outputTokens + byRole.reviewer.outputTokens,
+  };
+
+  return { state, iterations: finishedIterations ?? iteration, steps, tokens: { byTurn, byRole, total }, diff };
+}

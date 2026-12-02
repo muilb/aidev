@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,7 +7,10 @@ import {
   ScriptGateRunner,
   countSkipMarkers,
   countTests,
+  defaultPythonResolver,
   hashGateCommand,
+  PYTHON_MISSING_MESSAGE,
+  referencedScripts,
   isLintOrTestConfig,
   isTestFile,
   parseGateStdout,
@@ -360,5 +363,176 @@ describe('plan, verdict and diff-size gates', () => {
 
     const s2 = await session(repo(BASE_FILES));
     expect((await s2.run('g4', { ...stageInput(r), diff: { patch: '', files: [], linesChanged: 100000 } }))[0]!.status).toBe('pass');
+  });
+});
+
+describe('gate runtimes (B-039)', () => {
+  const ARGV_GATE = `console.log(JSON.stringify({ gate: 'argv', summary: JSON.stringify(process.argv.slice(2)), findings: [] }));`;
+  const PY_GATE = `import json, sys
+print(json.dumps({"gate": "py", "summary": json.dumps(sys.argv[1:]), "findings": []}))
+`;
+  const PY_FAIL = `import json, sys
+print(json.dumps({"gate": "py", "summary": "bad", "findings": [{"file": "a.py", "line": 3, "severity": "major", "message": "nope"}]}))
+sys.exit(1)
+`;
+  const FILES = { ...BASE_FILES, '.aidev/gates/argv.mjs': ARGV_GATE, '.aidev/gates/argv.py': PY_GATE, '.aidev/gates/fail.py': PY_FAIL };
+  const pythonAvailable = (() => {
+    try {
+      return defaultPythonResolver(process.env) !== undefined;
+    } catch {
+      return false;
+    }
+  })();
+
+  it('gates.yaml: runtime/args parse; old files unchanged; invalid combos rejected', () => {
+    const c = parseGatesConfig(`gates:
+  quick:
+    - { name: a, run: "node x.mjs" }
+    - { name: b, run: .aidev/gates/b.py, runtime: python, args: ["--x", "a b"] }
+    - { name: c, run: git, runtime: binary, args: [status] }
+    - { name: d, run: .aidev/gates/d.mjs, runtime: node }
+`);
+    expect(c.quick[0]).toEqual({ name: 'a', run: 'node x.mjs' });
+    expect(c.quick[1]).toMatchObject({ runtime: 'python', args: ['--x', 'a b'] });
+    expect(() => parseGatesConfig('gates: { quick: [{ name: a, run: b, runtime: ruby }] }')).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig('gates: { quick: [{ name: a, run: b, args: [x] }] }')).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig('gates: { quick: [{ name: a, run: b, runtime: shell, args: [x] }] }')).toThrow(GatesConfigError);
+  });
+
+  it('runtime node runs without a shell: spaces and shell metacharacters stay one argument', async () => {
+    const r = repo(FILES);
+    const tricky = ['a b', '$HOME', 'x && echo hacked', '"q"', ''];
+    const res = await runScriptGate({ name: 'argv', run: '.aidev/gates/argv.mjs', runtime: 'node', args: tricky }, { cwd: r.dir });
+    expect(res.status).toBe('pass');
+    expect(JSON.parse(res.summary)).toEqual(tricky);
+  });
+
+  it('runtime node: script path with spaces works', async () => {
+    const r = repo({ ...FILES, 'my gates/arg v.mjs': ARGV_GATE });
+    const res = await runScriptGate({ name: 'argv', run: 'my gates/arg v.mjs', runtime: 'node', args: ['one two'] }, { cwd: r.dir });
+    expect(res.status).toBe('pass');
+    expect(JSON.parse(res.summary)).toEqual(['one two']);
+  });
+
+  it('runtime binary: runs the program directly with its argv; exit codes map as usual', async () => {
+    const r = repo(FILES);
+    const run = (code: number) => runScriptGate({ name: 'bin', run: process.execPath, runtime: 'binary', args: ['-e', `process.exit(${code})`] }, { cwd: r.dir });
+    expect((await run(0)).status).toBe('pass');
+    expect((await run(1)).status).toBe('fail');
+    expect((await run(2)).status).toBe('env_error');
+  });
+
+  it('runtime binary: a program that does not exist → env_error (failed to start)', async () => {
+    const r = repo(FILES);
+    const res = await runScriptGate({ name: 'bin', run: 'aidev-no-such-binary-xyz', runtime: 'binary' }, { cwd: r.dir });
+    expect(res.status).toBe('env_error');
+    expect(res.summary).toMatch(/failed to start/);
+  });
+
+  it('runtime shell (explicit or default) behaves exactly as before, including the hash', async () => {
+    const r = repo(FILES);
+    const cmd = 'node .aidev/gates/exit.mjs 0';
+    expect(hashGateCommand({ name: 'x', run: cmd, runtime: 'shell' }, r.dir)).toBe(hashGateCommand(cmd, r.dir));
+    expect(hashGateCommand({ name: 'x', run: cmd }, r.dir)).toBe(hashGateCommand(cmd, r.dir));
+    expect((await runScriptGate({ name: 'x', run: cmd, runtime: 'shell' }, { cwd: r.dir })).status).toBe('pass');
+  });
+
+  it('scriptHash covers the script file for node/python/binary and changes with file, runtime and args', () => {
+    const r = repo(FILES);
+    const def = { name: 'n', run: '.aidev/gates/argv.mjs', runtime: 'node' as const, args: ['1'] };
+    expect(referencedScripts(def, r.dir)).toEqual(['.aidev/gates/argv.mjs']);
+    expect(referencedScripts({ name: 'p', run: '.aidev/gates/argv.py', runtime: 'python' }, r.dir)).toEqual(['.aidev/gates/argv.py']);
+    expect(referencedScripts({ name: 'b', run: 'bash', runtime: 'binary', args: ['.aidev/gates/exit.mjs', 'data.json'] }, r.dir)).toEqual(['.aidev/gates/exit.mjs']);
+    const h1 = hashGateCommand(def, r.dir);
+    expect(hashGateCommand({ ...def, args: ['2'] }, r.dir)).not.toBe(h1);
+    expect(hashGateCommand({ ...def, runtime: 'binary' }, r.dir)).not.toBe(h1);
+    r.write('.aidev/gates/argv.mjs', ARGV_GATE + '\n// changed\n');
+    expect(hashGateCommand(def, r.dir)).not.toBe(h1);
+    const p = { name: 'p', run: '.aidev/gates/argv.py', runtime: 'python' as const };
+    const hp = hashGateCommand(p, r.dir);
+    r.write('.aidev/gates/argv.py', PY_GATE + '# changed\n');
+    expect(hashGateCommand(p, r.dir)).not.toBe(hp);
+  });
+
+  it('integrity protects the script file of a node/python gate', async () => {
+    const r = repo({ ...FILES, '.aidev/gates.yaml': 'gates:\n  quick: [{ name: v, run: tools/check.mjs, runtime: node }]\n', 'tools/check.mjs': 'process.exit(0);\n' });
+    const s = await session(r);
+    expect((await s.run('g1', stageInput(r))).map((x) => [x.gate, x.status])).toEqual([['integrity', 'pass'], ['v', 'pass']]);
+    r.write('tools/check.mjs', 'process.exit(0); // weakened\n');
+    const g1 = await s.run('g1', stageInput(r, 2));
+    expect(g1[0]).toMatchObject({ gate: 'integrity', status: 'fail' });
+    expect(g1[0]!.findings.some((f) => f.message.includes('tools/check.mjs'))).toBe(true);
+  });
+
+  it('python gate without Python → env_error with install instructions, never fail', async () => {
+    const r = repo(FILES);
+    const res = await runScriptGate({ name: 'py', run: '.aidev/gates/argv.py', runtime: 'python' }, { cwd: r.dir, resolvePython: () => undefined });
+    expect(res.status).toBe('env_error');
+    expect(res.summary).toBe(PYTHON_MISSING_MESSAGE);
+    expect(res.summary).toMatch(/uv/);
+    expect(res.summary).toMatch(/python\.org/);
+    expect(res.scriptHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('python gate with an empty PATH (real resolver) → env_error', async () => {
+    const r = repo(FILES);
+    const emptyDir = tempDir();
+    const res = await runScriptGate(
+      { name: 'py', run: '.aidev/gates/argv.py', runtime: 'python' },
+      { cwd: r.dir, env: { PATH: emptyDir, Path: emptyDir } },
+    );
+    expect(res.status).toBe('env_error');
+    expect(res.summary).toMatch(/Python is required/);
+  });
+
+  it('python gate without Python via the session: stage still reports env_error', async () => {
+    const r = repo({ ...FILES, '.aidev/gates.yaml': 'gates:\n  quick: [{ name: py, run: .aidev/gates/argv.py, runtime: python }]\n' });
+    const s = await new ScriptGateRunner({ resolvePython: () => undefined }).init({ taskId: 't1', workspace: r.handle, extraGates: [] });
+    const g1 = await s.run('g1', stageInput(r));
+    expect(g1.map((x) => [x.gate, x.status])).toEqual([['integrity', 'pass'], ['py', 'env_error']]);
+  });
+
+  it.skipIf(process.platform === 'win32')('resolver order: uv, then python3, then py (fake launchers on PATH)', () => {
+    const bin = tempDir();
+    const fake = (name: string) => {
+      const f = join(bin, name);
+      writeFileSync(f, '#!/bin/sh\nexit 0\n');
+      chmodSync(f, 0o755);
+    };
+    const env = (dir: string) => ({ PATH: dir });
+    mkdirSync(join(bin, 'x'), { recursive: true });
+    fake('py');
+    expect(defaultPythonResolver(env(bin))).toMatchObject({ file: 'py', args: ['-3'] });
+    const bin2 = tempDir();
+    writeFileSync(join(bin2, 'python3'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(bin2, 'python3'), 0o755);
+    expect(defaultPythonResolver(env(bin2))).toMatchObject({ file: 'python3' });
+    const bin3 = tempDir();
+    for (const n of ['uv', 'python3']) {
+      writeFileSync(join(bin3, n), '#!/bin/sh\nexit 0\n');
+      chmodSync(join(bin3, n), 0o755);
+    }
+    expect(defaultPythonResolver(env(bin3))).toMatchObject({ file: 'uv', args: ['run'] });
+    // a launcher that exists but fails (e.g. a Windows Store stub) is skipped
+    const bin4 = tempDir();
+    writeFileSync(join(bin4, 'python3'), '#!/bin/sh\nexit 9\n');
+    chmodSync(join(bin4, 'python3'), 0o755);
+    expect(defaultPythonResolver(env(bin4))).toBeUndefined();
+  });
+
+  it.skipIf(!pythonAvailable)('python gate runs with argv (spaces intact) and parses the contract', async () => {
+    const r = repo(FILES);
+    const args = ['a b', '$HOME'];
+    const res = await runScriptGate({ name: 'py', run: '.aidev/gates/argv.py', runtime: 'python', args }, { cwd: r.dir });
+    expect(res.status).toBe('pass');
+    expect(JSON.parse(res.summary)).toEqual(args);
+  });
+
+  it.skipIf(!pythonAvailable)('python gate: exit 1 with findings → fail with finding', async () => {
+    const r = repo(FILES);
+    const res = await runScriptGate({ name: 'py', run: '.aidev/gates/fail.py', runtime: 'python' }, { cwd: r.dir });
+    expect(res.status).toBe('fail');
+    expect(res.summary).toBe('bad');
+    expect(res.findings).toEqual([{ file: 'a.py', line: 3, severity: 'major', message: 'nope' }]);
   });
 });

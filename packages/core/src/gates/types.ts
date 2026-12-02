@@ -16,10 +16,21 @@ export interface GateResult {
   durationMs?: number;
 }
 
+/** Gate runtimes. Only `shell` goes through a shell. */
+export type GateRuntime = 'shell' | 'python' | 'node' | 'binary';
+
 /** One configured command gate, as in `.aidev/gates.yaml` (`quick` / `full`) or a skill's `extraGates`. */
 export interface GateDefinition {
   name: string;
+  /**
+   * `shell` (default): a shell command line. `python` / `node`: path of the script file
+   * (relative to the worktree). `binary`: the program to execute.
+   */
   run: string;
+  /** How `run` is executed (D-100). Default `shell` = the original behaviour. */
+  runtime?: GateRuntime;
+  /** Extra argv for `python` / `node` / `binary` (passed as-is, never through a shell). Not allowed with `shell`. */
+  args?: string[];
   /** Seconds. */
   timeout?: number;
   retry_on_flaky?: number;

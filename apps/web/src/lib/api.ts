@@ -1,5 +1,6 @@
 import type { AgentChoicePayload } from './models';
 import type { FlowDetailWire, FlowDraft, FlowsResult } from './flow';
+import type { RosterAgent } from './agents';
 import type { ResumeBody } from './resume';
 import type { BoardData, DecideAction } from './board';
 import type { Slots } from './sessions';
@@ -70,6 +71,8 @@ export const api = {
   flowDetail: (name: string, projectId?: string) => request<FlowDetailWire>(`/api/flows/${encodeURIComponent(name)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   /** B-056: save a flow to ~/.aidev/flows (yaml text, kept verbatim). */
   saveFlow: (yaml: string) => post<FlowDetailWire>('/api/flows', { yaml }),
+  /** B-065/B-070: roster = Settings defaults + built-in flow agents + agents.yaml; 422 when a file is invalid. */
+  agents: (projectId?: string) => request<{ agents: RosterAgent[] }>(`/api/agents${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`).then((r) => r.agents),
   flows: (projectId?: string) => request<FlowsResult>(`/api/flows${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
   task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),
@@ -109,5 +112,5 @@ export const api = {
   gateStats: (projectId?: string) => request<GateStatsResult>(`/api/harness/gates${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   gateDefs: (projectId: string) => request<GateDefsResult>(`/api/projects/${encodeURIComponent(projectId)}/gates`),
   testGate: (projectId: string, gate: string) => post<GateSelfTestResult>(`/api/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/test`),
-  authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
+  authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus; copilot?: AuthStatus }>('/api/auth-status'),
 };

@@ -1,4 +1,4 @@
-import { AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -483,7 +483,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const project = projectId ? projects.get(projectId) : undefined;
     if (projectId && !project) throw new HttpError(404, 'project not found');
     try {
-      return { agents: await loadAgents({ env: ctx.env, repoPath: project?.path, defaults: defaultAgents(settings) }) };
+      // B-070: loadRoster adds the built-in flow agents (`tester`, `builder`, source `default`) unless Settings or a file overrides them (D-149).
+      return { agents: await loadRoster({ env: ctx.env, repoPath: project?.path, defaults: defaultAgents(settings) }) };
     } catch (e) {
       if (e instanceof AgentsConfigError) return reply.code(422).send({ error: e.message, issues: e.issues });
       throw e;

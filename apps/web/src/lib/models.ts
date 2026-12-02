@@ -171,7 +171,7 @@ export function checkRole(role: Role, c: AgentChoice, input: PreviewInput, rows:
 
 /** Effort choices for a provider ('' = the role's effective one, treated as the given fallback). */
 export function effortChoices(provider: string): readonly string[] {
-  return EFFORT_OPTIONS[provider === 'codex' ? 'codex' : 'claude'];
+  return EFFORT_OPTIONS[provider in EFFORT_OPTIONS ? (provider as ProviderId) : 'claude'];
 }
 
 /** Keeps the effort valid when the provider choice changes. */

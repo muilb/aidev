@@ -38,6 +38,9 @@ export interface BoardFlowStep {
   on_fail?: string;
   point?: string;
   agent?: string;
+  /** B-070: review step with several reviewers and its merge rule (B-067). */
+  agents?: string[];
+  merge?: string;
 }
 
 export interface BoardAuditEvent {
@@ -62,7 +65,16 @@ export function reduceAuditEvent(type: string, p: Record<string, any>): Record<s
     case 'gate_results':
       return { stage: p.stage, iteration: p.iteration, attempt: p.attempt, status: Array.isArray(p.results) && p.results.every((r: { status?: string }) => r.status === 'pass') ? 'pass' : 'fail' };
     case 'review':
-      return { iteration: p.iteration, attempt: p.attempt, providerId: p.providerId, verdict: p.review?.verdict, parseError: Boolean(p.parseError) };
+      return { iteration: p.iteration, attempt: p.attempt, providerId: p.providerId, verdict: p.review?.verdict, parseError: Boolean(p.parseError), ...(typeof p.agent === 'string' ? { agent: p.agent } : {}), ...(p.vote ? { vote: true } : {}) };
+    case 'review_merged':
+      return {
+        iteration: p.iteration,
+        step: p.step,
+        merge: p.merge,
+        verdict: p.verdict,
+        verdicts: Array.isArray(p.verdicts) ? p.verdicts.map((v: { agent?: string; verdict?: string }) => ({ agent: v.agent, verdict: v.verdict })) : [],
+        ...(typeof p.error === 'string' ? { error: true } : {}),
+      };
     case 'awaiting_approval':
       return { kind: p.kind };
     case 'approval':
@@ -130,7 +142,7 @@ async function flowStepsOf(ctx: AppContext, t: Task, cache: Map<string, Promise<
         return (def?.steps ?? []).map((s) => {
           const st = s as unknown as Record<string, unknown>;
           const gates = Array.isArray(st.gates) ? (st.gates as unknown[]).map((g) => (typeof g === 'string' ? g : String((g as { name?: string }).name))) : undefined;
-          return { id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(typeof st.stage === 'string' ? { stage: st.stage } : {}), ...(gates ? { gates } : {}), ...(typeof st.on_fail === 'string' ? { on_fail: st.on_fail } : {}), ...(typeof st.point === 'string' ? { point: st.point } : {}), ...(typeof st.agent === 'string' ? { agent: st.agent } : {}) };
+          return { id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(typeof st.stage === 'string' ? { stage: st.stage } : {}), ...(gates ? { gates } : {}), ...(typeof st.on_fail === 'string' ? { on_fail: st.on_fail } : {}), ...(typeof st.point === 'string' ? { point: st.point } : {}), ...(typeof st.agent === 'string' ? { agent: st.agent } : {}), ...(Array.isArray(st.agents) ? { agents: (st.agents as unknown[]).map(String) } : {}), ...(typeof st.merge === 'string' ? { merge: st.merge } : {}) };
         });
       } catch {
         return [];

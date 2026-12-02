@@ -1,13 +1,25 @@
 import type { AgentDefault } from './types';
 
-export type ProviderId = AgentDefault['provider'];
+/**
+ * Providers an agent may use: a copy of `AGENT_PROVIDERS` (apps/server/src/settings.ts) / `AGENT_PROVIDER_IDS` (core), because the web
+ * does not import core. `apps/server/src/webParity.test.ts` requires the same list (B-070).
+ */
+export const PROVIDER_IDS = ['claude', 'codex', 'copilot'] as const;
+export type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: 'Claude', codex: 'Codex' };
+export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: 'Claude', codex: 'Codex', copilot: 'GitHub Copilot' };
+
+/** Providers a Settings role may pick: Claude alone implements (Q15, D-146); every provider reviews (Copilot is read-only, D-146). */
+export function providersFor(role: 'implementer' | 'reviewer'): readonly ProviderId[] {
+  return role === 'implementer' ? ['claude'] : PROVIDER_IDS;
+}
 
 /** Effort values the SDKs accept (mirrors the server; providers ignore other values, D-96). */
 export const EFFORT_OPTIONS: Record<ProviderId, readonly string[]> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  // `copilot --help`, --reasoning-effort (D-146)
+  copilot: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
 };
 
 /** Form state for one agent default; strings so inputs stay controlled. */

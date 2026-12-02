@@ -92,7 +92,7 @@ export interface EffectiveAgents {
 
 /** B-031/B-032: one role's agent in a skill; every field optional. */
 export interface SkillAgentWire {
-  provider?: 'claude' | 'codex';
+  provider?: 'claude' | 'codex' | 'copilot';
   model?: string;
   effort?: string;
 }
@@ -202,14 +202,14 @@ export interface AuditRow {
 }
 
 export interface AuthStatus {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   status: 'ok' | 'missing' | 'unknown';
   detail: string;
   apiKeyEnv?: string;
 }
 
 export interface AgentDefault {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   model?: string;
   effort?: string;
 }
@@ -226,7 +226,7 @@ export interface SettingsData {
   /** D-121c: accept flows with `review: none` (default off). */
   allowFlowsWithoutReview?: boolean;
   /** D-104: models the user switched on (replaced as a whole on PUT). */
-  enabledModels?: { provider: 'claude' | 'codex'; model: string }[];
+  enabledModels?: { provider: 'claude' | 'codex' | 'copilot'; model: string }[];
   denylist: string[];
   apiKeys: { name: string; present: boolean }[];
 }
@@ -264,7 +264,7 @@ export interface TaskSummary {
 
 /** GET /api/models row (D-104, D-110). */
 export interface ModelView {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   model: string;
   enabled: boolean;
   source: 'catalog' | 'custom' | 'default';

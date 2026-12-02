@@ -8,12 +8,16 @@
 import { z } from 'zod';
 import { validateBuiltinUse } from '../gates/builtinGates.js';
 
-/** Step kinds. B-053 adds `fix`/`repro` here and in `WRITE_STEP_KINDS`; nothing else needs to change. */
-export const STEP_KINDS = ['plan', 'approval', 'implement', 'gate', 'review', 'pr'] as const;
+/**
+ * Step kinds. `repro` and `fix` (B-053, the `bugfix` flow) are writing agent steps like `implement`: the same fields,
+ * a round each time they are entered (D-121a), different instructions (`repro`: write a failing test, no product code;
+ * `fix`: change the code until that test passes).
+ */
+export const STEP_KINDS = ['plan', 'approval', 'implement', 'repro', 'fix', 'gate', 'review', 'pr'] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
 /** Agent steps that may write the worktree: entering one starts a round (D-121a, D-24). */
-export const WRITE_STEP_KINDS: readonly StepKind[] = ['implement'];
+export const WRITE_STEP_KINDS: readonly StepKind[] = ['implement', 'repro', 'fix'];
 
 /** Step kinds that may declare `on_fail`. */
 export const ON_FAIL_KINDS: readonly StepKind[] = ['gate', 'review'];
@@ -60,6 +64,19 @@ export interface ImplementStep extends AgentStepBase {
   /** Globs the step may write (B-052: G0 + `scope`). */
   allow_write?: string[];
 }
+/** `repro` (write a test that reproduces the bug; product code untouched) and `fix` (make that test pass): `implement` fields. */
+export interface ReproStep extends AgentStepBase {
+  kind: 'repro';
+  prompt?: string;
+  allow_write?: string[];
+}
+export interface FixStep extends AgentStepBase {
+  kind: 'fix';
+  prompt?: string;
+  allow_write?: string[];
+}
+/** A step that starts a round (D-121a). */
+export type WriteStep = ImplementStep | ReproStep | FixStep;
 export interface GateStep extends StepBase {
   kind: 'gate';
   /** g1 or g2 (D-121b, D-91 restore timing); unset = g1. Not allowed with an internal gate. */
@@ -78,7 +95,7 @@ export interface ApprovalStep extends StepBase {
 export interface PrStep extends StepBase {
   kind: 'pr';
 }
-export type FlowStep = PlanStep | ImplementStep | GateStep | ReviewStep | ApprovalStep | PrStep;
+export type FlowStep = PlanStep | ImplementStep | ReproStep | FixStep | GateStep | ReviewStep | ApprovalStep | PrStep;
 
 export interface FlowDefinition {
   name: string;
@@ -126,14 +143,19 @@ const gateRefSchema = z.union(
   { message: 'a gate is a gates.yaml name or { name, use: builtin/<name>, with? }' },
 );
 
-const STEP_SCHEMAS: Record<StepKind, z.ZodType> = {
-  plan: z.strictObject({ kind: z.literal('plan'), ...agentBase }),
-  implement: z.strictObject({
-    kind: z.literal('implement'),
+const writeStepSchema = <K extends 'implement' | 'repro' | 'fix'>(kind: K) =>
+  z.strictObject({
+    kind: z.literal(kind),
     ...agentBase,
     prompt: opt(z.string()),
     allow_write: opt(z.array(z.string().min(1)).min(1)),
-  }),
+  });
+
+const STEP_SCHEMAS: Record<StepKind, z.ZodType> = {
+  plan: z.strictObject({ kind: z.literal('plan'), ...agentBase }),
+  implement: writeStepSchema('implement'),
+  repro: writeStepSchema('repro'),
+  fix: writeStepSchema('fix'),
   gate: z.strictObject({
     kind: z.literal('gate'),
     ...base,

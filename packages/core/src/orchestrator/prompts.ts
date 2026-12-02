@@ -41,6 +41,28 @@ export function planPrompt(input: { task: string; skill?: Skill; feedback?: stri
     .join('\n\n');
 }
 
+/**
+ * What `repro` and `fix` steps are for (B-053). The step's own `prompt` (flow YAML) comes before this and may add the
+ * project's test conventions. `repro` must fail for the right reason; `fix` must leave the reproducing tests alone.
+ */
+function kindInstructions(kind: 'repro' | 'fix', reproFiles: readonly string[]): string {
+  if (kind === 'repro') {
+    return [
+      '## Reproduce the bug',
+      'Write an automated test that reproduces the bug described in the task. Only add or edit test files; do not change product code in this step.',
+      'The test must FAIL right now, for the reason the bug exists (not because of a typo, a missing import or a broken setup), and it should pass once the bug is fixed.',
+      'Do not weaken, skip or delete existing tests and do not edit .aidev/**.',
+    ].join('\n');
+  }
+  return [
+    '## Fix the bug',
+    reproFiles.length > 0
+      ? `A test that reproduces the bug already exists (${reproFiles.join(', ')}). Change the product code so that it passes and the rest of the suite still passes.`
+      : 'A test that reproduces the bug already exists in the working directory. Change the product code so that it passes and the rest of the suite still passes.',
+    'Do not modify, move, skip, weaken or delete the reproducing test(s), and do not edit .aidev/**.',
+  ].join('\n');
+}
+
 export function implementPrompt(input: {
   task: string;
   /** Undefined: the flow has no plan step (B-052), so the prompt has no plan section. */
@@ -52,18 +74,26 @@ export function implementPrompt(input: {
   note?: string;
   /** The flow step's own instructions (`prompt`, B-052). */
   stepPrompt?: string;
+  /** `repro` / `fix` step of the `bugfix` flow (B-053); unset = an ordinary `implement` step. */
+  kind?: 'repro' | 'fix';
+  /** Test files the `repro` step(s) wrote; named in the `fix` prompt. */
+  reproFiles?: readonly string[];
 }): string {
   const fixing = input.findings.length > 0;
   const hasPlan = input.plan !== undefined;
+  const stepInstructions = input.kind ? kindInstructions(input.kind, input.reproFiles ?? []) : '';
   return [
     phaseMarker('implement', input.iteration),
     input.skill?.implementPrompt ?? '',
     `## Task\n${input.task}`,
     hasPlan ? `## Plan\n${input.plan}` : '',
     input.stepPrompt?.trim() ? `## Step instructions\n${input.stepPrompt.trim()}` : '',
+    stepInstructions,
     fixing
       ? `## Fix these findings (round ${input.iteration})\n${formatFindings(input.findings)}\n\nAddress every finding. Do not weaken, skip or delete tests and do not edit .aidev/**.`
-      : `${hasPlan ? 'Implement the plan' : 'Implement the task'} in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.`,
+      : stepInstructions
+        ? ''
+        : `${hasPlan ? 'Implement the plan' : 'Implement the task'} in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.`,
     input.note ? `## User guidance\nThe user added this guidance when resuming the task. Follow it together with the instructions above.\n${input.note}` : '',
     input.skill?.outputFormat ? `## Output format\n${input.skill.outputFormat}` : '',
   ]

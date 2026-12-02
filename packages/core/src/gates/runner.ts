@@ -356,6 +356,7 @@ export class ScriptGateSession implements GateSession {
       worktree: cwd,
       baseRef,
       changedFiles,
+      reproFiles: input.reproFiles,
       plan: input.plan,
       review: input.review,
       previous: previous.flatMap((s) => s.results.map((result) => ({ stage: s.stage, result }))),

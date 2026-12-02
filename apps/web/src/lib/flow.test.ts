@@ -225,3 +225,30 @@ describe('payloads', () => {
     );
   });
 });
+
+describe('repro and fix steps (B-053)', () => {
+  const tail: FlowDraft['steps'] = [
+    { id: 'review', kind: 'review' },
+    { id: 'verdict', kind: 'gate', gates: ['verdict'] },
+    { id: 'approve-pr', kind: 'approval', point: 'pr' },
+    { id: 'pr', kind: 'pr' },
+  ];
+  const flow = (steps: FlowDraft['steps']): FlowDraft => ({ name: 'bug', description: 'd', steps });
+
+  it('are writing steps: a gate may loop back to them, and the chips are labelled', () => {
+    const f = flow([{ id: 'repro', kind: 'repro' }, { id: 'must-fail', kind: 'gate', gates: ['quick'], on_fail: 'repro' }, { id: 'fix', kind: 'fix' }, { id: 'checks', kind: 'gate', gates: ['quick'], on_fail: 'fix' }, ...tail]);
+    expect(validateDraft(f)).toEqual([]);
+    expect(flowChips([{ id: 'repro', kind: 'repro' }, { id: 'fix', kind: 'fix' }]).map((c) => c.label)).toEqual(['Repro', 'Fix']);
+  });
+
+  it('a flow cannot start with a gate or review step (the task leaves CREATED into a plan or writing step)', () => {
+    const f = flow([{ id: 'g', kind: 'gate', gates: ['quick'] }, { id: 'fix', kind: 'fix' }, ...tail]);
+    expect(validateDraft(f).map((i) => i.path)).toContain('steps.0.kind');
+  });
+
+  it('changing the kind keeps agent and allow_write only where they fit', () => {
+    const f = flow([{ id: 'a', kind: 'implement', agent: 'tester', allow_write: ['test/**'], prompt: 'p' }, ...tail]);
+    const g = changeKind(f, 0, 'repro');
+    expect(g.steps[0]).toEqual({ id: 'a', kind: 'repro', agent: 'tester' });
+  });
+});

@@ -11,7 +11,7 @@
 import type { GateRef, GateStage } from '../gates/types.js';
 import type { EndReason, Finding, ReviewResult } from '../types.js';
 import type { DiffResult } from '../workspace/types.js';
-import type { ApprovalStep, FlowDefinition, FlowStep, GateStep, ImplementStep, PlanStep, PrStep, ReviewStep } from './schema.js';
+import type { ApprovalStep, FlowDefinition, FlowStep, GateStep, PlanStep, PrStep, ReviewStep, WriteStep } from './schema.js';
 import { ON_FAIL_FAIL } from './schema.js';
 import { gateStepStage, internalGateOf, isWriteStep, onFailTarget } from './validate.js';
 
@@ -65,12 +65,19 @@ export interface FlowHost {
   /** Planner turn; the following `plan` gate step is an ordinary gate step. */
   plan(step: PlanStep, input: { feedback?: string }): Promise<StepResult<{ plan: string }>>;
   approval(step: ApprovalStep): Promise<StepResult>;
-  /** One round: implementer turn, commit, the round's diff. `alreadyEntered`: a resume already moved the task into the step's state. */
-  implement(step: ImplementStep, input: { plan: string; findings: Finding[]; note?: string; alreadyEntered: boolean }): Promise<StepResult<RoundDiff>>;
+  /**
+   * One round of a writing step (`implement`, `repro`, `fix`): implementer turn, commit, the round's diff. `alreadyEntered`:
+   * a resume already moved the task into the step's state. `reproFiles`: the test files the flow's `repro` steps wrote so far
+   * (B-053), for the prompt of a `fix` step; absent when there is none.
+   */
+  implement(step: WriteStep, input: { plan: string; findings: Finding[]; note?: string; alreadyEntered: boolean; reproFiles?: string[] }): Promise<StepResult<RoundDiff>>;
   /** The committed diff without an implementer turn (resume into REVIEWING, `reviewOnly`). */
   roundDiff(reviewOnly: boolean): Promise<StepResult<RoundDiff>>;
   /** `gates` is set only when the step's list is not the stage's default set (see `stepGateList`). */
-  gate(step: GateStep, input: { stage: GateStage; gates?: readonly GateRef[]; plan: string; diff?: DiffResult; review?: ReviewResult }): Promise<StepResult>;
+  gate(
+    step: GateStep,
+    input: { stage: GateStage; gates?: readonly GateRef[]; plan: string; diff?: DiffResult; review?: ReviewResult; reproFiles?: string[] },
+  ): Promise<StepResult>;
   review(step: ReviewStep, input: { plan: string; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>>;
   pr(step: PrStep, input: { plan: string }): Promise<StepResult>;
 }
@@ -109,6 +116,17 @@ export function stepGateList(step: GateStep): readonly GateRef[] | undefined {
   const names = step.gates.map((g) => (typeof g === 'string' ? g : undefined));
   if (dflt && names.length === dflt.length && dflt.every((n) => names.includes(n))) return undefined;
   return step.gates;
+}
+
+/**
+ * Files a writing turn changed, from the cumulative round diff before and after it (B-053): paths that are new, or whose
+ * added/removed counts differ. Without `fileStats` a path in both diffs counts as changed (over-inclusive, never missing one).
+ */
+export function turnFiles(before: DiffResult | undefined, after: DiffResult): string[] {
+  const old = new Map((before?.fileStats ?? []).map((f) => [f.path, `${f.added}/${f.removed}`]));
+  const stats = new Map((after.fileStats ?? []).map((f) => [f.path, `${f.added}/${f.removed}`]));
+  const had = new Set(before?.files ?? []);
+  return after.files.filter((f) => !had.has(f) || !old.has(f) || !stats.has(f) || old.get(f) !== stats.get(f));
 }
 
 /** Planner feedback when a failing step goes back to the plan step (B-052). */
@@ -151,6 +169,10 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
   // a row that go back to the same step with the same finding set are stuck. In `standard` every failure goes
   // back to `implement`, which is the former "two failed rounds in a row" rule.
   let lastFail: { target: string; key: string } | undefined;
+  // B-053: the files the `repro` steps wrote (their round's diff minus what the diff already had before the turn), kept for
+  // `{{changed_tests}}` of the expect gates and the `fix` prompt. A resume starts without it (the gates then fall back to
+  // the test files of the whole diff).
+  let reproFiles: string[] = [];
   let note = resume?.note; // first writing step after a resume only (D-116)
   let alreadyEntered = false;
   let pc = 0;
@@ -184,14 +206,26 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
       case 'approval':
         result = await host.approval(step);
         break;
-      case 'implement': {
+      case 'implement':
+      case 'repro':
+      case 'fix': {
         const guidance = note;
         note = undefined;
-        const r = await host.implement(step, { plan, findings, ...(guidance !== undefined ? { note: guidance } : {}), alreadyEntered });
+        const before = round?.diff;
+        const r = await host.implement(step, {
+          plan,
+          findings,
+          ...(guidance !== undefined ? { note: guidance } : {}),
+          alreadyEntered,
+          ...(reproFiles.length > 0 ? { reproFiles } : {}),
+        });
         alreadyEntered = false;
         findings = []; // consumed: a later writing step only gets findings of a failure after this one
         review = undefined;
-        if (r.ok) round = r;
+        if (r.ok) {
+          round = r;
+          if (step.kind === 'repro') reproFiles = [...new Set([...reproFiles, ...turnFiles(before, r.diff)])].sort();
+        }
         result = r;
         break;
       }
@@ -203,6 +237,7 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
           plan,
           ...(round ? { diff: round.diff } : {}),
           ...(review ? { review } : {}),
+          ...(reproFiles.length > 0 ? { reproFiles } : {}),
         });
         break;
       }

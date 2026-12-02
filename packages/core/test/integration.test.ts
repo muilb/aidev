@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   AuditLog,
   FakeDecider,
+  fakeScenario,
   FakeProvider,
   GitWorkspace,
   InMemorySkillRegistry,
@@ -535,5 +536,66 @@ steps:
     sh(task.worktreePath!, 'checkout', '--', '.aidev/flows/mine.yaml');
     // No G2 in this flow: REVIEWING is allowed once G1 (with integrity) passed in the last round.
     expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();
+  });
+});
+
+describe('integration: flow bugfix (B-053)', () => {
+  const states = (events: OrchestratorEvent[], taskId: string) =>
+    ofType(events, 'task_state')
+      .filter((e) => e.taskId === taskId)
+      .map((e) => e.to);
+
+  /** A repo that already has one test file, so integrity has something to compare the repro test against. */
+  function bugfixEnv(provider: FakeProviderOptions) {
+    const env = setup('gates: {}\n', provider);
+    mkdirSync(join(env.repo, 'test'), { recursive: true });
+    writeFileSync(join(env.repo, 'test', 'existing.test.js'), "const test = require('node:test');\ntest('existing', () => {});\n");
+    sh(env.repo, 'add', '-A');
+    sh(env.repo, 'commit', '-qm', 'existing test');
+    return env;
+  }
+  const results = (events: OrchestratorEvent[]) => ofType(events, 'gate_results').map((e) => [e.stage, e.results.map((r) => `${r.gate}:${r.status}`)] as const);
+
+  it('real `node --test`: the repro test fails first, passes after the fix; a new test file does not trip integrity; PR_CREATED', async () => {
+    const env = bugfixEnv(fakeScenario('bugfix'));
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'src/greeting.txt is missing', flow: 'bugfix' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', flow: 'bugfix', iteration: 2, plan: null });
+    expect(states(env.events, t.id)).toEqual(['IMPLEMENTING', 'G1', 'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'G3', 'G4', 'PR_CREATED']);
+    expect(results(env.events)).toEqual([
+      ['g1', ['repro-scope:pass', 'must-fail:pass']],
+      ['g1', ['repro-passes:pass', 'integrity:pass']],
+      ['g2', []],
+      ['g3', ['verdict:pass']],
+      ['g4', ['diff-size:pass']],
+    ]);
+    const mustFail = ofType(env.events, 'gate_results')[0]!.results.find((r) => r.gate === 'must-fail')!;
+    expect(mustFail.summary).toMatch(/fails as expected/);
+    const files = sh(env.repo, 'diff', '--name-only', `${env.tasks.get(t.id)!.baseRef}..aidev/${t.id}`).split('\n').sort();
+    expect(files).toEqual(['src/greeting.txt', 'test/greeting.test.cjs']);
+  });
+
+  it('a reproduction that passes is sent back to repro (round 2), then the flow completes', async () => {
+    const env = bugfixEnv(fakeScenario('bugfix-retry'));
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'src/greeting.txt is missing', flow: 'bugfix' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', iteration: 3 });
+    expect(states(env.events, t.id).slice(0, 7)).toEqual(['IMPLEMENTING', 'G1', 'IMPLEMENTING', 'G1', 'IMPLEMENTING', 'G1', 'G2']);
+    const g1 = ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1');
+    const first = g1[0]!.results.find((r) => r.gate === 'must-fail')!;
+    expect(first).toMatchObject({ status: 'fail' });
+    expect(first.findings[0]!.message).toContain('must fail');
+    expect(g1[1]!.results.find((r) => r.gate === 'must-fail')).toMatchObject({ status: 'pass' });
+  });
+
+  it('a repro that also writes product code fails the repro-scope gate', async () => {
+    const turn = { files: { 'test/greeting.test.cjs': "throw new Error('red');\n", 'src/greeting.txt': 'hello\n' } };
+    const env = bugfixEnv({ phases: { implement: turn, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'x', flow: 'bugfix', maxIterations: 2 });
+    await env.orchestrator.whenIdle();
+    const scope = ofType(env.events, 'gate_results')[0]!.results.find((r) => r.gate === 'repro-scope')!;
+    expect(scope).toMatchObject({ status: 'fail' });
+    expect(scope.findings.map((f) => f.file)).toEqual(['src/greeting.txt']);
+    expect(env.tasks.get(t.id)!.state).toBe('FAILED');
   });
 });

@@ -1,6 +1,6 @@
 /** Pure helpers for the flow picker of New session (B-055); the page only renders what these return. */
 
-export type FlowStepKind = 'plan' | 'approval' | 'implement' | 'gate' | 'review' | 'pr';
+export type FlowStepKind = 'plan' | 'approval' | 'implement' | 'repro' | 'fix' | 'gate' | 'review' | 'pr';
 
 /** One step of `GET /api/flows` (D-133). */
 export interface FlowStepWire {
@@ -36,6 +36,8 @@ export const KIND_LABEL: Record<FlowStepKind, string> = {
   plan: 'Plan',
   approval: 'Approval',
   implement: 'Implement',
+  repro: 'Repro',
+  fix: 'Fix',
   gate: 'Gate',
   review: 'Review',
   pr: 'PR',
@@ -131,7 +133,7 @@ export function flowWarnings(errors: FlowIssueWire[]): string[] {
 // import core. Keep the two in step: apps/server/src/flowParity.test.ts compares them on a set of flows.
 // ---------------------------------------------------------------------------------------------------------------------
 
-export const FLOW_STEP_KINDS: FlowStepKind[] = ['plan', 'approval', 'implement', 'gate', 'review', 'pr'];
+export const FLOW_STEP_KINDS: FlowStepKind[] = ['plan', 'approval', 'implement', 'repro', 'fix', 'gate', 'review', 'pr'];
 export const FLOW_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Gate names that run inside the orchestrator and fix the step's stage (D-123). */
 export const INTERNAL_GATE_STAGE: Record<string, string> = { plan: 'plan', verdict: 'g3', 'diff-size': 'g4' };
@@ -183,7 +185,9 @@ export function draftFrom(flow: FlowDraft): FlowDraft {
 }
 
 const hasOnFail = (k: FlowStepKind) => k === 'gate' || k === 'review';
-const isWrite = (s: FlowStepFull) => s.kind === 'implement';
+/** Writing agent steps: each entry is a round (D-121a); `repro` and `fix` are the `bugfix` flow's (B-053). */
+export const isWriteKind = (k: FlowStepKind) => k === 'implement' || k === 'repro' || k === 'fix';
+const isWrite = (s: FlowStepFull) => isWriteKind(s.kind);
 
 /** First free id of the form `<kind>`, `<kind>-2`, ... */
 export function freshId(steps: FlowStepFull[], kind: string): string {
@@ -246,7 +250,7 @@ export function changeKind(flow: FlowDraft, index: number, kind: FlowStepKind): 
   const cur = flow.steps[index];
   if (!cur || cur.kind === kind) return flow;
   const base: FlowStepFull = { id: cur.id, kind, ...(cur.title ? { title: cur.title } : {}) };
-  if ((kind === 'plan' || kind === 'implement' || kind === 'review') && cur.agent) base.agent = cur.agent;
+  if ((kind === 'plan' || isWriteKind(kind) || kind === 'review') && cur.agent) base.agent = cur.agent;
   if (kind === 'gate') Object.assign(base, { stage: 'g1', gates: ['quick'], on_fail: 'fail' });
   if (kind === 'review') base.on_fail = 'fail';
   if (kind === 'approval') base.point = 'pr';
@@ -328,7 +332,7 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
       if (s.stage !== undefined && s.stage !== 'g1' && s.stage !== 'g2') add(at(i, 'stage'), 'stage must be "g1" or "g2"');
     }
     if (s.kind === 'approval' && s.point !== 'plan' && s.point !== 'pr') add(at(i, 'point'), 'point must be "plan" or "pr"');
-    if (s.kind === 'implement' && s.allow_write !== undefined) {
+    if (isWriteKind(s.kind) && s.allow_write !== undefined) {
       if (s.allow_write.length === 0) add(at(i, 'allow_write'), 'allow_write needs at least one glob');
       s.allow_write.forEach((g, j) => {
         if (g.length === 0) add(at(i, `allow_write.${j}`), 'a glob cannot be empty');
@@ -338,6 +342,9 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
   });
   // Like the server, the cross-step rules only run on a well-formed flow.
   if (shapeBad || steps.length === 0) return issues;
+
+  // B-052: the task leaves CREATED into the state of its first step (plan or a writing step).
+  if (steps[0]!.kind === 'gate' || steps[0]!.kind === 'review') add(at(0, 'kind'), 'the first step must be a plan or implement step');
 
   const firstIndex = new Map<string, number>();
   steps.forEach((s, i) => {

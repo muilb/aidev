@@ -354,6 +354,39 @@ function optionValues(args: string[], short: readonly string[], long: readonly s
   return out;
 }
 
+/** PowerShell parameters that take a value which is never a written path. */
+const PS_NON_PATH_PARAMS = ['value', 'encoding', 'stream', 'itemtype', 'delimiter', 'width', 'filter', 'include', 'exclude', 'credential', 'inputobject'] as const;
+
+function psNonPathParam(flag: string): boolean {
+  const name = flag.replace(/^-+/, '').toLowerCase();
+  if (!name) return false;
+  // PowerShell accepts any unambiguous prefix (`-Val`); treat a prefix of exactly one known param as that param.
+  const hits = PS_NON_PATH_PARAMS.filter((p) => p.startsWith(name));
+  return hits.length === 1 && name.length >= 2;
+}
+
+/** Write targets of a PowerShell path cmdlet (`Set-Content`, `Out-File`, `New-Item`, …). */
+export function psWriteTargets(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith('-') || a === '-') {
+      out.push(a);
+      continue;
+    }
+    const colon = a.indexOf(':');
+    const flag = colon > 0 ? a.slice(0, colon) : a;
+    const inline = colon > 0 ? a.slice(colon + 1) : undefined;
+    if (psNonPathParam(flag)) {
+      if (inline === undefined) i++; // skip its value
+      continue;
+    }
+    // Path params and unknown params: an inline value may be a path; a following value is checked as an operand.
+    if (inline) out.push(inline);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ globs
 
 /** `/`-separated glob → RegExp. `**` spans segments (also zero), `*` and `?` stay within one. */
@@ -693,9 +726,9 @@ export class G0Guard {
       return out;
     }
     if (PS_PATH_CMDLETS.has(c.name)) {
-      // `Set-Content -Path x -Value 1`: only the path parameter (or the first positional operand) is written.
-      const named = optionValues(c.args, [], ['-Path', '-path', '-LiteralPath', '-literalpath', '-FilePath', '-filepath']);
-      for (const a of named.length ? named : operands.slice(0, 1)) out.push({ raw: a, del: false });
+      // Every argument is a possible target except the values of parameters known not to be paths
+      // (`-Value`, `-Encoding`, …; any case, any unambiguous prefix, `-X:val`). Over-blocking is the safe side.
+      for (const a of psWriteTargets(c.args)) out.push({ raw: a, del: false });
     } else if (ALL_OPERANDS.has(c.name)) {
       for (const a of operands) out.push({ raw: a, del: DELETE_COMMANDS.has(c.name) });
       for (const a of longEq) out.push({ raw: a.slice(a.indexOf('=') + 1), del: false });

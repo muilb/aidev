@@ -47,7 +47,7 @@ export const CLAUDE_WRITE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdi
 export const CLAUDE_PLAN_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep', 'TodoWrite'];
 
 /** Shell tools; also disallowed in the plan phase so stray build artifacts cannot fail G_PLAN (D-89). */
-export const CLAUDE_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell'];
+export const CLAUDE_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell', 'Monitor'];
 
 /** Values of the SDK's `EffortLevel` (sdk.d.ts). Anything else is ignored, not forwarded. */
 export const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

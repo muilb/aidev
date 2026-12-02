@@ -234,7 +234,7 @@ describe('ClaudeProvider options', () => {
     const o = sdk.calls[0]!.options;
     expect(o.tools).toEqual(['Read', 'Write', 'Edit']);
     expect(o.allowedTools).toEqual(o.tools);
-    expect(o.disallowedTools).toEqual(['Bash', 'PowerShell']);
+    expect(o.disallowedTools).toEqual(['Bash', 'PowerShell', 'Monitor']);
     // G0 denies them too (defense in depth)
     expect(events).toContainEqual({ type: 'message', text: 'deny' });
     expect(events.filter(isBlockedToolCall)[0]).toMatchObject({ input: { rule: 'denylist', ruleId: 'shell-disabled' } });

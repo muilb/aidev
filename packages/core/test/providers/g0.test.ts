@@ -626,3 +626,19 @@ describe('G0 write scope (B-035)', () => {
     expect(verdict(g.check('PowerShell', { command: 'Set-Content -Path docs\\a.md -Value 1' }))).toBe('allowed');
   });
 });
+
+describe('PowerShell write targets (B-035 review)', () => {
+  it('checks every operand except values of non-path parameters, any case / prefix / -X:val', async () => {
+    const { psWriteTargets } = await import('../../src/providers/g0.js');
+    expect(psWriteTargets(['-Value', 'hi', '/etc/passwd'])).toEqual(['/etc/passwd']);
+    expect(psWriteTargets(['-Encoding', 'utf8', '.github/w.yml'])).toEqual(['.github/w.yml']);
+    expect(psWriteTargets(['-Value', 'docs/x', 'src/a.ts'])).toEqual(['src/a.ts']);
+    expect(psWriteTargets(['-Path:src/a', '-Value', 'docs/x'])).toEqual(['src/a']);
+    expect(psWriteTargets(['-VAL', 'docs/x', '-PATH', 'src/a'])).toEqual(['src/a']);
+    expect(psWriteTargets(['-Value:hi', 'src/a'])).toEqual(['src/a']);
+    // unknown switch followed by a path: the path is still checked (over-blocking is the safe side)
+    expect(psWriteTargets(['-Force', 'src/a'])).toEqual(['src/a']);
+    // New-Item -Name is part of the written path, so it is checked
+    expect(psWriteTargets(['-Path', 'docs', '-Name', 'x.md'])).toEqual(['docs', 'x.md']);
+  });
+});

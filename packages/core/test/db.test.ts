@@ -210,3 +210,48 @@ describe('migration 5 (B-023)', () => {
     expect(tasks.get(f.id)).toMatchObject({ forkedFrom: 't1', forkPoint: 'def' });
   });
 });
+
+describe('migration 6 (B-051)', () => {
+  it('upgrades a v5 database with data; flow defaults to null (= standard) and round-trips', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN gate_baseline TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
+      ALTER TABLE tasks ADD COLUMN base_ref TEXT;
+      ALTER TABLE tasks ADD COLUMN forked_from TEXT;
+      ALTER TABLE tasks ADD COLUMN fork_point TEXT;
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, fork_point, created_at, updated_at)
+        VALUES ('t1', 1, 'p1', 'old task', 'PR_CREATED', 'abc', 't', 't');
+    `);
+    old.pragma('user_version = 5');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(6);
+    const tasks = new TaskStore(db);
+    expect(tasks.get('t1')).toMatchObject({ description: 'old task', forkPoint: 'abc', flow: null });
+    expect(tasks.create({ projectId: 'p1', description: 'plain' }).flow).toBeNull();
+    const q = tasks.create({ projectId: 'p1', description: 'quick one', flow: 'quick' });
+    expect(tasks.get(q.id)!.flow).toBe('quick');
+    expect(tasks.list().map((t) => t.flow)).toEqual([null, null, 'quick']);
+  });
+});

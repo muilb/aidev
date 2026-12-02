@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aidevHome } from '../paths.js';
-import type { FlowDefinition, FlowIssue } from './schema.js';
+import { FlowsConfigError, type FlowDefinition, type FlowIssue } from './schema.js';
 import { parseFlowYaml, type ValidateFlowOptions } from './validate.js';
 
 export type FlowSource = 'builtin' | 'global' | 'project';
@@ -97,4 +97,19 @@ export async function loadFlows(opts: LoadFlowsOptions = {}): Promise<FlowLoadRe
     else flows.push(v);
   }
   return { flows, errors };
+}
+
+/**
+ * The flow a task runs (B-051): `name` (null / undefined = `standard`) among built-in → global → project,
+ * where `repoPath` is the task's **worktree**, i.e. the committed `.aidev/flows` (like gates.yaml, D-46/D-82).
+ * Throws `FlowsConfigError` when the name is unknown or its winning file is invalid (never falls back).
+ */
+export async function loadFlow(name: string | null | undefined, opts: LoadFlowsOptions = {}): Promise<LoadedFlow> {
+  const wanted = name ?? DEFAULT_FLOW;
+  const { flows, errors } = await loadFlows(opts);
+  const flow = flows.find((f) => f.name === wanted);
+  if (flow) return flow;
+  const broken = errors.find((e) => e.name === wanted);
+  if (broken) throw new FlowsConfigError(broken.issues);
+  throw new FlowsConfigError([{ file: wanted, path: '', message: `unknown flow "${wanted}" (known: ${flows.map((f) => f.name).join(', ') || 'none'})` }]);
 }

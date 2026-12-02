@@ -28,7 +28,9 @@ export interface GateContextResult {
 export interface GateContextV2 {
   version: typeof GATE_CONTEXT_VERSION;
   task: { id: string; description: string | null };
-  /** Same as `stage` until flows exist (B-051). */
+  /** Name of the task's flow (B-051); absent when the caller gave none. */
+  flow?: string;
+  /** Id of the flow step being run (B-051); the stage when the caller gave none. */
   step: string;
   stage: string;
   iteration: number;
@@ -46,6 +48,8 @@ export interface GateContextV2 {
 export interface GateContextInput {
   taskId: string;
   description?: string | undefined;
+  flow?: string | undefined;
+  step?: string | undefined;
   stage: string;
   iteration: number;
   worktree: string;
@@ -62,7 +66,8 @@ export function buildGateContext(input: GateContextInput): GateContextV2 {
   return {
     version: GATE_CONTEXT_VERSION,
     task: { id: input.taskId, description: redactOrNull(input.description) },
-    step: input.stage,
+    ...(input.flow !== undefined ? { flow: input.flow } : {}),
+    step: input.step ?? input.stage,
     stage: input.stage,
     iteration: input.iteration,
     worktree: input.worktree,

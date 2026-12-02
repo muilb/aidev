@@ -81,6 +81,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tasks ADD COLUMN forked_from TEXT;
   ALTER TABLE tasks ADD COLUMN fork_point TEXT;
   `,
+  // 6: flow engine (B-051): name of the flow the task runs; NULL = `standard`.
+  `
+  ALTER TABLE tasks ADD COLUMN flow TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

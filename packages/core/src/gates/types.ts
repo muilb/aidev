@@ -88,8 +88,24 @@ export interface GateInitInput {
   baseline?: string;
 }
 
+/**
+ * A gate named by a flow gate step (B-051, D-123): a gates.yaml name — `quick` / `full` (the whole group;
+ * `quick` includes the skill's extraGates), one gate's name, or `integrity` — or an inline built-in (D-111).
+ */
+export type GateRef = string | { name: string; use: string; with?: Record<string, unknown> };
+
 export interface GateStageInput {
   taskId: string;
+  /**
+   * Stages g1/g2 only (B-051): run exactly these gates, in this order, instead of the stage's default set
+   * (g1 = integrity + quick + extraGates, g2 = full). Absent = the stage's default set, unchanged.
+   * Locks, `parallel` batches and the cache (D-125) work as for a stage; a gates.yaml `full` gate keeps its
+   * default `project` lock. A name defined nowhere gives an `env_error` result for that name.
+   */
+  gates?: readonly GateRef[];
+  /** Flow name and step id (B-051), written to the gate context as `flow` / `step`. */
+  flow?: string;
+  step?: string;
   /** The task description, written (redacted) to the gate context file `AIDEV_CONTEXT` (B-038). */
   description?: string;
   /** 0 for the plan stage, otherwise the current IMPLEMENTING iteration (1-based). */

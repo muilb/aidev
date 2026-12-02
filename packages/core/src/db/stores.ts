@@ -48,6 +48,8 @@ export interface Task {
   forkedFrom: string | null;
   /** Commit sha the fork's worktree starts from (its `baseRef`); null for ordinary tasks. */
   forkPoint: string | null;
+  /** Name of the flow the task runs (B-051, D-123); null = `standard`. */
+  flow: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -67,6 +69,8 @@ export interface NewTaskInput {
   reviewerEffort?: string | null;
   forkedFrom?: string | null;
   forkPoint?: string | null;
+  /** Flow name (B-051); omitted / null = `standard`. Resolved when the run starts, not checked here. */
+  flow?: string | null;
 }
 
 export type TaskPatch = Partial<
@@ -114,6 +118,7 @@ interface TaskRow {
   base_ref: string | null;
   forked_from: string | null;
   fork_point: string | null;
+  flow: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -148,6 +153,7 @@ function toTask(r: TaskRow): Task {
     baseRef: r.base_ref,
     forkedFrom: r.forked_from,
     forkPoint: r.fork_point,
+    flow: r.flow,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -160,7 +166,7 @@ function toTask(r: TaskRow): Task {
 const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
   state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
   implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-  implementer_session_id, base_ref, forked_from, fork_point, created_at, updated_at`;
+  implementer_session_id, base_ref, forked_from, fork_point, flow, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -229,8 +235,8 @@ export class TaskStore {
       .prepare(
         `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
            implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-           forked_from, fork_point, state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+           forked_from, fork_point, flow, state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -249,6 +255,7 @@ export class TaskStore {
         input.reviewerEffort ?? null,
         input.forkedFrom ?? null,
         input.forkPoint ?? null,
+        input.flow ?? null,
         now,
         now,
       );

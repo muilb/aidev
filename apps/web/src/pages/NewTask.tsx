@@ -7,7 +7,8 @@ import { ApiError, api } from '../lib/api';
 import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
-import { flowChips, flowPayload, flowWarnings, issuesOf, mapIssues, suggestedFlow, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
+import { draftFrom, flowBody, flowChips, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
+import { FlowEditor } from './FlowEditor';
 import type { ModelBlock, ModelView } from '../lib/types';
 
 const ROLE_TITLE: Record<Role, string> = { implementer: 'Implementer', reviewer: 'Reviewer' };
@@ -138,6 +139,10 @@ export function NewTaskPage() {
   const [description, setDescription] = useState('');
   const [flowChoice, setFlowChoice] = useState('auto');
   const [flowIssues, setFlowIssues] = useState<FlowIssueWire[]>([]);
+  /** B-056: the edited copy of the chosen flow; sent as `flowOverride`. */
+  const [draft, setDraft] = useState<FlowDraft>();
+  const [saveNote, setSaveNote] = useState<{ ok: boolean; text: string }>();
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -179,11 +184,45 @@ export function NewTaskPage() {
   const flowWarn = flowWarnings(flowsLoad.data?.errors ?? []);
   const suggested = suggestedFlow(chosen, flowList);
   const shownFlow = flowList.find((f) => f.name === flowChoice);
-  const issueMap = mapIssues(flowIssues);
+  const allowNoReview = !!settings.data?.allowFlowsWithoutReview;
+  // The client checks an edited flow with the server's rules; server issues (e.g. an unknown gate) join them until the next edit.
+  const draftIssues = draft ? validateDraft(draft, { allowFlowsWithoutReview: allowNoReview }) : [];
+  const issueMap = mapIssues(draft ? [...draftIssues, ...flowIssues.filter((i) => !draftIssues.some((d) => d.path === i.path && d.message === i.message))] : flowIssues);
+  const draftInvalid = draftIssues.length > 0;
   const pickFlow = (name: string) => {
     setFlowChoice(name);
     setFlowIssues([]);
+    setDraft(undefined);
+    setSaveNote(undefined);
   };
+  const editDraft = (f: FlowDraft) => {
+    setDraft(f);
+    setFlowIssues([]);
+    setSaveNote(undefined);
+  };
+  async function customize(name: string) {
+    try {
+      const d = await api.flowDetail(name, selected || undefined);
+      editDraft(draftFrom(d.flow));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  async function saveDraftAsFlow() {
+    if (!draft) return;
+    setSaving(true);
+    setSaveNote(undefined);
+    try {
+      const r = await api.saveFlow(flowToYaml(draft));
+      setSaveNote({ ok: true, text: `Saved as flow "${r.flow.name}" in ~/.aidev/flows.` });
+      flowsLoad.reload();
+    } catch (err) {
+      const issues = err instanceof ApiError ? issuesOf(err.body) : [];
+      setSaveNote({ ok: false, text: issues.length > 0 ? issues.map((i) => `${i.path ? `${i.path}: ` : ''}${i.message}`).join('; ') : err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSaving(false);
+    }
+  }
   const preview = { settings: settings.data, metaReviewer: meta.data?.reviewer, skillAgents: chosen?.agents };
   const pickSkill = (name: string) => {
     setSkill(name);
@@ -214,7 +253,7 @@ export function NewTaskPage() {
         maxIterations: max,
         implementer: choicePayload(agents.implementer),
         reviewer: choicePayload(agents.reviewer),
-        ...flowPayload(flowChoice),
+        ...flowBody(draft, flowChoice),
       });
       nav(`/tasks/${task.id}`);
     } catch (err) {
@@ -328,8 +367,17 @@ export function NewTaskPage() {
                 </button>
               ))}
             </div>
-            {shownFlow ? (
-              <FlowChain flow={shownFlow} issues={issueMap} />
+            {draft ? (
+              <FlowEditor flow={draft} onChange={editDraft} onDiscard={() => { setDraft(undefined); setFlowIssues([]); setSaveNote(undefined); }} onSave={() => void saveDraftAsFlow()} issues={issueMap} allowNoReview={allowNoReview} saveNote={saveNote} saving={saving} />
+            ) : shownFlow ? (
+              <>
+                <FlowChain flow={shownFlow} issues={issueMap} />
+                <div>
+                  <button type="button" className="btn small" data-testid="flow-customize" onClick={() => void customize(shownFlow.name)}>
+                    Customize
+                  </button>
+                </div>
+              </>
             ) : (
               <p className="hint" data-testid="flow-auto-note">
                 {suggested ? `The skill suggests the "${suggested}" flow; with Auto the Decider can still choose another.` : 'Steps are shown once you pick a flow.'}
@@ -384,7 +432,7 @@ export function NewTaskPage() {
 
           <ErrorNote error={error} />
           <div>
-            <button className="btn primary" type="submit" disabled={!canSubmit({ hasProject: !!selected, description, busy }, checks) || !!serverBlock} data-testid="task-submit">
+            <button className="btn primary" type="submit" disabled={!canSubmit({ hasProject: !!selected, description, busy }, checks) || !!serverBlock || draftInvalid} data-testid="task-submit">
               Create session
             </button>
           </div>

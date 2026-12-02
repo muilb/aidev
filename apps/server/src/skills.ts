@@ -25,7 +25,7 @@ import { z } from 'zod';
 import type { AppContext } from './app.js';
 
 /** An error with a status code; `extra` is merged into the JSON body by the app's error handler (e.g. `issues`). */
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(
     readonly statusCode: number,
     message: string,
@@ -76,7 +76,7 @@ export async function renameOverwrite(tmp: string, dest: string): Promise<void> 
 
 const locks = new Map<string, Promise<unknown>>();
 /** One write at a time per skill name (POST/PUT/DELETE of the same name queue up). */
-function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+export function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
   const run = (locks.get(name) ?? Promise.resolve()).then(fn, fn);
   const tail = run.catch(() => undefined);
   locks.set(name, tail);
@@ -102,13 +102,22 @@ export async function writeSkillYaml(dir: string, name: string, yaml: string, mo
       throw e;
     }
   }
-  const tmp = join(skillDir, `.skill.yaml.${randomUUID()}.tmp`);
   try {
-    await skillFs.writeTemp(tmp, yaml);
-    await renameOverwrite(tmp, join(skillDir, 'skill.yaml'));
+    await writeTextAtomic(skillDir, 'skill.yaml', yaml);
+  } catch (e) {
+    if (created) await rm(skillDir, { recursive: true, force: true }).catch(() => undefined);
+    throw e;
+  }
+}
+
+/** `<dir>/<file>` written atomically: a complete tmp file in the same directory (`wx`, fsync), then rename over the target (D-129). The tmp file never survives a failure. Shared with flows.ts (B-056). */
+export async function writeTextAtomic(dir: string, file: string, text: string): Promise<void> {
+  const tmp = join(dir, `.${file}.${randomUUID()}.tmp`);
+  try {
+    await skillFs.writeTemp(tmp, text);
+    await renameOverwrite(tmp, join(dir, file));
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => undefined);
-    if (created) await rm(skillDir, { recursive: true, force: true }).catch(() => undefined);
     throw e;
   }
 }

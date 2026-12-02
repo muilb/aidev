@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
-import { flowErrors, flowSummary, unknownFlowGates } from './flows.js';
+import { flowErrors, flowSummary, registerFlowRoutes, unknownFlowGates } from './flows.js';
 import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { defaultAgents } from './agents.js';
@@ -412,6 +412,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
    * B-054: flows = built-in ∪ ~/.aidev/flows ∪ <repo>/.aidev/flows (working directory, D-102/D-128; the task itself reads the committed
    * copy). `errors` lists the invalid files; such a name is absent from `flows` (never silently replaced).
    */
+  registerFlowRoutes(app, ctx); // GET /api/flows/:name, POST /api/flows (B-056), flows.ts
+
   app.get<{ Querystring: { projectId?: string } }>('/api/flows', async (req) => {
     const { projectId } = req.query;
     const project = projectId ? projects.get(projectId) : undefined;

@@ -225,6 +225,48 @@ describe('server (fake mode)', () => {
       expect((await getJson('/api/settings')).allowFlowsWithoutReview).toBe(true);
     });
 
+    it('B-056: GET /api/flows/:name returns the full definition, source and yaml', async () => {
+      const projectId = await registerProject();
+      writeFlow('mine', `name: mine\ndescription: project flow\nsteps:\n${OVERRIDE.steps.map((x) => `  - ${JSON.stringify(x)}`).join('\n')}\n`);
+      const std = await getJson('/api/flows/standard');
+      expect(std.source).toBe('builtin');
+      expect(std.yaml).toMatch(/name: standard/);
+      expect(std.flow.steps.find((x: any) => x.id === 'g1')).toEqual({ id: 'g1', kind: 'gate', stage: 'g1', gates: ['quick', 'integrity'], on_fail: 'implement' });
+      expect(std.flow.source).toBeUndefined();
+      expect((await app.inject({ method: 'GET', url: '/api/flows/mine' })).statusCode).toBe(404);
+      const mine = await getJson(`/api/flows/mine?projectId=${projectId}`);
+      expect(mine).toMatchObject({ source: 'project', flow: { name: 'mine', steps: OVERRIDE.steps } });
+      expect((await app.inject({ method: 'GET', url: '/api/flows/standard?projectId=nope' })).statusCode).toBe(404);
+    });
+
+    it('B-056: POST /api/flows writes ~/.aidev/flows atomically; 409 on a taken name; 400 with issues; review none needs the switch', async () => {
+      const dir = join(tmp, 'home', 'flows');
+      const custom = { ...OVERRIDE, name: 'custom' };
+      const ok = await post('/api/flows', { flow: custom });
+      expect(ok.statusCode).toBe(201);
+      expect(ok.json()).toMatchObject({ source: 'global', flow: { name: 'custom' } });
+      expect(readdirSync(dir)).toEqual(['custom.yaml']); // no tmp file left behind
+      expect((await post('/api/flows', { flow: custom })).statusCode).toBe(409);
+      expect((await getJson('/api/flows')).flows.map((f: any) => [f.name, f.source])).toEqual([['custom', 'global'], ['standard', 'builtin']]);
+      // YAML text is kept verbatim (comments survive).
+      const text = '# mine\n' + readFileSync(join(dir, 'custom.yaml'), 'utf8').replace('name: "custom"', 'name: "custom2"').replace('"name": "custom"', '"name": "custom2"');
+      const y = await post('/api/flows', { yaml: text });
+      expect(y.statusCode).toBe(201);
+      expect(readFileSync(join(dir, 'custom2.yaml'), 'utf8').startsWith('# mine')).toBe(true);
+      // Invalid: field issues, nothing written.
+      const bad = await post('/api/flows', { flow: { ...custom, name: 'bad', steps: [{ id: 'pr', kind: 'pr' }] } });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json()).toMatchObject({ error: expect.any(String), issues: [expect.objectContaining({ path: expect.any(String), message: expect.any(String) })] });
+      expect(existsSync(join(dir, 'bad.yaml'))).toBe(false);
+      expect((await post('/api/flows', { yaml: 'a: [' })).statusCode).toBe(400);
+      expect((await post('/api/flows', {})).statusCode).toBe(400);
+      expect((await post('/api/flows', { flow: custom, yaml: 'x' })).statusCode).toBe(400);
+      const noReview = { ...custom, name: 'norev', review: 'none', steps: custom.steps.filter((x) => x.kind !== 'review' && x.id !== 'verdict') };
+      expect((await post('/api/flows', { flow: noReview })).statusCode).toBe(400);
+      await app.inject({ method: 'PUT', url: '/api/settings', payload: { allowFlowsWithoutReview: true }, headers: LOCAL });
+      expect((await post('/api/flows', { flow: noReview })).statusCode).toBe(201);
+    });
+
     it('a skill defaultFlow is shown by the skill API and must be a slug', async () => {
       const dir = join(tmp, 'home', 'skills', 'quicky');
       mkdirSync(dir, { recursive: true });

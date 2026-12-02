@@ -1,5 +1,5 @@
 import type { AgentChoicePayload } from './models';
-import type { FlowsResult } from './flow';
+import type { FlowDetailWire, FlowDraft, FlowsResult } from './flow';
 import type { ResumeBody } from './resume';
 import type { Slots } from './sessions';
 import type { AuditRow, DryRunResult, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
@@ -61,6 +61,10 @@ export const api = {
   /** Builds the plan / implement / review prompts of a skill for a task description; calls no agent. */
   dryRun: (name: string, taskDescription: string, projectId?: string) => post<DryRunResult>(`/api/skills/${encodeURIComponent(name)}/dry-run`, { taskDescription, ...(projectId ? { projectId } : {}) }),
   deleteSkill: (name: string) => request<void>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  /** B-056: the full definition of one flow, with its source and yaml. */
+  flowDetail: (name: string, projectId?: string) => request<FlowDetailWire>(`/api/flows/${encodeURIComponent(name)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  /** B-056: save a flow to ~/.aidev/flows (yaml text, kept verbatim). */
+  saveFlow: (yaml: string) => post<FlowDetailWire>('/api/flows', { yaml }),
   flows: (projectId?: string) => request<FlowsResult>(`/api/flows${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
   task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),
@@ -75,6 +79,8 @@ export const api = {
     reviewer?: AgentChoicePayload;
     /** B-055: flow name; omitted = Auto (the Decider chooses). */
     flow?: string;
+    /** B-056: an edited flow definition (instead of `flow`). */
+    flowOverride?: FlowDraft;
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
@@ -89,7 +95,7 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'allowFlowsWithoutReview' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
   models: () => request<ModelView[]>('/api/models'),
   checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
   summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),

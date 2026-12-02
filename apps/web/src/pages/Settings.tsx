@@ -294,6 +294,7 @@ export function SettingsPage() {
   const REVIEWER_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude', fake: 'Fake (scripted)' };
   const [maxIter, setMaxIter] = useState('5');
   const [deny, setDeny] = useState('');
+  const [noReview, setNoReview] = useState(false);
   const [impl, setImpl] = useState<AgentForm>(toAgentForm(undefined, 'claude'));
   const [rev, setRev] = useState<AgentForm>(toAgentForm(undefined, 'codex'));
   const [error, setError] = useState<string>();
@@ -304,6 +305,7 @@ export function SettingsPage() {
     if (settings.data) {
       setMaxIter(String(settings.data.defaultMaxIterations));
       setDeny(settings.data.denylist.join('\n'));
+      setNoReview(!!settings.data.allowFlowsWithoutReview);
       setImpl(toAgentForm(settings.data.defaultImplementer, 'claude'));
       setRev(toAgentForm(settings.data.defaultReviewer, 'codex'));
     }
@@ -319,6 +321,7 @@ export function SettingsPage() {
         defaultMaxIterations: Number(maxIter),
         // Only the agent groups the user changed: an unchanged reviewer must keep following AIDEV_REVIEWER (B-006).
         ...changedAgentDefaults({ defaultImplementer: impl, defaultReviewer: rev }, settings.data),
+        allowFlowsWithoutReview: noReview,
         denylist: deny.split('\n').map((l) => l.trim()).filter(Boolean),
       });
       setSaved(true);
@@ -378,6 +381,13 @@ export function SettingsPage() {
           <span>Default max iterations</span>
           <input data-testid="setting-max-iterations" type="number" min={1} max={50} value={maxIter} onChange={(e) => setMaxIter(e.target.value)} required />
           <small className="muted">Used when a session and the repository's gates.yaml do not set a limit.</small>
+        </label>
+        <label className="check">
+          <input data-testid="setting-allow-no-review" type="checkbox" checked={noReview} onChange={(e) => setNoReview(e.target.checked)} />
+          <span>
+            Allow flows without a model review
+            <small>Lets a flow declare <code>review: none</code> (it then skips REVIEWING). This deviates from the SPEC: no second model reads the diff. Off by default.</small>
+          </span>
         </label>
         <label>
           <span>Extra command denylist</span>

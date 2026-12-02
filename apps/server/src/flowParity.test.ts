@@ -1,0 +1,57 @@
+/**
+ * B-056: the web editor validates with its own copy of the D-123 rules (apps/web/src/lib/flow.ts). This test feeds the same flows to
+ * both it and core's `parseFlow` and requires the same issue paths (wording may differ).
+ */
+import { loadFlow, parseFlow } from '@aidev/core';
+import { describe, expect, it } from 'vitest';
+import { addStep, changeKind, moveStep, patchStep, removeStep, validateDraft, withoutReview, type FlowDraft } from '../../web/src/lib/flow';
+
+const std = (await loadFlow('standard')) as unknown as FlowDraft & { source?: string; file?: string };
+const STANDARD: FlowDraft = JSON.parse(JSON.stringify({ ...std, source: undefined, file: undefined }));
+
+const clientPaths = (f: FlowDraft, allow: boolean) => validateDraft(f, { allowFlowsWithoutReview: allow }).map((i) => i.path).sort();
+const serverPaths = (f: FlowDraft, allow: boolean) => parseFlow(f, 'flow', { allowFlowsWithoutReview: allow }).issues.map((i) => i.path).sort();
+
+const CASES: [string, FlowDraft][] = [
+  ['standard', STANDARD],
+  ['bad name and description', { ...STANDARD, name: 'Bad Name', description: '' }],
+  ['bad max_iterations', { ...STANDARD, max_iterations: 0 }],
+  ['no steps', { ...STANDARD, steps: [] }],
+  ['duplicate id', patchStep(STANDARD, 5, { id: 'g1' })],
+  ['empty gates', patchStep(STANDARD, 4, { gates: [] })],
+  ['bad stage', patchStep(STANDARD, 4, { stage: 'g3' as never })],
+  ['bad point', patchStep(STANDARD, 2, { point: 'x' as never })],
+  ['bad allow_write', patchStep(STANDARD, 3, { allow_write: [''] })],
+  ['on_fail unknown', patchStep(STANDARD, 4, { on_fail: 'nope' })],
+  ['on_fail forward', patchStep(STANDARD, 4, { on_fail: 'review' })],
+  ['on_fail self', patchStep(STANDARD, 4, { on_fail: 'g1' })],
+  ['on_fail without implement in the loop', patchStep(STANDARD, 4, { on_fail: 'plan' })],
+  ['plan gate loops', patchStep(STANDARD, 1, { on_fail: 'plan' })],
+  ['second plan', addStep(STANDARD, 'plan', 5)],
+  ['plan gate removed', removeStep(STANDARD, 1)],
+  ['implement before plan', moveStep(moveStep(moveStep(STANDARD, 3, -1), 2, -1), 1, -1)],
+  ['internal gate with another', patchStep(STANDARD, 7, { gates: ['verdict', 'full'] })],
+  ['internal gate with stage', patchStep(STANDARD, 7, { stage: 'g1' })],
+  ['verdict without review', removeStep(STANDARD, 6)],
+  ['approval point twice', patchStep(STANDARD, 9, { point: 'plan' })],
+  ['approval pr misplaced', moveStep(STANDARD, 9, -1)],
+  ['approval plan misplaced', moveStep(STANDARD, 2, 1)],
+  ['no pr', removeStep(STANDARD, 10)],
+  ['second pr', addStep(STANDARD, 'pr', 4)],
+  ['pr not last', moveStep(STANDARD, 10, -1)],
+  ['no review before pr', removeStep(removeStep(STANDARD, 7), 6)],
+  ['review none with a review step', { ...STANDARD, review: 'none' }],
+  ['review none, review and verdict removed', withoutReview(STANDARD)],
+  ['kind changed', changeKind(STANDARD, 6, 'gate')],
+  ['no implement', { ...STANDARD, steps: STANDARD.steps.filter((s) => s.kind !== 'implement') }],
+];
+
+describe('web flow validation matches core parseFlow (D-123)', () => {
+  for (const allow of [false, true]) {
+    for (const [name, flow] of CASES) {
+      it(`${name} (allowFlowsWithoutReview=${allow})`, () => {
+        expect(clientPaths(flow, allow)).toEqual(serverPaths(flow, allow));
+      });
+    }
+  }
+});

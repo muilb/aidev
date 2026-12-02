@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
-import { compactItems, relativePath, summarizeTurn } from './lib/timeline';
+import { compactItems, relativePath, resumedTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
 import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
@@ -462,6 +462,26 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
             <code data-testid="timeline-pr-link">{item.url}</code>
           )}
           {item.note && <p className="muted small">{item.note}</p>}
+        </Card>
+      );
+    case 'resumed':
+      return (
+        <Card kind="resumed" tone="idle" ts={item.ts} title={resumedTitle(item)}>
+          {item.note && (
+            <p className="small" data-testid="resumed-note" style={{ whiteSpace: 'pre-wrap' }}>
+              <span className="muted">Note: </span>
+              {item.note}
+            </p>
+          )}
+          {item.reviewer && reviewerOverrideText(item.reviewer) && (
+            <p className="small" data-testid="resumed-reviewer">
+              <span className="muted">Reviewer override: </span>
+              {reviewerOverrideText(item.reviewer)}
+            </p>
+          )}
+          {item.maxIterations !== undefined && (
+            <p className="small muted">Max iterations: {item.maxIterations}</p>
+          )}
         </Card>
       );
     case 'finished':

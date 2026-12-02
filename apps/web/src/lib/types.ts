@@ -44,6 +44,8 @@ export interface Task {
   reviewerProvider: string | null;
   reviewerModel: string | null;
   reviewerEffort: string | null;
+  /** B-021: why the task cannot resume into each state (blocker code), null = allowed. */
+  resumable?: { reviewing: string | null; implementing: string | null };
   createdAt: string;
   updatedAt: string;
 }

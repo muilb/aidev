@@ -10,7 +10,9 @@ import {
   countSkipMarkers,
   countTests,
   defaultPythonResolver,
+  globMatch,
   hashGateCommand,
+  matchesAny,
   PYTHON_MISSING_MESSAGE,
   referencedScripts,
   isLintOrTestConfig,
@@ -900,5 +902,178 @@ run("boom", check)
     const out = spawnSync(py[0]!, [...py.slice(1), '-m', 'unittest', '-v', 'test_aidev_gate'], { cwd: GATES_PY, encoding: 'utf8' });
     expect(out.stderr + out.stdout).toMatch(/OK/);
     expect(out.status).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Built-in gates (`use: builtin/<name>`, B-041/B-042/B-043, Q10): TypeScript, in-process.
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim();
+}
+
+/** A fixture repo whose handle's base_ref is the initial commit; `change()` commits like an agent step would. */
+function taskRepo(files: Record<string, string>) {
+  const r = repo(files);
+  const handle = { ...r.handle, baseRef: gitIn(r.dir, 'rev-parse', 'HEAD') };
+  return {
+    r,
+    handle,
+    change(changes: Record<string, string | null>): void {
+      for (const [p, c] of Object.entries(changes)) {
+        if (c === null) r.remove(p);
+        else r.write(p, c);
+      }
+      gitIn(r.dir, 'add', '-A');
+      gitIn(r.dir, 'commit', '-q', '-m', 'change');
+    },
+    /** Run one gate written as a gates.yaml flow-mapping (`quick:` entry named `gate`) in G1 and return its result. */
+    async gate(def: string) {
+      const config = parseGatesConfig(`gates:\n  quick:\n    - ${def}\n`);
+      const s = await new ScriptGateRunner().init({ taskId: 't1', workspace: handle, extraGates: config.quick });
+      const results = await s.run('g1', { taskId: 't1', iteration: 1, workspace: handle });
+      await s.dispose?.();
+      return results.find((x) => x.gate === 'gate')!;
+    },
+  };
+}
+
+describe('glob matcher', () => {
+  it('* stays within a segment, ** crosses segments, ?, braces, literals', () => {
+    expect(globMatch('docs/**', 'docs/a.md')).toBe(true);
+    expect(globMatch('docs/**', 'docs/x/y/a.md')).toBe(true);
+    expect(globMatch('docs/**', 'src/docs/a.md')).toBe(false);
+    expect(globMatch('docs/*', 'docs/x/a.md')).toBe(false);
+    expect(globMatch('**/*.md', 'README.md')).toBe(true);
+    expect(globMatch('**/*.md', 'a/b/README.md')).toBe(true);
+    expect(globMatch('src/**/x.ts', 'src/x.ts')).toBe(true);
+    expect(globMatch('src/**/x.ts', 'src/a/b/x.ts')).toBe(true);
+    expect(globMatch('src/?.ts', 'src/a.ts')).toBe(true);
+    expect(globMatch('src/?.ts', 'src/ab.ts')).toBe(false);
+    expect(globMatch('*.{md,txt}', 'a.txt')).toBe(true);
+    expect(globMatch('*.{md,txt}', 'a.ts')).toBe(false);
+    expect(globMatch('a+b(1).ts', 'a+b(1).ts')).toBe(true);
+    expect(globMatch('a.ts', 'axts')).toBe(false);
+  });
+
+  it('is Windows-safe and ignores a leading ./', () => {
+    expect(globMatch('docs/**', 'docs\\sub\\a.md')).toBe(true);
+    expect(globMatch('./docs/**', 'docs/a.md')).toBe(true);
+    expect(matchesAny(['docs/**', 'README.md'], 'README.md')).toBe(true);
+    expect(matchesAny([], 'README.md')).toBe(false);
+  });
+});
+
+describe('use: builtin/<name> (B-041)', () => {
+  const BASE = { 'src/a.ts': 'export const a = 1;\n', 'docs/readme.md': '# docs\n' };
+  const SCOPE = '{ name: gate, use: builtin/scope, with: { allow_write: ["docs/**"] } }';
+
+  it('config: unknown `use` is a GatesConfigError listing the available built-ins', () => {
+    const bad = () => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/nope }]\n');
+    expect(bad).toThrow(GatesConfigError);
+    expect(bad).toThrow(/unknown built-in gate "builtin\/nope".*builtin\/scope/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: scope }]\n')).toThrow(GatesConfigError);
+  });
+
+  it('config: use/run exclusive, `with` needs `use`, invalid `with` rejected, no runtime/args', () => {
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/scope, run: ls, with: { allow_write: [] } }]\n')).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, run: ls, with: {} }]\n')).toThrow(/requires `use`/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/scope, with: { allow: [] } }]\n')).toThrow(/invalid `with`/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/scope }]\n')).toThrow(/invalid `with`/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/scope, runtime: node, with: { allow_write: [] } }]\n')).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: x }]\n')).toThrow(/`run` or `use`/);
+    const ok = parseGatesConfig('gates:\n  quick: [{ name: x, use: builtin/scope, with: { allow_write: ["a/**"] } }]\n');
+    expect(ok.quick[0]).toMatchObject({ use: 'builtin/scope', with: { allow_write: ['a/**'] } });
+  });
+
+  it('init throws GatesConfigError for an unknown `use` in the repo gates.yaml', async () => {
+    const r = repo({ ...BASE_FILES, '.aidev/gates.yaml': 'gates:\n  quick: [{ name: x, use: builtin/nope }]\n' });
+    await expect(session(r)).rejects.toThrow(GatesConfigError);
+  });
+
+  it('scope: a change outside allow_write fails with a major finding on that file', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/a.ts': 'export const a = 2;\n', 'docs/readme.md': '# docs 2\n' });
+    const res = await t.gate(SCOPE);
+    expect(res.status).toBe('fail');
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]).toMatchObject({ file: 'src/a.ts', severity: 'major' });
+    expect(res.summary).toContain('1 of 2');
+  });
+
+  it('scope: only docs changed → pass; no change → pass; nothing allowed → every file is a finding', async () => {
+    const t = taskRepo(BASE);
+    expect((await t.gate(SCOPE)).status).toBe('pass');
+    t.change({ 'docs/new/deep/page.md': 'x\n' });
+    expect(await t.gate(SCOPE)).toMatchObject({ status: 'pass', findings: [] });
+    const none = await t.gate('{ name: gate, use: builtin/scope, with: { allow_write: [] } }');
+    expect(none.status).toBe('fail');
+    expect(none.findings.map((f) => f.file)).toEqual(['docs/new/deep/page.md']);
+  });
+
+  it('scope: deleted files count as changed files', async () => {
+    const t = taskRepo(BASE);
+    t.change({ 'src/a.ts': null });
+    expect((await t.gate(SCOPE)).findings.map((f) => f.file)).toEqual(['src/a.ts']);
+  });
+
+  it('scriptHash: stable for equal `with`, changes with `with`, hashes no file content', async () => {
+    const t = taskRepo(BASE);
+    const a = await t.gate(SCOPE);
+    const b = await t.gate('{ name: gate, use: builtin/scope, with: { allow_write: [ "docs/**" ] } }');
+    const c = await t.gate('{ name: gate, use: builtin/scope, with: { allow_write: ["docs/**", "x"] } }');
+    expect(a.scriptHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(b.scriptHash).toBe(a.scriptHash);
+    expect(c.scriptHash).not.toBe(a.scriptHash);
+    const def = parseGatesConfig(`gates:\n  quick: [${SCOPE}]\n`).quick[0]!;
+    expect(hashGateCommand(def, t.r.dir)).toBe(a.scriptHash);
+    expect(referencedScripts(def, t.r.dir)).toEqual([]);
+  });
+
+  it('a built-in gate runs next to script gates and the integrity gate in G1', async () => {
+    const t = taskRepo(BASE_FILES);
+    t.change({ 'src/value.txt': 'value=good\n' });
+    const s = await new ScriptGateRunner().init({
+      taskId: 't1',
+      workspace: t.handle,
+      extraGates: [
+        { name: 'script', run: 'node .aidev/gates/exit.mjs 0' },
+        { name: 'scope', use: 'builtin/scope', with: { allow_write: ['src/**'] } },
+      ],
+    });
+    const res = await s.run('g1', { taskId: 't1', iteration: 1, workspace: t.handle });
+    expect(res.map((x) => [x.gate, x.status])).toEqual([['integrity', 'pass'], ['script', 'pass'], ['scope', 'pass']]);
+  });
+
+  it('skill extraGates keep runtime/args/use/with and reject an unknown builtin', async () => {
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const { loadSkills } = await import('../../src/skills/registry.js');
+    const dir = tempDir();
+    await mkdir(join(dir, 's'), { recursive: true });
+    await writeFile(
+      join(dir, 's', 'skill.yaml'),
+      'description: d\nimplementPrompt: i\nreviewCriteria: r\nextraGates:\n  - { name: n, run: x.mjs, runtime: node, args: [a] }\n  - { name: sc, use: builtin/scope, with: { allow_write: ["docs/**"] } }\n',
+    );
+    await mkdir(join(dir, 'bad'), { recursive: true });
+    await writeFile(join(dir, 'bad', 'skill.yaml'), 'description: d\nimplementPrompt: i\nreviewCriteria: r\nextraGates:\n  - { name: sc, use: builtin/nope }\n');
+    const { skills, warnings } = await loadSkills(dir);
+    expect(skills).toHaveLength(1);
+    expect(skills[0]!.extraGates).toEqual([
+      { name: 'n', run: 'x.mjs', runtime: 'node', args: ['a'] },
+      { name: 'sc', use: 'builtin/scope', with: { allow_write: ['docs/**'] } },
+    ]);
+    expect(warnings.map((w) => w.name)).toEqual(['bad']);
+  });
+
+  it('self-test runs a builtin gate on pass/ and fail/ fixtures', async () => {
+    const r = repo({
+      ...BASE_FILES,
+      '.aidev/gates.yaml': 'gates:\n  quick: [{ name: only-docs, use: builtin/scope, with: { allow_write: ["docs/**"] } }]\n',
+      '.aidev/gates/fixtures/only-docs/pass/docs/a.md': '# a\n',
+      '.aidev/gates/fixtures/only-docs/fail/src/a.ts': 'x\n',
+    });
+    const res = await selfTestGate(r.dir, 'only-docs');
+    expect(res.status).toBe('ok');
+    expect(res.cases.map((c) => [c.kind, c.actual])).toEqual([['pass', 'pass'], ['fail', 'fail']]);
   });
 });

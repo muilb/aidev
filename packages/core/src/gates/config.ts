@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { validateBuiltinUse } from './builtinGates.js';
 import type { GateDefinition } from './types.js';
 
 /** Path of the gate config, relative to the repository root. */
@@ -13,19 +14,39 @@ export const GATES_CONFIG_PATH = '.aidev/gates.yaml';
 /** Timeout used when a gate does not set `timeout` (seconds). */
 export const DEFAULT_GATE_TIMEOUT_SEC = 600;
 
+/** The cross-field rules of a gate definition (shared with skill `extraGates`). Reports problems through `add`. */
+export function refineGateDefinition(
+  g: { run?: string | undefined; use?: string | undefined; with?: Record<string, unknown> | undefined; runtime?: string | undefined; args?: string[] | undefined; retry_on_flaky?: number | undefined },
+  add: (message: string, path: string) => void,
+): void {
+  if (g.use !== undefined) {
+    if (g.run !== undefined) add('`use` and `run` are mutually exclusive', 'use');
+    for (const k of ['runtime', 'args', 'retry_on_flaky'] as const) {
+      if (g[k] !== undefined) add(`\`${k}\` cannot be combined with \`use\``, k);
+    }
+    const err = validateBuiltinUse(g.use, g.with);
+    if (err) add(err, 'use');
+    return;
+  }
+  if (g.with !== undefined) add('`with` requires `use`', 'with');
+  if (g.run === undefined) add('a gate needs `run` or `use`', 'run');
+  if (g.args !== undefined && (g.runtime ?? 'shell') === 'shell') {
+    add('`args` requires runtime python, node or binary (a shell gate takes its arguments inside `run`)', 'args');
+  }
+}
+
 const gateDefinitionSchema = z
   .strictObject({
     name: z.string().trim().min(1),
-    run: z.string().trim().min(1),
+    run: z.string().trim().min(1).optional(),
+    use: z.string().trim().min(1).optional(),
+    with: z.record(z.string(), z.unknown()).optional(),
     runtime: z.enum(['shell', 'python', 'node', 'binary']).optional(),
     args: z.array(z.string()).optional(),
     timeout: z.number().positive().optional(),
     retry_on_flaky: z.number().int().nonnegative().optional(),
   })
-  .refine((g) => !(g.args !== undefined && (g.runtime ?? 'shell') === 'shell'), {
-    message: '`args` requires runtime python, node or binary (a shell gate takes its arguments inside `run`)',
-    path: ['args'],
-  });
+  .superRefine((g, ctx) => refineGateDefinition(g, (message, path) => ctx.addIssue({ code: 'custom', message, path: [path] })));
 
 const gatesConfigSchema = z.strictObject({
   gates: z

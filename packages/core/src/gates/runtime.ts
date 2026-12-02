@@ -84,15 +84,16 @@ export async function resolveGateLaunch(
   resolvePython: PythonResolver = defaultPythonResolver,
 ): Promise<GateLaunch> {
   const args = def.args ?? [];
+  const run = def.run ?? '';
   switch (def.runtime) {
     case 'node':
-      return { ok: true, file: process.execPath, args: [def.run, ...args], env };
+      return { ok: true, file: process.execPath, args: [run, ...args], env };
     case 'binary':
-      return { ok: true, file: def.run, args, env };
+      return { ok: true, file: run, args, env };
     case 'python': {
       const py = await resolvePython(env);
       if (!py) return { ok: false, summary: PYTHON_MISSING_MESSAGE };
-      return { ok: true, file: py.file, args: [...py.args, def.run, ...args], env: withGatesPyPath({ ...env, PYTHONUTF8: env.PYTHONUTF8 ?? '1' }) };
+      return { ok: true, file: py.file, args: [...py.args, run, ...args], env: withGatesPyPath({ ...env, PYTHONUTF8: env.PYTHONUTF8 ?? '1' }) };
     }
     default:
       return { ok: false, summary: `internal: runtime ${String(def.runtime)} is not launchable` };

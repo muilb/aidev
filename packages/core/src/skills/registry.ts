@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { refineGateDefinition } from '../gates/config.js';
 import { aidevHome } from '../paths.js';
 import type { Skill, SkillRegistry } from './types.js';
 
@@ -14,12 +15,18 @@ const SkillFileSchema = z.object({
   reviewCriteria: z.string().min(1),
   extraGates: z.preprocess(nullToUndef, z
     .array(
-      z.object({
-        name: z.string().min(1),
-        run: z.string().min(1),
-        timeout: z.number().positive().optional(),
-        retry_on_flaky: z.number().int().min(0).optional(),
-      }),
+      z
+        .object({
+          name: z.string().min(1),
+          run: z.string().min(1).optional(),
+          runtime: z.enum(['shell', 'python', 'node', 'binary']).optional(),
+          args: z.array(z.string()).optional(),
+          use: z.string().min(1).optional(),
+          with: z.record(z.string(), z.unknown()).optional(),
+          timeout: z.number().positive().optional(),
+          retry_on_flaky: z.number().int().min(0).optional(),
+        })
+        .superRefine((g, ctx) => refineGateDefinition(g, (message, path) => ctx.addIssue({ code: 'custom', message, path: [path] }))),
     )
     .default([])),
   outputFormat: z.preprocess(nullToUndef, z.string().optional()),

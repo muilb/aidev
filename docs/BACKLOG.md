@@ -40,7 +40,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-002 | Settings: agent mặc định (provider/model/effort) + nối vào provider | M1 | M | B-001 | todo |
 | B-003 | Phân loại lỗi `model_unavailable` + `end_reason` | M1 | S | — | done |
 | B-004 | Web: thẻ lỗi có hành động (model/auth/quota) + "New session with same settings" | M1 | M | B-003 | todo |
-| B-005 | Migration 3: cột agent theo task, orchestrator truyền model mỗi lượt | M1 | M | B-001 | todo |
+| B-005 | Migration 3: cột agent theo task, orchestrator truyền model mỗi lượt | M1 | M | B-001 | done |
 | B-006 | Chọn provider theo task (registry), `AIDEV_REVIEWER` thành mặc định | M1 | M | B-005 | todo |
 | B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | todo |
 | B-008 | Danh mục model + `GET /api/models` + `enabledModels` | M1 | M | B-002 | todo |

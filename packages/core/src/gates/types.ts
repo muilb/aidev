@@ -53,6 +53,12 @@ export interface GateInitInput {
   extraGates: GateDefinition[];
   /** Aborted when the user stops the task; long-running work should cancel. */
   signal?: AbortSignal;
+  /**
+   * A baseline exported by `GateSession.exportBaseline()` of the task's first session (B-018).
+   * When given, init must use it instead of capturing a new one, so the integrity gate still
+   * compares against the task start even though the worktree has been changed since.
+   */
+  baseline?: string;
 }
 
 export interface GateStageInput {
@@ -85,6 +91,8 @@ export interface GateSession {
    * The orchestrator re-runs the whole stage at most 2 times while any result is `env_error` (D-03).
    */
   run(stage: GateStage, input: GateStageInput): Promise<GateResult[]>;
+  /** Serialized baselines (opaque string) to persist and later pass back as `GateInitInput.baseline` (B-018). */
+  exportBaseline?(): string;
   /** Release resources (temp files, child processes). Called once when the task ends, in any terminal state. */
   dispose?(): void | Promise<void>;
 }

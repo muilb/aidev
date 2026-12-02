@@ -7,7 +7,7 @@ import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
 import { abortedResult, defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
 import type { PythonResolver } from './runtime.js';
-import { snapshotWorktree } from './snapshot.js';
+import { snapshotChecksum, snapshotWorktree } from './snapshot.js';
 import type {
   GateDefinition,
   GateInitInput,
@@ -39,11 +39,59 @@ export class ScriptGateRunner implements GateRunner {
     input.signal?.throwIfAborted();
     const cwd = input.workspace.cwd;
     const config = await loadGatesConfig(cwd);
-    const defs = [...config.quick, ...config.full, ...input.extraGates];
-    const protectedFiles = [...new Set(defs.flatMap((d) => referencedScripts(d, cwd)))].sort();
-    const baseline = await captureIntegrityBaseline(cwd, { protectedFiles, ...(input.signal ? { signal: input.signal } : {}) });
+    let baseline: IntegrityBaseline;
+    if (input.baseline !== undefined) {
+      // Re-init of an existing task (B-018): keep the task-start baseline, never re-capture it.
+      baseline = parseIntegrityBaseline(input.baseline);
+    } else {
+      const defs = [...config.quick, ...config.full, ...input.extraGates];
+      const protectedFiles = [...new Set(defs.flatMap((d) => referencedScripts(d, cwd)))].sort();
+      baseline = await captureIntegrityBaseline(cwd, { protectedFiles, ...(input.signal ? { signal: input.signal } : {}) });
+    }
     return new ScriptGateSession(config, baseline, input.extraGates, this.options);
   }
+}
+
+const BASELINE_FORMAT = 1;
+
+/** JSON form of an IntegrityBaseline (Maps as entry arrays; a missing script is `null`). */
+interface SerializedBaseline {
+  v: typeof BASELINE_FORMAT;
+  files: [string, string][];
+  tests: [string, { hash: string; tests: number; skips: number }][];
+  manifests: [string, { hash: string; sections: [string, string][] }][];
+  scripts: [string, string | null][];
+  aidev: [string, string][];
+  aidevChecksum: string;
+}
+
+export function serializeIntegrityBaseline(b: IntegrityBaseline): string {
+  const data: SerializedBaseline = {
+    v: BASELINE_FORMAT,
+    files: [...b.files],
+    tests: [...b.tests],
+    manifests: [...b.manifests].map(([path, m]) => [path, { hash: m.hash, sections: [...m.sections] }]),
+    scripts: [...b.scripts].map(([path, hash]) => [path, hash ?? null]),
+    aidev: [...b.aidev],
+    aidevChecksum: b.aidevChecksum,
+  };
+  return JSON.stringify(data);
+}
+
+/** Inverse of serializeIntegrityBaseline. Throws on an unknown format or a `.aidev/**` checksum that does not match. */
+export function parseIntegrityBaseline(text: string): IntegrityBaseline {
+  const d = JSON.parse(text) as SerializedBaseline;
+  if (d?.v !== BASELINE_FORMAT) throw new Error(`unsupported gate baseline format: ${String(d?.v)}`);
+  const baseline: IntegrityBaseline = {
+    files: new Map(d.files),
+    tests: new Map(d.tests),
+    manifests: new Map(d.manifests.map(([path, m]) => [path, { hash: m.hash, sections: new Map(m.sections) }])),
+    scripts: new Map(d.scripts.map(([path, hash]) => [path, hash ?? undefined])),
+    aidev: new Map(d.aidev),
+    aidevChecksum: d.aidevChecksum,
+  };
+  if (snapshotChecksum(baseline.aidev) !== baseline.aidevChecksum) throw new Error('gate baseline is corrupt: .aidev checksum mismatch');
+  return baseline;
 }
 
 function errorMessage(e: unknown): string {
@@ -95,6 +143,10 @@ export class ScriptGateSession implements GateSession {
       case 'g4':
         return [await guard('diff-size', () => diffSizeGate(input.diff, this.config.maxDiffLines))];
     }
+  }
+
+  exportBaseline(): string {
+    return serializeIntegrityBaseline(this.baseline);
   }
 
   /** Kill any running gate processes; later runs report `aborted`. */

@@ -400,7 +400,7 @@ export class Orchestrator {
     const signal = ctx.stop.signal;
     const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path }, { signal }));
     ctx.handle = handle;
-    deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd });
+    deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd, baseRef: handle.baseRef });
     this.record({ type: 'workspace_created', taskId: task.id, branch: handle.branch, cwd: handle.cwd, baseRef: handle.baseRef }, 'system');
     this.checkStopped(ctx);
 
@@ -411,6 +411,9 @@ export class Orchestrator {
       () => deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal }),
     );
     ctx.gates = gates;
+    // Persist the task-start baselines so a later re-init (resume, B-019) compares against them (B-018).
+    const baseline = gates.exportBaseline?.();
+    if (baseline !== undefined) deps.tasks.setGateBaseline(task.id, baseline);
     const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
 
@@ -784,7 +787,10 @@ export class Orchestrator {
       }
     }
     if (!done) throw new TaskEnd('FAILED', 'agent_error', 'agent finished without a done event');
-    if (role === 'implementer') ctx.implementerSession = done.sessionId;
+    if (role === 'implementer' && ctx.implementerSession !== done.sessionId) {
+      ctx.implementerSession = done.sessionId;
+      this.deps.tasks.update(ctx.task.id, { implementerSessionId: done.sessionId });
+    }
     return { finalText: done.finalText, sessionId: done.sessionId };
   }
 

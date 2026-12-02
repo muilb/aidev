@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RESUME_STATES,
+  TASK_STATES,
+  canResume,
   canTransition,
+  resumeBlocker,
   findingSetKey,
   normalizeMessage,
   parsePhaseMarker,
@@ -75,6 +79,36 @@ describe('state machine', () => {
     expect(canTransition('IMPLEMENTING', 'STOPPED')).toBe(true);
     expect(canTransition('CREATED', 'REVIEWING')).toBe(false);
     expect(canTransition('PR_CREATED', 'FAILED')).toBe(false);
+  });
+
+  it('canTransition still forbids leaving a terminal state (resume uses canResume, B-018)', () => {
+    for (const from of ['FAILED', 'STOPPED', 'PR_CREATED'] as const) {
+      for (const to of TASK_STATES) expect(canTransition(from, to)).toBe(false);
+    }
+  });
+
+  it('canResume: FAILED|STOPPED → IMPLEMENTING|REVIEWING only', () => {
+    const allowed = new Set(['FAILED>IMPLEMENTING', 'FAILED>REVIEWING', 'STOPPED>IMPLEMENTING', 'STOPPED>REVIEWING']);
+    for (const from of TASK_STATES) {
+      for (const to of TASK_STATES) expect(canResume(from, to), `${from} → ${to}`).toBe(allowed.has(`${from}>${to}`));
+    }
+    expect([...RESUME_STATES]).toEqual(['IMPLEMENTING', 'REVIEWING']);
+  });
+
+  it('resumeBlocker: state, worktree, and integrity of the last G1 run', () => {
+    const task = { state: 'FAILED' as const, worktreePath: '/wt' };
+    const g1 = (integrity: 'pass' | 'fail' | 'env_error') => ({ stage: 'g1' as const, results: [{ gate: 'integrity', status: integrity }, { gate: 'lint', status: 'fail' as const }] });
+    expect(resumeBlocker(task, [])).toBeNull();
+    expect(resumeBlocker({ ...task, state: 'STOPPED' }, [g1('pass')])).toBeNull();
+    for (const state of ['CREATED', 'IMPLEMENTING', 'REVIEWING', 'PR_CREATED'] as const) {
+      expect(resumeBlocker({ ...task, state }, [])).toBe('not_resumable_state');
+    }
+    expect(resumeBlocker({ ...task, worktreePath: null }, [])).toBe('no_worktree');
+    expect(resumeBlocker(task, [g1('fail')])).toBe('integrity_failed');
+    // Only the most recent G1 run counts; later non-G1 stages do not hide it.
+    expect(resumeBlocker(task, [g1('fail'), g1('pass')])).toBeNull();
+    expect(resumeBlocker(task, [g1('pass'), g1('fail'), { stage: 'g2', results: [{ gate: 'test', status: 'pass' }] }])).toBe('integrity_failed');
+    expect(resumeBlocker(task, [g1('env_error')])).toBeNull();
   });
 });
 

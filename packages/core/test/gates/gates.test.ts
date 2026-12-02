@@ -319,6 +319,67 @@ describe('integrity gate', () => {
   });
 });
 
+describe('persisted baseline (B-018)', () => {
+  const files = {
+    ...BASE_FILES,
+    'package.json': '{"name":"fixture","private":true,"dependencies":{"a":"1"}}\n',
+    '.aidev/gates.yaml': 'gates:\n  quick: [{ name: v, run: tools/check.mjs, runtime: node }]\n',
+    'tools/check.mjs': 'process.exit(0);\n',
+  };
+  const tamper = (r: FixtureRepo) => {
+    r.remove('test/other.spec.ts');
+    r.write('test/math.test.ts', SAMPLE_TEST.replace("it('adds'", "it.skip('adds'"));
+    r.write('vitest.config.ts', 'export default { test: { passWithNoTests: true } };\n');
+    r.write('package.json', '{"name":"fixture","private":true,"dependencies":{"a":"2"}}\n');
+    r.write('tools/check.mjs', 'process.exit(0); // weakened\n');
+    r.write('.aidev/gates/check.mjs', 'process.exit(0);\n');
+  };
+  const integrity = async (s: GateSession, r: FixtureRepo) => {
+    const res = (await s.run('g1', stageInput(r))).find((x) => x.gate === 'integrity')!;
+    return { status: res.status, summary: res.summary, findings: res.findings };
+  };
+
+  it('init with the exported baseline on a changed worktree gives the same integrity result as the original session', async () => {
+    const r = repo(files);
+    const original = await session(r);
+    const saved = original.exportBaseline!();
+    expect(typeof saved).toBe('string');
+    tamper(r);
+    const expected = await integrity(original, r);
+    expect(expected.status).toBe('fail');
+
+    // "Restart": a new runner and session from the saved baseline, never the in-memory one.
+    const restored = await new ScriptGateRunner().init({ taskId: 't1', workspace: r.handle, extraGates: [], baseline: saved });
+    expect(await integrity(restored, r)).toEqual(expected);
+    const messages = expected.findings.map((f) => f.message);
+    expect(messages).toContain('Test file test/other.spec.ts was removed (1 test(s)).');
+    expect(messages.some((m) => m.includes('tools/check.mjs'))).toBe(true);
+    expect(messages.some((m) => m.includes('.aidev/gates/check.mjs'))).toBe(true);
+    // The re-exported baseline is the original one, not a new capture.
+    expect(restored.exportBaseline!()).toBe(saved);
+
+    // Without the saved baseline a fresh capture accepts the tampered tree: what the baseline prevents.
+    expect((await integrity(await session(r), r)).status).toBe('pass');
+  });
+
+  it('G_PLAN of a restored session compares against the task-start files', async () => {
+    const r = repo(files);
+    const saved = (await session(r)).exportBaseline!();
+    r.write('src/value.txt', 'value=changed\n');
+    const restored = await new ScriptGateRunner().init({ taskId: 't1', workspace: r.handle, extraGates: [], baseline: saved });
+    const [res] = await restored.run('plan', { ...stageInput(r, 0), plan: 'do it' });
+    expect(res!.status).toBe('fail');
+  });
+
+  it('rejects an unknown format or a corrupt .aidev checksum', async () => {
+    const r = repo(files);
+    const saved = JSON.parse((await session(r)).exportBaseline!()) as Record<string, unknown>;
+    const init = (baseline: string) => new ScriptGateRunner().init({ taskId: 't1', workspace: r.handle, extraGates: [], baseline });
+    await expect(init(JSON.stringify({ ...saved, v: 99 }))).rejects.toThrow(/format/);
+    await expect(init(JSON.stringify({ ...saved, aidevChecksum: 'x' }))).rejects.toThrow(/corrupt/);
+  });
+});
+
 describe('plan, verdict and diff-size gates', () => {
   it('G_PLAN: non-empty plan and no file changes', async () => {
     const r = repo(BASE_FILES);

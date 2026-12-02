@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-152**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-154**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -103,8 +103,8 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-064 | Coordinator: lượt chạy chỉ đọc sinh đề xuất `split`/`depends_on`/`brief` | M7 | M | B-063, B-006 | todo |
 | B-065 | `agents.yaml`: loader, kiểm tra, `GET /api/agents` | M8 | M | B-006 | done |
 | B-066 | Bước flow tham chiếu agent; ép `access: read` và `allow_write` theo agent | M8 | M | B-065, B-051, B-035, B-041 | done |
-| B-067 | Bước review nhiều agent + cách gộp | M8 | M | B-066 | todo |
-| B-068 | Gộp finding trùng + Decider `isSameFinding` + ghi nguồn | M8 | M | B-067 | todo |
+| B-067 | Bước review nhiều agent + cách gộp | M8 | M | B-066 | done |
+| B-068 | Gộp finding trùng + Decider `isSameFinding` + ghi nguồn | M8 | M | B-067 | done |
 | B-069 | `CopilotProvider` (chỉ đọc) + trạng thái đăng nhập | M8 | M | B-006 | done |
 | B-070 | Web: danh sách agent ở New session + provider Copilot ở Settings | M8 | M | B-067, B-069, B-055 | todo |
 | B-071 | Web: component swimlane (Live board + tab Flow) | M8 | M | B-062, B-055 | done |
@@ -663,6 +663,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** `apps/web/src/pages/{NewTask,Settings}.tsx`, `apps/web/src/lib/{agents,flow,api}.ts`, `apps/server/src/models.ts`.
 - **Nghiệm thu:** thêm reviewer thứ hai trên UI → session chạy 2 reviewer; cảnh báo trùng model hiện đúng.
 - **Test:** thêm `web/lib/agents.test.ts` (cảnh báo review chéo, validate roster).
+
+- **Ghi chú thêm (từ B-067, cho B-070):** `GET /api/flows` trả `agents?`/`merge?`; `board.ts` và `lib/swimlane.ts` vẫn giả định một reviewer mỗi bước review (chưa hiểu `review_merged`); FlowEditor chưa có ô `agents`/`merge`; `GET /api/agents` chưa liệt kê `tester`/`builder` built-in; timeline chưa hiển thị `step_guard_failed`/`repro_files_locked`.
 
 #### B-071 — Web: component swimlane (M)
 - **Làm:** component `Swimlane`: mỗi agent (và hàng `orchestrator`, `jev`) một hàng, mỗi bước flow một cột; ô có trạng thái next/running/done/fail ↺/needs you; cột "Running now"; dòng handoff mới nhất. Dùng ở Live board và tab Flow của Session detail. Khung JEV: số lần gọi, số lần fallback, độ tin cậy gần nhất so với ngưỡng 0.8 (từ audit `skill_selected`, `finding_check`, …).

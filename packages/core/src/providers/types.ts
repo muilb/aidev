@@ -3,6 +3,8 @@
  * Vendor SDK events (Claude Agent SDK, Codex SDK) are normalised to AgentEvent.
  */
 
+import type { Finding } from '../types.js';
+
 export interface AgentRunInput {
   cwd: string;
   prompt: string;
@@ -21,6 +23,21 @@ export interface AgentRunInput {
   writeScopes?: string[][];
   /** false: no shell tools (Bash / PowerShell) this run (skill `tools.bash`, B-035). Unset = provider default. */
   bash?: boolean;
+  /**
+   * Fast feedback after a file write (B-048): called by providers that can (Claude, `PostToolUse`) with the
+   * worktree-relative path of each file written by Write/Edit/MultiEdit/NotebookEdit; the results are summarised
+   * into the model's context. Never blocks the tool and is not a round. Set only for implement turns.
+   */
+  onEdit?: (file: string, signal: AbortSignal) => Promise<EditFeedback[]>;
+}
+
+/** Result of one fast-feedback gate after a write (B-048). */
+export interface EditFeedback {
+  gate: string;
+  /** `timeout` = skipped (exceeded its time limit). */
+  status: 'pass' | 'fail' | 'env_error' | 'timeout';
+  summary: string;
+  findings: Finding[];
 }
 
 export interface AgentProvider {

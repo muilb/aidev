@@ -2,7 +2,7 @@
  * Real GateRunner (SPEC §5, D-01): reads `.aidev/gates.yaml` from the worktree at task start,
  * captures the integrity baseline, then runs the gates of each stage.
  */
-import { DEFAULT_GATE_TIMEOUT_SEC, GATES_CONFIG_PATH, loadGatesConfig, type GatesConfig } from './config.js';
+import { DEFAULT_GATE_TIMEOUT_SEC, EDIT_GATE_TIMEOUT_SEC, GATES_CONFIG_PATH, loadGatesConfig, type GatesConfig } from './config.js';
 import { diffSizeGate, planGate, verdictGate } from './builtin.js';
 import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type IntegrityBaseline } from './integrity.js';
 import { abortedResult, defaultGateEnv, hashGateCommand, referencedScripts, runScriptGate } from './scriptGate.js';
@@ -14,9 +14,13 @@ import { GATE_CONTEXT_ENV, GateContextFile, buildGateContext, type GateContextV2
 import { runBuiltinGate } from './builtinGates.js';
 import { diffFileStats } from '../workspace/gitWorkspace.js';
 import { LockAbortedError, PROJECT_LOCK, acquireGateLocks, gateLocks, type HeldGateLock, type KeyedMutex } from './locks.js';
-import type { FileStat } from '../workspace/types.js';
+import { isAbsolute } from 'node:path';
+import { matchesAny } from './glob.js';
+import type { FileStat, WorkspaceHandle } from '../workspace/types.js';
 import type {
+  EditGateResult,
   GateDefinition,
+  GateEditInfo,
   GateInitInput,
   GateLoopSettings,
   GateRef,
@@ -96,7 +100,7 @@ export class ScriptGateRunner implements GateRunner {
       const protectedFiles = [...new Set(defs.flatMap((d) => referencedScripts(d, cwd)))].sort();
       baseline = await captureIntegrityBaseline(cwd, { protectedFiles, ...(input.signal ? { signal: input.signal } : {}) });
     }
-    return new ScriptGateSession(config, baseline, input.extraGates, this.options);
+    return new ScriptGateSession(config, baseline, input.extraGates, this.options, { taskId: input.taskId, workspace: input.workspace });
   }
 }
 
@@ -146,6 +150,19 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Not an `on: edit` gate: part of the stage default sets and the flow groups `quick` / `full` (B-048). */
+const stageGate = (d: GateDefinition): boolean => d.on !== 'edit';
+
+/** At most this many `on: edit` gates of one edit run at once (B-048). */
+const EDIT_GATE_CONCURRENCY = 2;
+
+/** Normalise a written path to worktree-relative `/` form; undefined when it is outside the worktree. */
+function editPath(file: string): string | undefined {
+  const p = file.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!p || isAbsolute(p) || /^[A-Za-z]:\//.test(p) || p === '..' || p.startsWith('../')) return undefined;
+  return p;
+}
+
 export class ScriptGateSession implements GateSession {
   readonly loop: GateLoopSettings;
   /** Aborted by dispose(): kills running gate processes and prevents new ones. */
@@ -163,6 +180,8 @@ export class ScriptGateSession implements GateSession {
     private readonly baseline: IntegrityBaseline,
     private readonly extraGates: GateDefinition[],
     private readonly options: ScriptGateRunnerOptions = {},
+    /** Task and worktree, needed by `runOnEdit` (B-048); without them it runs nothing. */
+    private readonly task?: { taskId: string; workspace: WorkspaceHandle },
   ) {
     this.contextFile = new GateContextFile(options.contextDir);
     this.loop = config.maxIterations !== undefined ? { maxIterations: config.maxIterations } : {};
@@ -267,12 +286,12 @@ export class ScriptGateSession implements GateSession {
         return [await guard('plan', async () => planGate(input.plan, this.baseline.files, await snapshotWorktree(cwd, { signal })))];
       case 'g1':
         return scripts(
-          [...this.config.quick, ...this.extraGates],
+          [...this.config.quick.filter(stageGate), ...this.extraGates],
           [await guard(INTEGRITY_GATE, () => runIntegrityGate(cwd, this.baseline, { signal }))],
           'quick',
         );
       case 'g2':
-        return scripts(this.config.full, [], 'full');
+        return scripts(this.config.full.filter(stageGate), [], 'full');
       case 'g3':
         return [await guard('verdict', () => verdictGate(input.review, this.config.verdict))];
       case 'g4':
@@ -304,8 +323,8 @@ export class ScriptGateSession implements GateSession {
       else if (ref === INTEGRITY_GATE) {
         if (!seen.has(ref)) slots.push('integrity');
         seen.add(ref);
-      } else if (ref === 'quick') quick.forEach((d) => add(d, 'quick'));
-      else if (ref === 'full') this.config.full.forEach((d) => add(d, 'full'));
+      } else if (ref === 'quick') quick.filter(stageGate).forEach((d) => add(d, 'quick'));
+      else if (ref === 'full') this.config.full.filter(stageGate).forEach((d) => add(d, 'full'));
       else {
         const q = quick.find((d) => d.name === ref);
         const f = q ? undefined : this.config.full.find((d) => d.name === ref);
@@ -328,6 +347,108 @@ export class ScriptGateSession implements GateSession {
   dispose(): void {
     this.disposed.abort();
     this.contextFile.dispose();
+    for (const f of this.editContextFiles) f.dispose();
+    this.editContextFiles.clear();
+  }
+
+  /** Context files of `runOnEdit` calls still running (one temp dir per call: calls may overlap). */
+  private readonly editContextFiles = new Set<GateContextFile>();
+
+  private editGates(): { def: GateDefinition; kind: GateKind }[] {
+    return [
+      ...this.config.quick.filter((d) => d.on === 'edit').map((def) => ({ def, kind: 'quick' as const })),
+      ...this.config.full.filter((d) => d.on === 'edit').map((def) => ({ def, kind: 'full' as const })),
+    ];
+  }
+
+  hasEditGates(): boolean {
+    return this.editGates().length > 0;
+  }
+
+  /**
+   * B-048: run the `on: edit` gates matching `file` (contract v2 with `changed_files` = [file], stage `edit`).
+   * Each gate is cut off after min(its `timeout`, 5 s) and reported as `timeout`; no lock (D-125); a gate
+   * with `cache_inputs` may replay a cached `pass` when a project id is given. Never throws.
+   */
+  async runOnEdit(file: string, signal: AbortSignal, info: GateEditInfo = {}): Promise<EditGateResult[]> {
+    const path = editPath(file);
+    if (!this.task || path === undefined || signal.aborted || this.disposed.signal.aborted) return [];
+    const gates = this.editGates().filter(({ def }) => def.match === undefined || matchesAny(def.match, path));
+    if (gates.length === 0) return [];
+    const { taskId, workspace } = this.task;
+    const callSignal = AbortSignal.any([signal, this.disposed.signal]);
+    const input: GateStageInput = {
+      taskId,
+      iteration: info.iteration ?? 0,
+      workspace,
+      ...(info.description !== undefined ? { description: info.description } : {}),
+      ...(info.projectId !== undefined ? { projectId: info.projectId } : {}),
+    };
+    const context = buildGateContext({
+      taskId,
+      description: info.description,
+      stage: 'edit',
+      iteration: input.iteration,
+      worktree: workspace.cwd,
+      baseRef: workspace.baseRef,
+      changedFiles: [{ path, added: 0, removed: 0 }],
+      previous: [],
+    });
+    const ctxFile = new GateContextFile(this.options.contextDir);
+    this.editContextFiles.add(ctxFile);
+    let contextPath: string | undefined;
+    try {
+      if (gates.some(({ def }) => def.use === undefined)) {
+        try {
+          contextPath = ctxFile.write(context, 'edit');
+        } catch {
+          // As for a stage (D-107): the gate still runs, just without AIDEV_CONTEXT.
+        }
+      }
+      const out = new Array<EditGateResult>(gates.length);
+      await runPool(
+        gates.map((_, i) => i),
+        Math.min(EDIT_GATE_CONCURRENCY, this.options.maxParallel ?? defaultMaxParallel()),
+        async (i) => {
+          out[i] = await this.runEditGate(gates[i]!.def, input, context, contextPath, callSignal);
+        },
+      );
+      return out;
+    } finally {
+      ctxFile.dispose();
+      this.editContextFiles.delete(ctxFile);
+    }
+  }
+
+  /** One `on: edit` gate under its hard time limit; a limit hit is `timeout`, a crash `env_error`. */
+  private async runEditGate(def: GateDefinition, input: GateStageInput, context: GateContextV2, contextPath: string | undefined, signal: AbortSignal): Promise<EditGateResult> {
+    const started = Date.now();
+    const limitSec = Math.min(def.timeout ?? EDIT_GATE_TIMEOUT_SEC, EDIT_GATE_TIMEOUT_SEC);
+    const timer = new AbortController();
+    let handle: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      handle = setTimeout(() => {
+        timer.abort(new Error('edit gate timeout'));
+        resolve('timeout');
+      }, limitSec * 1000);
+    });
+    // The gate's own timeout is set past the hard limit, so a slow gate ends here as `timeout`, never as `fail`.
+    const runDef: GateDefinition = { ...def, timeout: limitSec + 1 };
+    const gateSignal = AbortSignal.any([signal, timer.signal]);
+    try {
+      const r = await Promise.race([
+        this.runGate(runDef, 'edit', input, context, contextPath, gateSignal).catch(
+          (e: unknown): GateResult => ({ gate: def.name, status: 'env_error', summary: `gate crashed: ${errorMessage(e)}`, findings: [] }),
+        ),
+        timedOut,
+      ]);
+      const durationMs = Date.now() - started;
+      if (r === 'timeout' || timer.signal.aborted) return { gate: def.name, status: 'timeout', summary: `skipped: exceeded ${limitSec}s`, findings: [], durationMs };
+      return { gate: def.name, status: r.status, summary: r.summary, findings: r.findings, durationMs };
+    } finally {
+      clearTimeout(handle);
+      timer.abort(); // stop whatever is still running (no-op when finished)
+    }
   }
 
   /** Build the contract v2 context for this stage run (B-038). */
@@ -363,7 +484,7 @@ export class ScriptGateSession implements GateSession {
     });
   }
 
-  private gateEnv(stage: GateStage, input: GateStageInput, contextPath?: string): NodeJS.ProcessEnv {
+  private gateEnv(stage: GateStage | 'edit', input: GateStageInput, contextPath?: string): NodeJS.ProcessEnv {
     return {
       ...(this.options.env ?? defaultGateEnv()),
       AIDEV_TASK_ID: input.taskId,
@@ -378,7 +499,7 @@ export class ScriptGateSession implements GateSession {
    * compute the cache key (inputs + definition + base_ref + changed_files) first and replay a stored
    * `pass` instead of running; store the new result when it passes. `plan`/`review` are not in the key.
    */
-  private async runGate(def: GateDefinition, stage: GateStage, input: GateStageInput, context: GateContextV2 | undefined, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
+  private async runGate(def: GateDefinition, stage: GateStage | 'edit', input: GateStageInput, context: GateContextV2 | undefined, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
     const run = () => (def.use !== undefined ? this.builtin(def, stage, input, context, signal) : this.script(def, stage, input, contextPath, signal));
     const projectId = input.projectId;
     // No context (it failed to build) → no cache: the key must cover base_ref + changed_files.
@@ -400,7 +521,7 @@ export class ScriptGateSession implements GateSession {
   }
 
   /** Run a `use: builtin/…` gate in-process on the stage context (B-041). */
-  private async builtin(def: GateDefinition, stage: GateStage, input: GateStageInput, context: GateContextV2 | undefined, signal: AbortSignal): Promise<GateResult> {
+  private async builtin(def: GateDefinition, stage: GateStage | 'edit', input: GateStageInput, context: GateContextV2 | undefined, signal: AbortSignal): Promise<GateResult> {
     if (!context) return { gate: def.name, status: 'env_error', summary: 'could not build the gate context for a built-in gate', findings: [] };
     try {
       return await runBuiltinGate(def, {
@@ -416,7 +537,7 @@ export class ScriptGateSession implements GateSession {
     }
   }
 
-  private script(def: GateDefinition, stage: GateStage, input: GateStageInput, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
+  private script(def: GateDefinition, stage: GateStage | 'edit', input: GateStageInput, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
     const env = this.gateEnv(stage, input, contextPath);
     return runScriptGate(def, {
       cwd: input.workspace.cwd,

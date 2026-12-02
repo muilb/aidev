@@ -2,6 +2,7 @@ export type * from './types.js';
 export {
   GATES_CONFIG_PATH,
   DEFAULT_GATE_TIMEOUT_SEC,
+  EDIT_GATE_TIMEOUT_SEC,
   GatesConfigError,
   defaultGatesConfig,
   loadGatesConfig,

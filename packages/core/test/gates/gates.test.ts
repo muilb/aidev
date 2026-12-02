@@ -1847,3 +1847,125 @@ process.exit(Number(code ?? 0));
     });
   });
 });
+
+describe('on: edit fast-feedback gates (B-048)', () => {
+  /** Fails with one finding per file of `changed_files`; the summary shows the stage it saw. */
+  const EDIT_GATE = `const fs = require('fs');
+const ctx = JSON.parse(fs.readFileSync(process.env.AIDEV_CONTEXT, 'utf8'));
+const files = ctx.changed_files.map((c) => c.path);
+console.log(JSON.stringify({ gate: 'lint', status: 'fail', summary: ctx.stage + '/' + process.env.AIDEV_STAGE + ':' + files.join(','),
+  findings: files.map((p) => ({ file: p, line: 1, severity: 'minor', message: 'bad ' + p })) }));
+process.exit(1);`;
+  const files = (yaml: string) => ({ ...BASE_FILES, '.aidev/gates/edit.cjs': EDIT_GATE, '.aidev/gates.yaml': yaml });
+  const signal = () => new AbortController().signal;
+
+  it('config: on/match/timeout parse; timeout > 5, match without on: edit, internal names are rejected', () => {
+    const c = parseGatesConfig('gates:\n  quick: [{ name: lint, run: "x", on: edit, match: ["**/*.ts"], timeout: 5 }]\n');
+    expect(c.quick[0]).toMatchObject({ name: 'lint', on: 'edit', match: ['**/*.ts'], timeout: 5 });
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: lint, run: "x", on: edit, timeout: 6 }]\n')).toThrow(/timeout/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: lint, run: "x", match: ["*.ts"] }]\n')).toThrow(/match/);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: integrity, run: "x", on: edit }]\n')).toThrow(GatesConfigError);
+    expect(() => parseGatesConfig('gates:\n  quick: [{ name: lint, run: "x", on: save }]\n')).toThrow(GatesConfigError);
+    // A long timeout stays fine for ordinary gates.
+    expect(parseGatesConfig('gates:\n  quick: [{ name: lint, run: "x", timeout: 600 }]\n').quick[0]!.timeout).toBe(600);
+  });
+
+  it('runs only the gates whose match covers the edited file, with changed_files = [file] and stage edit', async () => {
+    const r = repo(
+      files(`gates:
+  quick:
+    - { name: ts-lint, run: .aidev/gates/edit.cjs, runtime: node, on: edit, match: ["src/**/*.ts"] }
+    - { name: any-lint, run: .aidev/gates/edit.cjs, runtime: node, on: edit }
+    - { name: q, run: "node .aidev/gates/exit.mjs 0" }
+  full:
+    - { name: md-lint, run: .aidev/gates/edit.cjs, runtime: node, on: edit, match: ["**/*.md"] }
+`),
+    );
+    const s = await session(r);
+    expect(s.hasEditGates?.()).toBe(true);
+    const ts = await s.runOnEdit!('src/a/b.ts', signal(), { iteration: 2 });
+    expect(ts.map((x) => [x.gate, x.status])).toEqual([
+      ['ts-lint', 'fail'],
+      ['any-lint', 'fail'],
+    ]);
+    expect(ts[0]!.summary).toBe('edit/edit:src/a/b.ts');
+    expect(ts[0]!.findings).toEqual([{ file: 'src/a/b.ts', line: 1, severity: 'minor', message: 'bad src/a/b.ts' }]);
+    expect(ts[0]!.durationMs).toBeGreaterThanOrEqual(0);
+    expect((await s.runOnEdit!('docs/x.md', signal())).map((x) => x.gate)).toEqual(['any-lint', 'md-lint']);
+    expect((await s.runOnEdit!('./src/c.ts', signal())).map((x) => x.gate)).toEqual(['ts-lint', 'any-lint']);
+    // Outside the worktree / aborted: nothing runs.
+    expect(await s.runOnEdit!(join(r.dir, 'src/a.ts'), signal())).toEqual([]);
+    expect(await s.runOnEdit!('../x.ts', signal())).toEqual([]);
+    const ac = new AbortController();
+    ac.abort();
+    expect(await s.runOnEdit!('src/a.ts', ac.signal)).toEqual([]);
+    await s.dispose?.();
+  });
+
+  it('an on: edit gate does not run in its stage (nor via the quick/full groups) unless a flow step names it', async () => {
+    const r = repo(
+      files(`gates:
+  quick:
+    - { name: fast, run: .aidev/gates/edit.cjs, runtime: node, on: edit }
+    - { name: q, run: "node .aidev/gates/exit.mjs 0" }
+  full:
+    - { name: fast-full, run: .aidev/gates/edit.cjs, runtime: node, on: edit }
+    - { name: t, run: "node .aidev/gates/exit.mjs 0" }
+`),
+    );
+    const s = await session(r);
+    expect((await s.run('g1', stageInput(r))).map((x) => x.gate)).toEqual(['integrity', 'q']);
+    expect((await s.run('g2', stageInput(r))).map((x) => x.gate)).toEqual(['t']);
+    expect((await s.run('g1', { ...stageInput(r), step: 's1', gates: ['quick', 'full'] })).map((x) => x.gate)).toEqual(['q', 't']);
+    const named = await s.run('g1', { ...stageInput(r), step: 's2', gates: ['fast'] });
+    expect(named.map((x) => [x.gate, x.status])).toEqual([['fast', 'fail']]);
+    await s.dispose?.();
+  });
+
+  it('a gate over its timeout is skipped as `timeout` (not a failure) and its process tree is killed', async () => {
+    const pidFile = join(tempDir(), 'pid');
+    const r = repo(
+      files(`gates:
+  quick:
+    - { name: hang, run: "node .aidev/gates/hang.mjs ${pidFile}", on: edit, timeout: 0.5 }
+    - { name: ok, run: "node .aidev/gates/exit.mjs 0", on: edit }
+`),
+    );
+    const s = await session(r);
+    const started = Date.now();
+    const res = await s.runOnEdit!('src/a.ts', signal());
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(res.map((x) => [x.gate, x.status])).toEqual([
+      ['hang', 'timeout'],
+      ['ok', 'pass'],
+    ]);
+    expect(res[0]!.findings).toEqual([]);
+    expect(res[0]!.summary).toContain('skipped');
+    const deadline = Date.now() + 3000;
+    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : undefined;
+    while (pid !== undefined && isAlive(pid) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
+    if (pid !== undefined) expect(isAlive(pid)).toBe(false);
+    await s.dispose?.();
+  });
+
+  it('without its own timeout a gate is cut off at the 5 s cap', { timeout: 20_000 }, async () => {
+    const pidFile = join(tempDir(), 'pid');
+    const r = repo(files(`gates:\n  quick: [{ name: hang, run: "node .aidev/gates/hang.mjs ${pidFile}", on: edit }]\n`));
+    const s = await session(r);
+    const started = Date.now();
+    const res = await s.runOnEdit!('a.ts', signal());
+    const took = Date.now() - started;
+    expect(res.map((x) => [x.gate, x.status])).toEqual([['hang', 'timeout']]);
+    expect(took).toBeGreaterThanOrEqual(4900);
+    expect(took).toBeLessThan(9000);
+    await s.dispose?.();
+  });
+
+  it('no on: edit gate → hasEditGates false and runOnEdit runs nothing', async () => {
+    const r = repo(files('gates:\n  quick: [{ name: q, run: "node .aidev/gates/exit.mjs 0" }]\n'));
+    const s = await session(r);
+    expect(s.hasEditGates?.()).toBe(false);
+    expect(await s.runOnEdit!('src/a.ts', signal())).toEqual([]);
+    await s.dispose?.();
+  });
+});

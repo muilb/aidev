@@ -61,6 +61,14 @@ export interface GateDefinition {
    * the cache key; a stored `pass` with the same key is replayed instead of running the gate.
    */
   cache_inputs?: string[];
+  /**
+   * B-048: `edit` = a fast-feedback gate, run after each file write of an implement turn (Claude only) on the
+   * written file instead of in its stage: the stage default set and the flow groups `quick` / `full` skip it;
+   * a flow gate step that names it explicitly still runs it there. `timeout` ≤ 5 s.
+   */
+  on?: 'edit';
+  /** B-048: worktree-relative globs (`gates/glob.ts`) of the files an `on: edit` gate runs for. Default: every file. */
+  match?: string[];
 }
 
 /**
@@ -159,10 +167,35 @@ export interface GateSession {
    * The orchestrator re-runs the whole stage at most 2 times while any result is `env_error` (D-03).
    */
   run(stage: GateStage, input: GateStageInput): Promise<GateResult[]>;
+  /** B-048: whether gates.yaml has `on: edit` gates. */
+  hasEditGates?(): boolean;
+  /**
+   * B-048: run the `on: edit` gates whose `match` covers `file` (worktree-relative) with contract v2
+   * (`changed_files` = [file], stage `edit`); each cut off after its timeout (≤ 5 s) as `timeout`. No lock,
+   * a small concurrency limit. Never throws; a file outside the worktree or no matching gate → [].
+   */
+  runOnEdit?(file: string, signal: AbortSignal, info?: GateEditInfo): Promise<EditGateResult[]>;
   /** Serialized baselines (opaque string) to persist and later pass back as `GateInitInput.baseline` (B-018). */
   exportBaseline?(): string;
   /** Release resources (temp files, child processes). Called once when the task ends, in any terminal state. */
   dispose?(): void | Promise<void>;
+}
+
+/** Result of one `on: edit` gate (B-048). `timeout`: cut off at its time limit and skipped (never a failure). */
+export interface EditGateResult {
+  gate: string;
+  status: GateResult['status'] | 'timeout';
+  summary: string;
+  findings: Finding[];
+  durationMs: number;
+}
+
+/** Task data of an `on: edit` run (B-048); written to the gate context like a stage run. */
+export interface GateEditInfo {
+  iteration?: number;
+  description?: string;
+  /** With it, a gate declaring `cache_inputs` may replay a cached `pass` (D-125). Never takes a lock. */
+  projectId?: string;
 }
 
 export interface GateRunner {

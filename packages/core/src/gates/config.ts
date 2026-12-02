@@ -14,6 +14,12 @@ export const GATES_CONFIG_PATH = '.aidev/gates.yaml';
 /** Timeout used when a gate does not set `timeout` (seconds). */
 export const DEFAULT_GATE_TIMEOUT_SEC = 600;
 
+/** Hard cap of one `on: edit` gate run (seconds, B-048); also its timeout when the gate sets none. */
+export const EDIT_GATE_TIMEOUT_SEC = 5;
+
+/** Names of the in-process gates of the harness (never a gates.yaml gate, so never `on: edit`). */
+const INTERNAL_GATE_NAMES = new Set(['integrity', 'plan', 'verdict', 'diff-size']);
+
 /** The cross-field rules of a gate definition (shared with skill `extraGates`). Reports problems through `add`. */
 export function refineGateDefinition(
   g: { run?: string | undefined; use?: string | undefined; with?: Record<string, unknown> | undefined; runtime?: string | undefined; args?: string[] | undefined; retry_on_flaky?: number | undefined },
@@ -56,8 +62,18 @@ const gateDefinitionSchema = z
     timeout: z.number().positive().optional(),
     retry_on_flaky: z.number().int().nonnegative().optional(),
     ...gateHarnessFields,
+    on: z.literal('edit').optional(),
+    match: z.array(z.string().trim().min(1)).min(1).max(100).optional(),
   })
-  .superRefine((g, ctx) => refineGateDefinition(g, (message, path) => ctx.addIssue({ code: 'custom', message, path: [path] })));
+  .superRefine((g, ctx) => {
+    const add = (message: string, path: string) => ctx.addIssue({ code: 'custom', message, path: [path] });
+    refineGateDefinition(g, add);
+    // B-048: fast-feedback gates.
+    if (g.on === 'edit') {
+      if (g.timeout !== undefined && g.timeout > EDIT_GATE_TIMEOUT_SEC) add(`an \`on: edit\` gate needs \`timeout\` ≤ ${EDIT_GATE_TIMEOUT_SEC} (seconds)`, 'timeout');
+      if (INTERNAL_GATE_NAMES.has(g.name)) add(`"${g.name}" is a built-in harness gate name and cannot be \`on: edit\``, 'name');
+    } else if (g.match !== undefined) add('`match` requires `on: edit`', 'match');
+  });
 
 const gatesConfigSchema = z.strictObject({
   gates: z

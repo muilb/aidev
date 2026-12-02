@@ -13,7 +13,7 @@ import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } f
 import { MODEL_PREFIX } from '../providers/errors.js';
 import { isBlockedToolCall } from '../providers/g0.js';
 import type { AgentPhase } from '../providers/phase.js';
-import type { AgentEvent, AgentProvider } from '../providers/types.js';
+import type { AgentEvent, AgentProvider, AgentRunInput } from '../providers/types.js';
 import type { Skill, SkillRegistry } from '../skills/types.js';
 import type { Actor, EndReason, Finding, ReviewResult, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
@@ -1389,7 +1389,16 @@ export class TaskRunner {
     try {
       // Inside try: a synchronous throw from run() must still clear the timer and listeners.
       iterator = provider
-        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal, model, effort, ...scope })
+        .run({
+          cwd: ctx.handle!.cwd,
+          prompt,
+          sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined),
+          signal,
+          model,
+          effort,
+          ...scope,
+          ...(role === 'implementer' && phase === 'implement' ? this.editFeedback(ctx) : {}),
+        })
         [Symbol.asyncIterator]();
       while (!done) {
         const r = await Promise.race([iterator.next(), aborted]);
@@ -1432,6 +1441,40 @@ export class TaskRunner {
       this.deps.tasks.update(ctx.task.id, { implementerSessionId: done.sessionId });
     }
     return { finalText: done.finalText, sessionId: done.sessionId };
+  }
+
+  /**
+   * B-048: the `onEdit` callback of an implement turn when gates.yaml has `on: edit` gates (Claude runs it from a
+   * `PostToolUse` hook; other providers ignore it). Records `fast_feedback` when a gate matched; never throws.
+   */
+  private editFeedback(ctx: RunContext): Pick<AgentRunInput, 'onEdit'> {
+    const gates = ctx.gates;
+    if (!gates?.runOnEdit || !gates.hasEditGates?.()) return {};
+    const runOnEdit = gates.runOnEdit.bind(gates);
+    const onEdit = async (file: string, signal: AbortSignal) => {
+      const started = Date.now();
+      const iteration = ctx.iteration;
+      try {
+        const results = await runOnEdit(file, signal, { iteration, description: ctx.task.description, projectId: ctx.task.projectId });
+        if (results.length > 0) {
+          this.record(
+            {
+              type: 'fast_feedback',
+              taskId: ctx.task.id,
+              iteration,
+              file,
+              results: results.map((r) => ({ gate: r.gate, status: r.status, findings: r.findings.length })),
+              durationMs: Date.now() - started,
+            },
+            'gate',
+          );
+        }
+        return results;
+      } catch {
+        return [];
+      }
+    };
+    return { onEdit };
   }
 
   private waitForApproval(ctx: RunContext, kind: ApprovalKind): Promise<ApprovalDecision> {

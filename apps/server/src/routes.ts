@@ -42,7 +42,10 @@ const ResumeBody = z.object({
   from: z.enum(['REVIEWING', 'IMPLEMENTING']),
   note: z.string().max(20000).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
+  maxIterations: z.number().int().min(1).max(50).nullish(),
 });
+/** ResumeError codes that are the caller's input, not the task's state. */
+const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations']);
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
@@ -253,9 +256,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post<{ Params: { id: string } }>('/api/tasks/:id/resume', async (req, reply) => {
     const task = getTask(req.params.id);
     const body = parseBody(ResumeBody, req.body);
-    const opts: ResumeOptions & { note?: string } = { from: body.from };
+    const opts: ResumeOptions = { from: body.from };
     const note = body.note?.trim();
     if (note) opts.note = note;
+    if (body.maxIterations != null) opts.maxIterations = body.maxIterations;
     if (body.reviewer) {
       const current = effectiveAgents(task, settings, ctx.env).reviewer;
       const r = parseTaskAgent(body.reviewer, 'reviewer', current.provider);
@@ -281,7 +285,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       return { ok: true, task: await view(t.id), discardsUncommitted: true, warning: 'Resuming discards uncommitted changes in the task worktree (reset --hard + clean -fd).' };
     } catch (e) {
       if (!(e instanceof ResumeError)) throw e;
-      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_reviewer' ? 400 : 409;
+      const status = e.code === 'not_found' ? 404 : RESUME_BAD_REQUEST.has(e.code) ? 400 : 409;
       return reply.code(status).send({ error: e.message, code: e.code });
     }
   });

@@ -591,9 +591,13 @@ describe('POST /api/tasks/:id/resume (B-021)', () => {
     expect((await post('/api/tasks/nope/resume', { from: 'REVIEWING' })).statusCode).toBe(404);
     expect((await post(`/api/tasks/${id}/resume`, { from: 'NOPE' })).statusCode).toBe(400);
     expect((await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
-    const impl = await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING' });
-    expect(impl.statusCode).toBe(409);
-    expect(impl.json()).toMatchObject({ code: 'unsupported', error: expect.any(String) });
+    // B-020 opened IMPLEMENTING (no longer `unsupported`); bad note / cap are the caller's input → 400
+    const longNote = await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING', note: 'x'.repeat(4001) });
+    expect(longNote.statusCode).toBe(400);
+    expect(longNote.json()).toMatchObject({ code: 'invalid_note' });
+    const badCap = await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING', maxIterations: 1 });
+    expect(badCap.statusCode).toBe(400);
+    expect(badCap.json()).toMatchObject({ code: 'invalid_max_iterations' });
     // cached-unavailable reviewer model → 422 (B-010)
     expect((await post('/api/models/check', { provider: 'codex', model: 'gpt-5.4' })).statusCode).toBe(200);
     const blocked = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING', reviewer: { model: 'gpt-5.4' } });

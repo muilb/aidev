@@ -28,7 +28,7 @@ import { implementerProviderError, type ResolveProvider } from './agentProviders
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
-import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
+import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
 import { parseReview } from './review.js';
 import { assertTransition, canResume, resumeBlocker, resumeFlowShape, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
@@ -108,6 +108,11 @@ export interface TaskRunnerHost {
    * applied (see `baseSyncable`).
    */
   takeBaseSync?(taskId: string): BaseSyncRequest | undefined;
+  /**
+   * B-060: take the approved handoffs of `taskId` not yet put into a prompt (marks them applied, records `handoff_applied`).
+   * Called once per implement round, right before its prompt is built.
+   */
+  takeHandoffs?(taskId: string, iteration: number): HandoffSection[];
 }
 
 /**
@@ -1263,23 +1268,27 @@ export class TaskRunner {
     ctx.iteration++;
     if (!input.alreadyImplementing) this.transition(ctx, 'IMPLEMENTING');
     const { agent } = input;
+    const handoffs = this.host.takeHandoffs?.(task.id, ctx.iteration) ?? [];
     // B-066: the turn's changes are compared only when a guard of the agent needs them (read-only, its own allow_write).
     const before = agent && (agent.access === 'read' || agent.allow_write) ? await this.snapshot(ctx) : undefined;
     await this.runAgent(
       ctx,
       'implementer',
       'implement',
-      implementPrompt({
-        task: task.description,
-        plan: input.plan,
-        iteration: ctx.iteration,
-        skill: ctx.skill,
-        findings: input.findings,
-        note: input.note,
-        stepPrompt: input.stepPrompt,
-        ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
-        ...(input.reproFiles ? { reproFiles: input.reproFiles } : {}),
-      }),
+      withHandoffs(
+        implementPrompt({
+          task: task.description,
+          plan: input.plan,
+          iteration: ctx.iteration,
+          skill: ctx.skill,
+          findings: input.findings,
+          note: input.note,
+          stepPrompt: input.stepPrompt,
+          ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
+          ...(input.reproFiles ? { reproFiles: input.reproFiles } : {}),
+        }),
+        handoffs,
+      ),
       undefined,
       implementScope(ctx.skill, input.allowWrite, agent),
       agent,

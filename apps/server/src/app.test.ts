@@ -213,6 +213,27 @@ describe('server (fake mode)', () => {
       expect((await getJson('/api/cross-events?status=open')).crossEvents.map((r: any) => r.id)).toEqual([r1.id]);
     });
 
+    it('B-060: decide approve / reject on a handoff (and approve on an overlap is invalid)', async () => {
+      const projectId = await registerProject();
+      const a = (await post('/api/tasks', { projectId, description: 'a' })).json().task;
+      const b = (await post('/api/tasks', { projectId, description: 'b' })).json().task;
+      await until(async () => (await state(a.id)) === 'PR_CREATED' && (await state(b.id)) === 'PR_CREATED');
+      const store = ctx.deps.crossEvents!;
+      const payload = { projectId, from: a.id, to: b.id, files: ['x.ts'], findings: [{ file: 'x.ts', line: 1, severity: 'major', message: 'm' }] };
+      const h1 = store.create({ kind: 'handoff', taskIds: [a.id, b.id], payload });
+      const h2 = store.create({ kind: 'handoff', taskIds: [a.id, b.id], payload });
+      const ov = store.create({ kind: 'overlap', taskIds: [a.id, b.id], payload: { projectId, files: ['x.ts'] } });
+      const ok = await post(`/api/cross-events/${h1.id}/decide`, { action: 'approve' });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json().crossEvent).toMatchObject({ status: 'resolved', decision: { action: 'approve' } });
+      const rej = await post(`/api/cross-events/${h2.id}/decide`, { action: 'reject' });
+      expect(rej.json().crossEvent).toMatchObject({ status: 'dismissed', decision: { action: 'reject' } });
+      expect((await post(`/api/cross-events/${h1.id}/decide`, { action: 'reject' })).json()).toMatchObject({ code: 'not_open' });
+      expect((await post(`/api/cross-events/${ov.id}/decide`, { action: 'approve' })).json()).toMatchObject({ code: 'invalid_decision' });
+      const types = (await getJson(`/api/tasks/${b.id}/history`)).events.map((x: any) => x.type);
+      expect(types).toContain('cross_event_decided');
+    });
+
     it('decide sequence on two running tasks: the later one pauses at its next step until the first is PR_CREATED', async () => {
       expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { maxPerProject: 2 }, headers: LOCAL })).statusCode).toBe(200);
       const projectId = await registerProject();

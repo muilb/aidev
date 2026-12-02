@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import type { CrossEvent, CrossEventStore, NewTaskInput, Proposal, ProposalStore, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
 import { parseProposalPayload, splitOrder } from './proposals.js';
-import { OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
+import type { HandoffEventPayload } from './crossSession.js';
+import { HandoffDetector, OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
 import { isTestFile } from '../gates/integrity.js';
 import type { BaseSyncReason } from '../workspace/types.js';
 import { redactSecrets } from '../providers/errors.js';
@@ -11,7 +12,7 @@ import type { CrossEventAction, OrchestratorEvent, OrchestratorEventBody, Orches
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import type { Skill } from '../skills/types.js';
 import { KeyedSemaphores } from './semaphore.js';
-import { DEFAULT_MAX_PATCH_CHARS } from './prompts.js';
+import { DEFAULT_MAX_PATCH_CHARS, type HandoffSection } from './prompts.js';
 import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
 import {
   TaskRunner,
@@ -230,6 +231,7 @@ export class Orchestrator {
   private kickHold = 0;
   /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
   private readonly overlaps?: OverlapDetector;
+  private readonly handoffs?: HandoffDetector;
   /** B-059: base syncs requested for running tasks, taken by the runner at its next eligible step boundary. */
   private readonly baseSyncs = new Map<string, BaseSyncRequest>();
 
@@ -262,16 +264,19 @@ export class Orchestrator {
         this.baseSyncs.delete(taskId);
         return req;
       },
+      takeHandoffs: (taskId, iteration) => this.takeHandoffs(taskId, iteration),
     };
     if (deps.crossEvents) {
-      this.overlaps = new OverlapDetector({
+      const detectorDeps = {
         tasks: deps.tasks,
         audit: deps.audit,
         crossEvents: deps.crossEvents,
         // Running or waiting for an approval: both hold a runner (D-124).
         activeTaskIds: () => this.runningTaskIds(),
-        record: (body, actor) => this.record(body, actor),
-      });
+        record: (body: OrchestratorEventBody, actor: Actor) => this.record(body, actor),
+      };
+      this.overlaps = new OverlapDetector(detectorDeps);
+      this.handoffs = new HandoffDetector(detectorDeps);
     }
   }
 
@@ -417,6 +422,12 @@ export class Orchestrator {
     const { action } = decision;
     let stored: Record<string, unknown> = { action };
     let first: string | undefined;
+    if (row.kind === 'handoff') {
+      // B-060: approve → the findings go into the receiver's next implement prompt (takeHandoffs); reject → nothing is sent.
+      if (action !== 'approve' && action !== 'reject' && action !== 'ignore') throw new DependencyError('invalid_decision', `a handoff is approved or rejected (ignore = reject), not "${String(action)}"`);
+    } else if (action === 'approve' || action === 'reject') {
+      throw new DependencyError('invalid_decision', `${action} is only for handoff events`);
+    }
     if (action === 'sequence' || action === 'stack') {
       if (row.taskIds.length !== 2) throw new DependencyError('invalid_decision', `${action} needs exactly two tasks; this event has ${row.taskIds.length}`);
       if (decision.first !== undefined && !row.taskIds.includes(decision.first)) throw new DependencyError('invalid_decision', `first must be one of ${row.taskIds.join(', ')}`);
@@ -426,14 +437,35 @@ export class Orchestrator {
       this.addDependency(second, { taskId: f, kind }, { crossEventId: id });
       first = f;
       stored = { action, first: f, second, kind };
-    } else if (action !== 'ignore') {
+    } else if (action !== 'ignore' && action !== 'approve' && action !== 'reject') {
       throw new DependencyError('invalid_decision', `unknown action: ${String(action)}`);
     }
-    const updated = store.update(id, { status: action === 'ignore' ? 'dismissed' : 'resolved', decision: stored });
+    const updated = store.update(id, { status: action === 'ignore' || action === 'reject' ? 'dismissed' : 'resolved', decision: stored });
     for (const taskId of row.taskIds) {
       this.record({ type: 'cross_event_decided', taskId, crossEventId: id, kind: row.kind, action, taskIds: row.taskIds, ...(first ? { first } : {}) }, 'user');
     }
     return updated;
+  }
+
+  /**
+   * B-060: the approved handoffs addressed to `taskId` that no prompt has carried yet. Each is marked applied (once only)
+   * and recorded as `handoff_applied`; the findings are redacted (`redactSecrets`). Unapproved / rejected ones are never returned.
+   */
+  private takeHandoffs(taskId: string, iteration: number): HandoffSection[] {
+    const store = this.deps.crossEvents;
+    if (!store) return [];
+    const out: HandoffSection[] = [];
+    for (const row of store.list({ kind: 'handoff', status: 'resolved', taskId })) {
+      const p = row.payload as HandoffEventPayload;
+      const d = (row.decision ?? {}) as { action?: string; applied?: boolean };
+      if (p.to !== taskId || d.action !== 'approve' || d.applied) continue;
+      store.update(row.id, { decision: { ...d, applied: true, appliedIteration: iteration } });
+      const fromSeq = this.deps.tasks.get(p.from)?.seq ?? null;
+      const findings = p.findings.map((f) => ({ ...f, message: redactSecrets(f.message) }));
+      out.push({ fromSeq, findings });
+      this.record({ type: 'handoff_applied', taskId, from: p.from, fromSeq, crossEventId: row.id, findingCount: findings.length, iteration }, 'system');
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- coordinator proposals (B-063)
@@ -1131,6 +1163,13 @@ export class Orchestrator {
         this.overlaps.observe(body);
       } catch {
         // detection is advisory (B-057): it must never break the run
+      }
+    }
+    if (this.handoffs) {
+      try {
+        this.handoffs.observe(body);
+      } catch {
+        // advisory too (B-060)
       }
     }
   }

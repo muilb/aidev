@@ -124,6 +124,13 @@ export type OrchestratorEventBody =
   /** B-058: the user decided an open cross-session event (recorded on each task it involves). */
   | { type: 'cross_event_decided'; taskId: string; crossEventId: number; kind: string; action: CrossEventAction; taskIds: string[]; first?: string }
   /**
+   * B-060: a review finding of task `from` (session #`fromSeq`) is in a file that this task also changed; proposed to the
+   * user as a `handoff` cross event (`crossEventId`), nothing is sent to this task until it is approved.
+   */
+  | { type: 'handoff_proposed'; taskId: string; from: string; fromSeq: number | null; crossEventId: number; files: string[]; findingCount: number }
+  /** B-060: an approved handoff was put into this task's implement prompt (once; `findingCount` findings from session #`fromSeq`). */
+  | { type: 'handoff_applied'; taskId: string; from: string; fromSeq: number | null; crossEventId: number; findingCount: number; iteration?: number }
+  /**
    * B-063: the user decided a coordinator proposal (actor `user`; recorded on the coordinator task and on every task
    * it created or changed). `fail` = the stored payload was invalid / could not be applied; `reason` then says why.
    */
@@ -173,7 +180,8 @@ export interface WaitingOn {
 }
 
 /** How the user handles a cross-session event (B-058). */
-export type CrossEventAction = 'sequence' | 'stack' | 'ignore';
+/** `approve` / `reject` are for `handoff` events (B-060); the others for `overlap`. */
+export type CrossEventAction = 'sequence' | 'stack' | 'ignore' | 'approve' | 'reject';
 
 export type OrchestratorEvent = OrchestratorEventBody & { auditId: number; ts: string };
 

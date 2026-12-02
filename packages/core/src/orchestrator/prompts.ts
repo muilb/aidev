@@ -126,3 +126,19 @@ export function reviewRetryPrompt(input: { iteration: number; error: string }): 
     `Reply again with ONLY a JSON object matching this schema, no prose and no code fences:\n${REVIEW_JSON_SCHEMA}`,
   ].join('\n\n');
 }
+
+/** B-060: approved handoff findings of other sessions, applied once to the next implement prompt of a task. */
+export interface HandoffSection {
+  fromSeq: number | null;
+  findings: readonly Finding[];
+}
+
+/** Adds the "Findings from session #N" sections to an implement prompt (before nothing else: appended at the end). */
+export function withHandoffs(prompt: string, handoffs: readonly HandoffSection[]): string {
+  if (handoffs.length === 0) return prompt;
+  const sections = handoffs.map(
+    (h) =>
+      `## Findings from session #${h.fromSeq ?? '?'}\nThe reviewer of another session of this project (session #${h.fromSeq ?? '?'}) reported these findings in files you also changed. The user approved passing them to you. Address those that apply to your change.\n${formatFindings(h.findings)}`,
+  );
+  return [prompt, ...sections].join('\n\n');
+}

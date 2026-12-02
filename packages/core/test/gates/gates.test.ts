@@ -691,6 +691,23 @@ console.log(JSON.stringify({ gate: 'ctx', summary: JSON.stringify({ path: p, exi
   }
   const ctxOf = (res: { summary: string }) => JSON.parse(res.summary) as { path: string; exists: boolean; ctx: Record<string, any> };
 
+  it('previous_results are kept per flow step: two g1 steps of one round do not overwrite each other (B-052)', async () => {
+    const r = changedRepo();
+    const s = await session(r);
+    await s.run('g1', { ...stageInput(r, 1), step: 'first', gates: ['integrity'] });
+    await s.run('g1', { ...stageInput(r, 1), step: 'second', gates: ['check'] });
+    const third = await s.run('g2', { ...stageInput(r, 1), step: 'third', gates: ['ctx'] });
+    expect(ctxOf(third[0]!).ctx.previous_results.map((p: { stage: string; gate: string }) => [p.stage, p.gate])).toEqual([
+      ['g1', 'integrity'],
+      ['g1', 'check'],
+    ]);
+    // A re-run of the same step (env_error retry) replaces only that step's results.
+    await s.run('g1', { ...stageInput(r, 1), step: 'second', gates: ['check'] });
+    const again = await s.run('g2', { ...stageInput(r, 1), step: 'third', gates: ['ctx'] });
+    expect(ctxOf(again[0]!).ctx.previous_results.map((p: { gate: string }) => p.gate)).toEqual(['integrity', 'check']);
+    await s.dispose?.();
+  });
+
   it('a node gate reads changed_files, task and plan from AIDEV_CONTEXT; secrets are redacted; file outside the worktree', async () => {
     const r = changedRepo();
     const s = await session(r);

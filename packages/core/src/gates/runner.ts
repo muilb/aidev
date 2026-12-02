@@ -152,8 +152,11 @@ export class ScriptGateSession implements GateSession {
   private readonly disposed = new AbortController();
   /** Temp dir (outside the worktree) holding the `AIDEV_CONTEXT` file; removed by dispose(). */
   private readonly contextFile: GateContextFile;
-  /** Latest results per stage of the current iteration, for the context's `previous_results`. */
-  private history: { iteration: number; stages: { stage: GateStage; results: GateResult[] }[] } = { iteration: -1, stages: [] };
+  /**
+   * Latest results per gate step of the current iteration (latest attempt), for the context's `previous_results`.
+   * Keyed by the flow step id (B-052: two steps of one stage do not overwrite each other), else by the stage.
+   */
+  private history: { iteration: number; stages: { key: string; stage: GateStage; results: GateResult[] }[] } = { iteration: -1, stages: [] };
 
   constructor(
     readonly config: GatesConfig,
@@ -168,7 +171,8 @@ export class ScriptGateSession implements GateSession {
   async run(stage: GateStage, input: GateStageInput): Promise<GateResult[]> {
     const results = await this.runStage(stage, input);
     if (this.history.iteration !== input.iteration) this.history = { iteration: input.iteration, stages: [] };
-    this.history.stages = [...this.history.stages.filter((s) => s.stage !== stage), { stage, results }];
+    const key = input.step ?? stage;
+    this.history.stages = [...this.history.stages.filter((s) => s.key !== key), { key, stage, results }];
     return results;
   }
 
@@ -340,7 +344,8 @@ export class ScriptGateSession implements GateSession {
     }
     // Checked after the await: never recreate the temp dir once dispose() has removed it.
     signal.throwIfAborted();
-    const previous = this.history.iteration === input.iteration ? this.history.stages.filter((s) => s.stage !== stage) : [];
+    const key = input.step ?? stage;
+    const previous = this.history.iteration === input.iteration ? this.history.stages.filter((s) => s.key !== key) : [];
     return buildGateContext({
       taskId: input.taskId,
       description: input.description,

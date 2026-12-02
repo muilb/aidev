@@ -60,6 +60,11 @@ export interface Workspace {
   open?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
   /** The commit HEAD points at (sha, as returned by `commit`). Optional; used to check a resume (B-019). */
   head?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<string>;
+  /**
+   * A file (path relative to the repo root) as committed at `handle.baseRef`, or null when it does not exist there.
+   * Optional; a resume reads the task's flow from the base commit with it (B-052).
+   */
+  readBaseFile?(handle: WorkspaceHandle, path: string, opts?: WorkspaceCallOptions): Promise<string | null>;
   /** Stage everything and commit on the task branch. Returns null sha when there was nothing to commit. */
   commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }>;
   /** Committed changes of the task branch vs baseRef (`baseRef..HEAD`). Uncommitted/untracked files are ignored (D-85). */

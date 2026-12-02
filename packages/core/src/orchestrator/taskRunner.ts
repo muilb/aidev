@@ -1,12 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import type { AuditLog } from '../audit/auditLog.js';
 import type { ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import { runFlow, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepResult } from '../flows/interpreter.js';
-import { DEFAULT_FLOW, loadFlow, loadFlows } from '../flows/loader.js';
+import { DEFAULT_FLOW, loadFlow, loadFlowAt, loadFlowAtSync, loadFlows } from '../flows/loader.js';
 import type { FlowDefinition } from '../flows/schema.js';
 import { FlowsConfigError } from '../flows/schema.js';
-import { parseFlow } from '../flows/validate.js';
+import { internalGateOf, isWriteStep, parseFlow } from '../flows/validate.js';
+import { cleanEnv } from '../workspace/git.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
 import { MODEL_PREFIX } from '../providers/errors.js';
 import { isBlockedToolCall } from '../providers/g0.js';
@@ -21,7 +23,7 @@ import { implementerProviderError, type ResolveProvider } from './agentProviders
 import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
-import { assertTransition, canResume, type ResumeState } from './stateMachine.js';
+import { assertTransition, canResume, resumeBlocker, resumeFlowShape, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6). */
 export interface TaskRunnerDeps {
@@ -141,6 +143,32 @@ interface RunContext {
   finished?: boolean;
   /** The gate session has been disposed. */
   gatesDisposed?: boolean;
+  /**
+   * B-052: the state a fresh run entered for its setup (workspace, skill, gates, flow), i.e. the state of the flow's
+   * first step. The first step's own move into that state is then not recorded again (consumed by the next transition).
+   */
+  setupState?: TaskState;
+}
+
+/**
+ * D-91 by flow (B-052): the g1/g2 gate steps after which the worktree is restored even when they pass — those not
+ * followed (internal `plan`/`verdict`/`diff-size` gate steps aside) by another g1/g2 gate step, i.e. the last gate
+ * step before the next agent turn, review, approval or PR. A failed g1/g2 gate step always restores. `standard`: g2.
+ */
+export function restorePoints(flow: FlowDefinition): Set<string> {
+  const steps = flow.steps;
+  const scripted = (i: number) => {
+    const s = steps[i];
+    return s?.kind === 'gate' && !internalGateOf(s);
+  };
+  const out = new Set<string>();
+  steps.forEach((s, i) => {
+    if (!scripted(i)) return;
+    let j = i + 1;
+    while (steps[j]?.kind === 'gate' && !scripted(j)) j++;
+    if (!scripted(j)) out.add(s.id);
+  });
+  return out;
 }
 
 /** State of a gate stage (D-121b). */
@@ -241,6 +269,57 @@ export function storedHandle(deps: Pick<TaskRunnerDeps, 'audit' | 'projects'>, t
     baseRef: task.baseRef,
     ...(created?.baseBranch ? { baseBranch: created.baseBranch } : {}),
   };
+}
+
+/** The task runs the built-in `standard` flow by name (no override; NULL = `standard`): resume keeps the SPEC rules. */
+function isStandardTask(task: Pick<Task, 'flow' | 'flowDef'>): boolean {
+  return !task.flowDef && (task.flow === null || task.flow === DEFAULT_FLOW);
+}
+
+/** Resume shape of the flow each task last loaded in this process (B-052); a flow never changes for a task. */
+const flowShapes = new Map<string, ResumeFlowShape>();
+
+/**
+ * The resume shape of a task's flow for `resumeBlocker` (B-052), or undefined for `standard` (and when the flow
+ * cannot be read: the resumed run loads it again and ends `config_error`). Synchronous for
+ * Orchestrator.resumeCheck: the shape the task's last run loaded, else `flow_def`, else the named flow with the
+ * project source read from the base commit (`git show <baseRef>:.aidev/flows/<name>.yaml`).
+ */
+export function taskResumeFlowShape(deps: Pick<TaskRunnerDeps, 'allowFlowsWithoutReview'>, task: Task): ResumeFlowShape | undefined {
+  if (isStandardTask(task)) return undefined;
+  const known = flowShapes.get(task.id);
+  if (known) return known;
+  const allowFlowsWithoutReview = deps.allowFlowsWithoutReview?.() === true;
+  let flow: FlowDefinition | undefined;
+  try {
+    if (task.flowDef) flow = parseFlow(JSON.parse(task.flowDef), 'flow_def', { allowFlowsWithoutReview }).flow;
+    else {
+      const readProjectFile = (file: string): string | null => {
+        if (!task.worktreePath || !task.baseRef || !existsSync(task.worktreePath)) return null;
+        try {
+          const spec = `${task.baseRef}:.aidev/flows/${file}`;
+          return execFileSync('git', ['show', spec], { cwd: task.worktreePath, env: cleanEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 });
+        } catch {
+          return null;
+        }
+      };
+      flow = loadFlowAtSync(task.flow, { allowFlowsWithoutReview, readProjectFile });
+    }
+  } catch {
+    return undefined;
+  }
+  if (!flow) return undefined;
+  const shape = resumeFlowShape(flow);
+  flowShapes.set(task.id, shape);
+  return shape;
+}
+
+/** The state a task was in when it last ended (the `from` of its last move into a terminal state). */
+function lastActiveStateOf(entries: readonly { type: string; payload: unknown }[]): TaskState | undefined {
+  return entries
+    .filter((e) => e.type === 'task_state' && isTerminalState((e.payload as { to: TaskState }).to))
+    .map((e) => (e.payload as { from: TaskState }).from)
+    .at(-1);
 }
 
 /** `{baseBranch}` of a task's `workspace_created` event, or `{}`. */
@@ -412,11 +491,22 @@ export class TaskRunner {
   }
 
   /**
-   * The flow of the task (B-051): `tasks.flow` (NULL = `standard`), read from the worktree as it is now — on a
-   * fresh run the base commit, on a resume the restored task branch. Unknown or invalid → FAILED `config_error`.
+   * The flow of the task (B-051): `tasks.flow` (NULL = `standard`). The project's `.aidev/flows` is read as of the
+   * base commit: on a fresh run that is the new worktree itself; on a resume (`atBase`, B-052) it is read from
+   * `baseRef` through `Workspace.readBaseFile`, so whatever the agent committed to `.aidev/flows` never changes the
+   * flow of its own task (a workspace without `readBaseFile` falls back to the worktree). Unknown or invalid →
+   * FAILED `config_error`.
    */
-  private async loadTaskFlow(ctx: RunContext, name: string | null): Promise<FlowDefinition> {
-    const cwd = ctx.handle!.cwd;
+  private async loadTaskFlow(ctx: RunContext, name: string | null, atBase = false): Promise<FlowDefinition> {
+    const flow = await this.readTaskFlow(ctx, name, atBase);
+    if (!isStandardTask(ctx.task)) flowShapes.set(ctx.task.id, resumeFlowShape(flow));
+    return flow;
+  }
+
+  private async readTaskFlow(ctx: RunContext, name: string | null, atBase: boolean): Promise<FlowDefinition> {
+    const handle = ctx.handle!;
+    const cwd = handle.cwd;
+    const ws = this.deps.workspace;
     const allowFlowsWithoutReview = this.deps.allowFlowsWithoutReview?.() === true;
     return this.collab(ctx, 'config_error', async () => {
       // B-054: a flow override given at creation (`tasks.flow_def`) is validated again here and wins over the name.
@@ -431,8 +521,33 @@ export class TaskRunner {
         if (!r.flow) throw new FlowsConfigError(r.issues);
         return r.flow;
       }
-      return this.deps.loadFlow ? this.deps.loadFlow(name, cwd) : loadFlow(name, { repoPath: cwd, allowFlowsWithoutReview });
+      if (this.deps.loadFlow) return this.deps.loadFlow(name, cwd);
+      if (atBase && ws.readBaseFile) {
+        const signal = ctx.stop.signal;
+        return loadFlowAt(name, { allowFlowsWithoutReview, readProjectFile: (file) => ws.readBaseFile!(handle, `.aidev/flows/${file}`, { signal }) });
+      }
+      return loadFlow(name, { repoPath: cwd, allowFlowsWithoutReview });
     });
+  }
+
+  /**
+   * State of the flow's first step for the setup of a fresh run (B-052): IMPLEMENTING when the flow is known before
+   * the worktree exists (`flow_def`, or `tasks.flow` loaded with the project's own checkout as the project source)
+   * and starts with an implement step; PLANNING otherwise (`standard`, a flow the Decider picks later, a load error —
+   * the flow is loaded and checked again once the worktree exists).
+   */
+  private async firstStepState(ctx: RunContext, repoPath: string | undefined): Promise<'PLANNING' | 'IMPLEMENTING'> {
+    const { task } = ctx;
+    const allowFlowsWithoutReview = this.deps.allowFlowsWithoutReview?.() === true;
+    let flow: FlowDefinition | undefined;
+    try {
+      if (task.flowDef) flow = parseFlow(JSON.parse(task.flowDef), 'flow_def', { allowFlowsWithoutReview }).flow;
+      else if (task.flow && repoPath) flow = this.deps.loadFlow ? await this.deps.loadFlow(task.flow, repoPath) : await loadFlow(task.flow, { repoPath, allowFlowsWithoutReview });
+    } catch {
+      /* reported when the flow is loaded from the worktree */
+    }
+    const first = flow?.steps[0];
+    return first && isWriteStep(first) ? 'IMPLEMENTING' : 'PLANNING';
   }
 
   /**
@@ -476,6 +591,10 @@ export class TaskRunner {
    */
   private flowHost(flow: FlowDefinition, forkedFrom?: number): FlowHost {
     const ctx = this.rc;
+    // B-052: a flow without a plan step has no plan; its prompts and PR body leave the plan section out.
+    const hasPlan = flow.steps.some((s) => s.kind === 'plan');
+    const planOf = (plan: string) => (hasPlan ? plan : undefined);
+    const restoreAfter = restorePoints(flow);
     return {
       iteration: () => ctx.iteration,
       findingSetKey,
@@ -483,7 +602,14 @@ export class TaskRunner {
       plan: (_step, input) => this.stepPlan({ ...input, forkedFrom }),
       approval: (step) => this.stepApproval(step.point),
       implement: (step, input) =>
-        this.stepImplement({ plan: input.plan, findings: input.findings, note: input.note, alreadyImplementing: input.alreadyEntered, allowWrite: step.allow_write }),
+        this.stepImplement({
+          plan: planOf(input.plan),
+          findings: input.findings,
+          note: input.note,
+          alreadyImplementing: input.alreadyEntered,
+          allowWrite: step.allow_write,
+          stepPrompt: step.prompt,
+        }),
       roundDiff: (reviewOnly) => this.roundDiff(reviewOnly),
       // Each stage gets exactly the inputs it always got (the gate context and the fakes see them).
       gate: (step, { stage, gates, plan, diff, review }) =>
@@ -491,9 +617,10 @@ export class TaskRunner {
           stage,
           stage === 'plan' ? { plan } : stage === 'g3' ? { review, plan } : stage === 'g4' ? { diff, plan } : { plan, diff },
           { flow: flow.name, step: step.id, ...(gates ? { gates } : {}) },
+          restoreAfter.has(step.id),
         ),
-      review: (_step, input) => this.stepReview(input),
-      pr: (_step, input) => this.stepPr(input),
+      review: (_step, input) => this.stepReview({ ...input, plan: planOf(input.plan) }),
+      pr: (_step, input) => this.stepPr({ plan: planOf(input.plan) }),
     };
   }
 
@@ -502,8 +629,12 @@ export class TaskRunner {
     const { deps, config } = this;
     const { task } = ctx;
 
-    this.transition(ctx, 'PLANNING');
     const project = deps.projects.get(task.projectId);
+    // B-052: the setup below runs in the state of the flow's first step (PLANNING for `standard`); that step does not
+    // record the move again. A flow only known after the worktree exists (Decider choice) sets up in PLANNING.
+    const setupState = await this.firstStepState(ctx, project?.path);
+    this.transition(ctx, setupState);
+    ctx.setupState = setupState;
     if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
     const signal = ctx.stop.signal;
     // A fork starts from its fork point and keeps the source's PR base branch (B-023, Q13b); the gate baseline below is
@@ -608,7 +739,20 @@ export class TaskRunner {
     );
     ctx.gates = gates;
     // maxIterations was stored by resume() when given (the `stored` snapshot may predate that update).
-    const flow = await this.loadTaskFlow(ctx, stored.flow);
+    const flow = await this.loadTaskFlow(ctx, stored.flow, true);
+    // B-052: resume() checked the gate runs against the flow shape it could read synchronously; check again against
+    // the flow this run actually loaded (from the base commit).
+    if (!isStandardTask(stored)) {
+      const history = deps.audit.list({ taskId: stored.id });
+      const stages = history.filter((e) => e.type === 'gate_results').map((e) => e.payload as RecordedGateStage);
+      const blocker = resumeBlocker(
+        { state: stored.state, worktreePath: stored.worktreePath, iteration: stored.iteration, lastActiveState: lastActiveStateOf(history) },
+        stages,
+        opts.from,
+        resumeFlowShape(flow),
+      );
+      if (blocker) throw new TaskEnd('FAILED', 'config_error', `cannot resume into ${opts.from}: ${blocker} (flow "${flow.name}")`);
+    }
     let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
     // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
     if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
@@ -635,7 +779,8 @@ export class TaskRunner {
   private async stepPlan(input: { feedback?: string; forkedFrom?: number }): Promise<StepResult<{ plan: string }>> {
     const ctx = this.rc;
     const { task } = ctx;
-    if (ctx.state !== 'PLANNING') this.transition(ctx, 'PLANNING');
+    // B-052: the move into PLANNING belongs to the plan step (not recorded again right after a PLANNING setup).
+    this.transition(ctx, 'PLANNING');
     const description = input.forkedFrom !== undefined ? `${forkNote(input.forkedFrom, task.forkPoint!)}\n\n${task.description}` : task.description;
     const plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: description, skill: ctx.skill, feedback: input.feedback }))).finalText.trim();
     this.deps.tasks.update(task.id, { plan });
@@ -662,12 +807,15 @@ export class TaskRunner {
    * then the round's diff (`roundDiff`; an empty diff fails the round, D-84).
    */
   private async stepImplement(input: {
-    plan: string;
+    /** Undefined: the flow has no plan step (B-052). */
+    plan: string | undefined;
     findings: Finding[];
     note?: string;
     alreadyImplementing?: boolean;
-    /** The flow step's `allow_write` (D-123). */
+    /** The flow step's `allow_write` (D-123): G0 write scope of the turn (D-131). */
     allowWrite?: string[];
+    /** The flow step's `prompt` (B-052), added to the implement prompt. */
+    stepPrompt?: string;
   }): Promise<StepResult<RoundDiff>> {
     const ctx = this.rc;
     const { deps } = this;
@@ -679,7 +827,15 @@ export class TaskRunner {
       ctx,
       'implementer',
       'implement',
-      implementPrompt({ task: task.description, plan: input.plan, iteration: ctx.iteration, skill: ctx.skill, findings: input.findings, note: input.note }),
+      implementPrompt({
+        task: task.description,
+        plan: input.plan,
+        iteration: ctx.iteration,
+        skill: ctx.skill,
+        findings: input.findings,
+        note: input.note,
+        stepPrompt: input.stepPrompt,
+      }),
       undefined,
       implementScope(ctx.skill, input.allowWrite),
     );
@@ -714,7 +870,7 @@ export class TaskRunner {
   /**
    * `gate` step of one stage: plan → G_PLAN, g1 → G1, g2 → G2, g3 (`verdict`) → G3, g4 (`diff-size`) → G4.
    * env_error re-runs the stage (D-21, D-03; terminal when the retries run out). D-91: the worktree is restored
-   * once per round, after G2 or after a failed G1. Fail: the failed gates' findings (G3: the review's findings
+   * after a failed g1/g2 step and after the last g1/g2 step before the next non-gate step (`restorePoints`; `standard`: after G2 or a failed G1). Fail: the failed gates' findings (G3: the review's findings
    * when it has any, which also stay open for VERIFYING_FINDINGS; G4 clears the open review findings); a failed
    * G_PLAN ends the task (D-22), any other stage follows the step's `on_fail`. `flowInput`: flow name, step id and,
    * for a step whose gates are not the stage's default set, its gate list (B-051).
@@ -723,6 +879,8 @@ export class TaskRunner {
     stage: GateStage,
     input: Pick<GateStageInput, 'plan' | 'review' | 'diff'>,
     flowInput: Pick<GateStageInput, 'flow' | 'step' | 'gates'> = {},
+    /** D-91 by flow (B-052, `restorePoints`): restore after this g1/g2 step even when it passes. */
+    restoreAfterPass = stage === 'g2',
   ): Promise<StepResult> {
     const ctx = this.rc;
     this.transition(ctx, STAGE_STATE[stage]);
@@ -732,7 +890,7 @@ export class TaskRunner {
       const findings = this.gateFindings(results);
       return { ok: false, findings, next: 'end', end: { state: 'FAILED', reason: 'plan_gate_failed', detail: findings.map((f) => f.message).join('; ') } };
     }
-    if ((failed && stage === 'g1') || stage === 'g2') await this.restoreWorktree(ctx, stage);
+    if ((stage === 'g1' || stage === 'g2') && (failed || restoreAfterPass)) await this.restoreWorktree(ctx, stage);
     if (!failed) return { ok: true };
     if (stage === 'g3') {
       const review = input.review!;
@@ -747,7 +905,7 @@ export class TaskRunner {
    * once then FAILED (SPEC §4), and a "fail" verdict without findings gets a synthetic major finding (D-36).
    * Passing means "reviewed": the verdict itself is judged by the following G3 (`verdict`) gate.
    */
-  private async stepReview(input: { plan: string; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>> {
+  private async stepReview(input: { plan: string | undefined; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>> {
     const ctx = this.rc;
     if (input.openReviewFindings.length > 0) {
       this.transition(ctx, 'VERIFYING_FINDINGS');
@@ -775,7 +933,7 @@ export class TaskRunner {
   }
 
   /** `pr` step: restore the worktree, last stop check (D-41), create the PR, PR_CREATED. Errors end FAILED `pr_error`. */
-  private async stepPr(input: { plan: string }): Promise<StepResult> {
+  private async stepPr(input: { plan: string | undefined }): Promise<StepResult> {
     const ctx = this.rc;
     const { deps } = this;
     const { task } = ctx;
@@ -789,7 +947,7 @@ export class TaskRunner {
         handle,
         {
           title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
-          body: `${task.description}\n\n## Plan\n${input.plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
+          body: `${task.description}\n\n${input.plan !== undefined ? `## Plan\n${input.plan}\n\n` : ''}_Generated by aidev in ${ctx.iteration} iteration(s)._`,
         },
         { signal: ctx.stop.signal },
       ),
@@ -801,7 +959,7 @@ export class TaskRunner {
   }
 
   /** REVIEWING: ask the reviewer; on unparsable JSON retry once, then FAILED (SPEC §4). */
-  private async runReview(ctx: RunContext, plan: string, patch: string): Promise<ReviewResult> {
+  private async runReview(ctx: RunContext, plan: string | undefined, patch: string): Promise<ReviewResult> {
     const first = await this.runAgent(
       ctx,
       'reviewer',
@@ -1106,6 +1264,13 @@ export class TaskRunner {
 
   private transition(ctx: RunContext, to: TaskState, end?: { reason: EndReason; detail?: string }): void {
     if (!isTerminalState(to)) this.checkStopped(ctx);
+    const setup = ctx.setupState;
+    ctx.setupState = undefined;
+    if (setup !== undefined && setup === to && ctx.state === to) {
+      // The first step enters the state the setup already moved to (B-052): keep the stored iteration current only.
+      this.deps.tasks.update(ctx.task.id, { iteration: ctx.iteration });
+      return;
+    }
     assertTransition(ctx.state, to);
     const from = ctx.state;
     ctx.state = to;

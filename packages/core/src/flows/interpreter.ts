@@ -111,6 +111,12 @@ export function stepGateList(step: GateStep): readonly GateRef[] | undefined {
   return step.gates;
 }
 
+/** Planner feedback when a failing step goes back to the plan step (B-052). */
+function replanFeedback(stepId: string, findings: readonly Finding[]): string {
+  const lines = findings.map((f) => `- ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.message}`);
+  return [`Step "${stepId}" failed after implementing the previous plan. Revise the plan so these findings are addressed:`, ...lines].join('\n');
+}
+
 /** Index of the step a resumed run starts at, or a message why the flow has none. */
 function resumeIndex(steps: readonly FlowStep[], resume: FlowResume): number | string {
   const lastWrite = steps.findLastIndex(isWriteStep);
@@ -170,6 +176,7 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
     switch (step.kind) {
       case 'plan': {
         const r = await host.plan(step, { ...(feedback !== undefined ? { feedback } : {}) });
+        feedback = undefined; // consumed (B-052): a later re-plan (on_fail back to the plan) does not see an old rejection
         if (r.ok) plan = r.plan;
         result = r;
         break;
@@ -242,6 +249,8 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
     if (iteration >= maxIterations) return host.end({ state: 'FAILED', reason: 'max_iterations', detail: `max_iterations=${maxIterations} reached` });
     lastFail = { target, key };
     findings = result.findings;
+    // on_fail back to the plan step (B-052): the planner sees what failed; the findings still reach the next implement.
+    if (steps[back]!.kind === 'plan') feedback = replanFeedback(step.id, result.findings);
     pc = back;
   }
 }

@@ -2,6 +2,7 @@
  * Flow loading (B-049): built-in flows shipped in the package, then `<aidev home>/flows/*.yaml`,
  * then `<repo>/.aidev/flows/*.yaml`; a later source wins by name.
  */
+import { readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,4 +133,74 @@ export async function loadFlow(name: string | null | undefined, opts: LoadFlowsO
   const broken = errors.find((e) => e.name === wanted);
   if (broken) throw new FlowsConfigError(broken.issues);
   throw new FlowsConfigError([{ file: wanted, path: '', message: `unknown flow "${wanted}" (known: ${flows.map((f) => f.name).join(', ') || 'none'})` }]);
+}
+
+/** Reads one file of a flow source by its name (`<name>.yml`, `<name>.yaml`); null = absent. */
+export type FlowFileReader = (fileName: string) => string | null;
+
+/** Candidate file names of a flow, winner first (the directory loader lets `.yml` win over `.yaml`: sorted, later wins). */
+const flowFileNames = (name: string) => [`${name}.yml`, `${name}.yaml`];
+
+function parseNamed(name: string, file: string, text: string, source: FlowSource, opts: ValidateFlowOptions): LoadedFlow {
+  const r = parseFlowYaml(text, file, opts);
+  const issues = [...r.issues];
+  if (r.flow && r.flow.name !== name) issues.push({ file, path: 'name', message: `name "${r.flow.name}" must match the file name "${name}"` });
+  if (!r.flow || issues.length > 0) throw new FlowsConfigError(issues);
+  return { ...r.flow, source, file };
+}
+
+/** First file of `name` found by `read` in one source, parsed; undefined when the source has none. */
+async function fromSource(name: string, source: FlowSource, label: string, read: (fileName: string) => Promise<string | null> | string | null, opts: ValidateFlowOptions): Promise<LoadedFlow | undefined> {
+  for (const fileName of flowFileNames(name)) {
+    const text = await read(fileName);
+    if (text !== null) return parseNamed(name, join(label, fileName), text, source, opts);
+  }
+  return undefined;
+}
+
+export interface LoadFlowAtOptions extends Omit<LoadFlowsOptions, 'repoPath'> {
+  /**
+   * Reads a file of the project source (`.aidev/flows/<fileName>`) from somewhere other than a directory on disk:
+   * a resumed task reads the base commit it started from (B-052), so a change the agent committed to
+   * `.aidev/flows` never alters the flow of its own task. Null = the file does not exist there.
+   */
+  readProjectFile: (fileName: string) => Promise<string | null> | string | null;
+}
+
+/**
+ * Like `loadFlow`, but the project source is read through `readProjectFile` (B-052). Built-in and global flows
+ * are read as usual. Same precedence and errors: a broken project file never falls back to the built-in flow.
+ */
+export async function loadFlowAt(name: string | null | undefined, opts: LoadFlowAtOptions): Promise<LoadedFlow> {
+  const wanted = name ?? DEFAULT_FLOW;
+  const own = await fromSource(wanted, 'project', '.aidev/flows', opts.readProjectFile, opts);
+  if (own) return own;
+  return loadFlow(wanted, { env: opts.env, builtinDir: opts.builtinDir, allowFlowsWithoutReview: opts.allowFlowsWithoutReview });
+}
+
+/**
+ * Synchronous `loadFlowAt` (B-052) for callers that cannot await (Orchestrator.resumeCheck). Reads only the
+ * files of `name`: project (through `readProjectFile`) → `<aidev home>/flows` → built-in.
+ */
+export function loadFlowAtSync(name: string | null | undefined, opts: Omit<LoadFlowAtOptions, 'readProjectFile'> & { readProjectFile: FlowFileReader }): LoadedFlow {
+  const wanted = name ?? DEFAULT_FLOW;
+  const readIn = (dir: string): FlowFileReader => (fileName) => {
+    try {
+      return readFileSync(join(dir, fileName), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const sources: [FlowSource, string, FlowFileReader][] = [
+    ['project', '.aidev/flows', opts.readProjectFile],
+    ['global', globalFlowsDir(opts.env), readIn(globalFlowsDir(opts.env))],
+    ['builtin', opts.builtinDir ?? builtinFlowsDir(), readIn(opts.builtinDir ?? builtinFlowsDir())],
+  ];
+  for (const [source, label, read] of sources) {
+    for (const fileName of flowFileNames(wanted)) {
+      const text = read(fileName);
+      if (text !== null) return parseNamed(wanted, join(label, fileName), text, source, opts);
+    }
+  }
+  throw new FlowsConfigError([{ file: wanted, path: '', message: `unknown flow "${wanted}"` }]);
 }

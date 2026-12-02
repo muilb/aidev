@@ -11,6 +11,8 @@ export interface FakeWorkspaceOptions {
   prKind?: PullRequestResult['kind'];
   /** Artificial delay for createPullRequest (ms), e.g. to test stop during the PR step. */
   prDelayMs?: number;
+  /** Files of the base commit of every new (non-fork) task: written into the worktree, never part of the diff (B-052). */
+  baseFiles?: Record<string, string>;
 }
 
 function walk(dir: string, root: string, out: string[]): void {
@@ -57,7 +59,8 @@ export class FakeWorkspace implements Workspace {
     mkdirSync(cwd, { recursive: true });
     // Fork (B-023): `baseRef` is a commit of another task → start from its committed files (the last snapshot of that task).
     const from = input.baseRef ? this.commits.find((c) => c.sha === input.baseRef) : undefined;
-    const snap = from && this.committed.get(from.taskId);
+    const fork = from && this.committed.get(from.taskId);
+    const snap = fork ?? (this.options.baseFiles ? new Map(Object.entries(this.options.baseFiles)) : undefined);
     if (snap) {
       for (const [f, content] of snap) {
         mkdirSync(dirname(join(cwd, f)), { recursive: true });
@@ -91,6 +94,12 @@ export class FakeWorkspace implements Workspace {
 
   /** Test hook: make head() report `sha` for `taskId` (e.g. a commit made outside aidev). */
   readonly headOverride = new Map<string, string>();
+
+  /** A file of the task's base (fork point or `baseFiles`), or null (B-052). */
+  async readBaseFile(handle: WorkspaceHandle, path: string, opts?: WorkspaceCallOptions): Promise<string | null> {
+    this.signals.push({ method: 'readBaseFile', signal: opts?.signal });
+    return this.bases.get(handle.taskId)?.get(path) ?? null;
+  }
 
   async commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {
     this.signals.push({ method: 'commit', signal: opts?.signal });

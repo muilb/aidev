@@ -43,22 +43,27 @@ export function planPrompt(input: { task: string; skill?: Skill; feedback?: stri
 
 export function implementPrompt(input: {
   task: string;
-  plan: string;
+  /** Undefined: the flow has no plan step (B-052), so the prompt has no plan section. */
+  plan: string | undefined;
   iteration: number;
   skill?: Skill;
   findings: readonly Finding[];
   /** Free-text guidance from the user, given with a resume (B-020); first round after the resume only. */
   note?: string;
+  /** The flow step's own instructions (`prompt`, B-052). */
+  stepPrompt?: string;
 }): string {
   const fixing = input.findings.length > 0;
+  const hasPlan = input.plan !== undefined;
   return [
     phaseMarker('implement', input.iteration),
     input.skill?.implementPrompt ?? '',
     `## Task\n${input.task}`,
-    `## Plan\n${input.plan}`,
+    hasPlan ? `## Plan\n${input.plan}` : '',
+    input.stepPrompt?.trim() ? `## Step instructions\n${input.stepPrompt.trim()}` : '',
     fixing
       ? `## Fix these findings (round ${input.iteration})\n${formatFindings(input.findings)}\n\nAddress every finding. Do not weaken, skip or delete tests and do not edit .aidev/**.`
-      : 'Implement the plan in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.',
+      : `${hasPlan ? 'Implement the plan' : 'Implement the task'} in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.`,
     input.note ? `## User guidance\nThe user added this guidance when resuming the task. Follow it together with the instructions above.\n${input.note}` : '',
     input.skill?.outputFormat ? `## Output format\n${input.skill.outputFormat}` : '',
   ]
@@ -66,12 +71,13 @@ export function implementPrompt(input: {
     .join('\n\n');
 }
 
-export function reviewPrompt(input: { task: string; plan: string; iteration: number; diff: string; skill?: Skill }): string {
+/** `plan` undefined: the flow has no plan step (B-052); the diff is reviewed against the task only. */
+export function reviewPrompt(input: { task: string; plan: string | undefined; iteration: number; diff: string; skill?: Skill }): string {
   return [
     phaseMarker('review', input.iteration),
-    'You are a strict code reviewer. Review the diff below against the task and plan.',
+    `You are a strict code reviewer. Review the diff below against the task${input.plan !== undefined ? ' and plan' : ''}.`,
     `## Task\n${input.task}`,
-    `## Plan\n${input.plan}`,
+    input.plan !== undefined ? `## Plan\n${input.plan}` : '',
     input.skill?.reviewCriteria ? `## Review criteria\n${input.skill.reviewCriteria}` : '',
     (() => {
       const fence = fenceFor(input.diff);

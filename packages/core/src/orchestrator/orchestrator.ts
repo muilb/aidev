@@ -14,6 +14,7 @@ import {
   lastReviewerProvider,
   reviewTargetBlocker,
   storedHandle,
+  taskResumeFlowShape,
   type ApprovalDecision,
   type ApprovalKind,
   type ResumeOptions,
@@ -325,7 +326,8 @@ export class Orchestrator {
       .filter((e) => e.type === 'task_state' && isTerminalState((e.payload as { to: TaskState }).to))
       .map((e) => (e.payload as { from: TaskState }).from)
       .at(-1);
-    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to);
+    // B-052: a flow other than `standard` is judged by its own gate steps.
+    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to, taskResumeFlowShape(this.deps, task));
     if (blocker) return blocker;
     return existsSync(task.worktreePath!) ? null : 'no_worktree';
   }

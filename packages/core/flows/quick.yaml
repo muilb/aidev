@@ -1,0 +1,36 @@
+# Built-in flow `quick` (B-052): a small change without a plan.
+#
+#   IMPLEMENTING → G1 (quick + integrity) → REVIEWING → G3 → G4 → [AWAITING_PR_APPROVAL] → PR_CREATED
+#
+# Same as `standard` minus the plan (and its G_PLAN / plan approval) and minus G2 (`full` gates). The model
+# review stays (D-121c: every built-in flow has one). The task leaves CREATED straight into IMPLEMENTING, so the
+# audit has no PLANNING; the implement prompt has no plan section. Kept from `standard`: `diff-size` (G4, cheap,
+# keeps an oversized change away from the PR) and the PR approval point (pauses only when the task enables
+# approvePR). Everything `standard.yaml` lists as step-kind behaviour (D-84, D-21, D-91, D-25, D-36, D-09/D-24)
+# applies here too; D-91 restores after G1 (the last gate step before the review).
+name: quick
+description: Implement, quick gates + integrity, model review, then PR (no plan, no full gates)
+steps:
+  - id: implement
+    kind: implement
+  - id: g1
+    kind: gate
+    stage: g1
+    gates: [quick, integrity]
+    on_fail: implement
+  - id: review
+    kind: review
+    on_fail: implement
+  - id: verdict
+    kind: gate
+    gates: [verdict]
+    on_fail: implement
+  - id: diff-size
+    kind: gate
+    gates: [diff-size]
+    on_fail: implement
+  - id: approve-pr
+    kind: approval
+    point: pr
+  - id: pr
+    kind: pr

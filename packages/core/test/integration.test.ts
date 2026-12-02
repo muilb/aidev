@@ -24,6 +24,7 @@ import {
   type OrchestratorEvent,
   type Skill,
 } from '../src/index.js';
+import { taskResumeFlowShape } from '../src/orchestrator/taskRunner.js';
 import { tempDir } from './helpers.js';
 
 const dirs: string[] = [];
@@ -419,5 +420,94 @@ describe('integration: fork (B-023)', () => {
     expect(() => env.orchestrator.forkTask(a.id)).toThrowError(expect.objectContaining({ code: 'no_commit' }));
     expect(env.orchestrator.forkTask(a.id, { at: 'base' }).forkedFrom).toBe(a.id);
     await env.orchestrator.whenIdle();
+  });
+});
+
+describe('integration: flows quick and docs (B-052)', () => {
+  const states = (events: OrchestratorEvent[], taskId: string) =>
+    ofType(events, 'task_state')
+      .filter((e) => e.taskId === taskId)
+      .map((e) => e.to);
+
+  it('quick: no PLANNING, G1 only (restored after it), reviewed, PR_CREATED', async () => {
+    const yaml = `gates:
+  quick: [{ name: artifact, run: "node gates/artifact.mjs", timeout: 30 }]
+  full: [{ name: check, run: "node gates/check.mjs hello.txt nope", timeout: 30 }]
+`;
+    const env = setup(yaml, { phases: { implement: { files: { 'hello.txt': 'hello\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello', flow: 'quick' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', flow: 'quick', iteration: 1, plan: null });
+    expect(states(env.events, t.id)).toEqual(['IMPLEMENTING', 'G1', 'REVIEWING', 'G3', 'G4', 'PR_CREATED']);
+    // The full gate (which would fail) never runs; the G1 artifacts are discarded right after G1 (D-91 by flow).
+    expect(ofType(env.events, 'gate_results').map((e) => e.stage)).toEqual(['g1', 'g3', 'g4']);
+    const restored = ofType(env.events, 'workspace_restored');
+    expect(restored.map((r) => r.stage)).toEqual(['g1']);
+    expect(restored[0]!.discarded).toEqual(expect.arrayContaining(['README.md', 'coverage/lcov.info']));
+    expect(sh(env.repo, 'show', `aidev/${t.id}:README.md`)).toBe('original readme');
+  });
+
+  it('docs: Markdown under the scope passes integrity + scope + md-links and reaches PR_CREATED', async () => {
+    const env = setup('gates: {}\n', { phases: { implement: { files: { 'docs/guide.md': '# Guide\n\nSee the [readme](../README.md).\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Write a guide', flow: 'docs' });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', flow: 'docs' });
+    expect(states(env.events, t.id)).not.toContain('PLANNING');
+    const g1 = ofType(env.events, 'gate_results').find((e) => e.stage === 'g1')!;
+    expect(g1.results.map((r) => [r.gate, r.status])).toEqual([
+      ['integrity', 'pass'],
+      ['scope', 'pass'],
+      ['md-links', 'pass'],
+    ]);
+    const prompt = ofType(env.events, 'agent_prompt').find((e) => e.phase === 'implement')!;
+    expect(prompt.writeScopes).toEqual([['docs/**', '**/*.md']]);
+  });
+
+  it('docs: a change under src/ fails the scope gate every round and never reaches review or a PR', async () => {
+    const env = setup('gates: {}\n', { phases: { implement: { files: { 'docs/guide.md': '# Guide\n', 'src/evil.ts': 'export {};\n' } }, review: PASS } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Write a guide', flow: 'docs' });
+    await env.orchestrator.whenIdle();
+    const task = env.tasks.get(t.id)!;
+    expect(task.state).toBe('FAILED');
+    expect(['stuck', 'max_iterations']).toContain(task.endReason);
+    const scope = ofType(env.events, 'gate_results')
+      .find((e) => e.stage === 'g1')!
+      .results.find((r) => r.gate === 'scope')!;
+    expect(scope.status).toBe('fail');
+    expect(scope.findings.map((f) => f.file)).toEqual(['src/evil.ts']);
+    expect(states(env.events, t.id)).not.toContain('REVIEWING');
+    expect(task.prUrl).toBeNull();
+  });
+
+  it('a project flow is read from the base commit: Workspace.readBaseFile, resumeCheck by the flow’s gate steps', async () => {
+    const mine = `name: mine
+description: project flow without g2
+steps:
+  - { id: implement, kind: implement }
+  - { id: g1, kind: gate, gates: [quick, integrity], on_fail: implement }
+  - { id: review, kind: review, on_fail: implement }
+  - { id: verdict, kind: gate, gates: [verdict], on_fail: implement }
+  - { id: pr, kind: pr }
+`;
+    const env = setup('gates: {}\n', { phases: { implement: { files: { 'hello.txt': 'hello\n' } }, review: { error: 'model: codex: no access to model `x`' } } });
+    mkdirSync(join(env.repo, '.aidev', 'flows'), { recursive: true });
+    writeFileSync(join(env.repo, '.aidev', 'flows', 'mine.yaml'), mine);
+    sh(env.repo, 'add', '-A');
+    sh(env.repo, 'commit', '-qm', 'flow');
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello', flow: 'mine' });
+    await env.orchestrator.whenIdle();
+    const task = env.tasks.get(t.id)!;
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(states(env.events, t.id)[0]).toBe('IMPLEMENTING'); // the project checkout told the setup there is no plan
+    const ws = new GitWorkspace({ home: env.home, gh: noGh });
+    const handle = { taskId: t.id, repoPath: env.repo, cwd: task.worktreePath!, branch: task.branch!, baseRef: task.baseRef! };
+    writeFileSync(join(task.worktreePath!, '.aidev', 'flows', 'mine.yaml'), 'changed in the worktree\n');
+    expect(await ws.readBaseFile(handle, '.aidev/flows/mine.yaml')).toBe(mine);
+    expect(await ws.readBaseFile(handle, '.aidev/flows/none.yaml')).toBeNull();
+    // The synchronous path of resumeCheck (nothing cached for this id) also reads the base commit, not the worktree.
+    expect(taskResumeFlowShape({}, { ...task, id: `${t.id}-uncached` })).toEqual({ gateSteps: [{ id: 'g1', stage: 'g1', integrity: true }], review: true });
+    sh(task.worktreePath!, 'checkout', '--', '.aidev/flows/mine.yaml');
+    // No G2 in this flow: REVIEWING is allowed once G1 (with integrity) passed in the last round.
+    expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();
   });
 });

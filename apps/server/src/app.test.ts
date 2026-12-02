@@ -333,6 +333,39 @@ describe('server (fake mode)', () => {
     expect((await put({ defaultReviewer: { provider: 'codex', model: 5 } })).statusCode).toBe(400);
   });
 
+  it('GET /api/models: catalog ∪ enabledModels ∪ defaults; free-form models round-trip (B-008)', async () => {
+    const put = async (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+    type Row = { provider: string; model: string; enabled: boolean; source: string; status: string; checkedAt: string | null };
+    const list = async () => (await getJson('/api/models')) as Row[];
+    expect((await getJson('/api/settings')).enabledModels).toEqual([]);
+    const base = await list();
+    expect(base.length).toBeGreaterThan(0);
+    expect(base.every((r) => r.status === 'unchecked' && r.checkedAt === null && !r.enabled && r.source === 'catalog')).toBe(true);
+    expect(base.some((r) => r.provider === 'claude') && base.some((r) => r.provider === 'codex')).toBe(true);
+    const cat = base[0]!;
+    // user-added model, plus enabling a catalog one (duplicates and spacing are normalised)
+    const r = await put({ enabledModels: [{ provider: 'codex', model: ' my-private-model ' }, { provider: 'codex', model: 'my-private-model' }, { provider: cat.provider, model: cat.model }] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().enabledModels).toEqual([{ provider: 'codex', model: 'my-private-model' }, { provider: cat.provider, model: cat.model }]);
+    let rows = await list();
+    expect(rows.find((x) => x.model === 'my-private-model')).toEqual({ provider: 'codex', model: 'my-private-model', enabled: true, source: 'custom', status: 'unchecked', checkedAt: null });
+    expect(rows.find((x) => x.model === cat.model)).toMatchObject({ enabled: true, source: 'catalog' });
+    expect(rows.filter((x) => x.model === cat.model)).toHaveLength(1);
+    // a default model outside the catalog and enabledModels still shows up, enabled
+    await put({ defaultReviewer: { provider: 'codex', model: 'only-a-default' } });
+    rows = await list();
+    expect(rows.find((x) => x.model === 'only-a-default')).toMatchObject({ provider: 'codex', enabled: true, source: 'default' });
+    // removing from enabledModels removes the custom row again
+    await put({ enabledModels: [] });
+    rows = await list();
+    expect(rows.some((x) => x.model === 'my-private-model')).toBe(false);
+    // validation
+    for (const bad of ['x', [{ provider: 'gemini', model: 'm' }], [{ provider: 'codex' }], [{ provider: 'codex', model: 'a b' }], [{ provider: 'codex', model: 5 }]]) {
+      expect((await put({ enabledModels: bad })).statusCode).toBe(400);
+    }
+    expect((await put({ enabledModels: Array.from({ length: 201 }, (_, i) => ({ provider: 'codex', model: `m${i}` })) })).statusCode).toBe(400);
+  });
+
   it('settings round-trip and validation; API keys are presence only', async () => {
     const s0 = await getJson('/api/settings');
     expect(s0).toMatchObject({ defaultMaxIterations: 5, denylist: [] });

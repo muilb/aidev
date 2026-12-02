@@ -1,0 +1,247 @@
+/**
+ * Flow interpreter (B-051, D-121, D-123): runs the steps of a flow in order by calling the step functions
+ * of its host (the TaskRunner) through `FlowHost`, and keeps what lives across steps: the plan, the round's
+ * diff and review, the findings for the next writing step, the open review findings (D-25), stuck detection
+ * (D-09), the iteration cap (D-24) and where a resumed run starts (D-114, D-116).
+ *
+ * What a step *does* (states, audit events, env_error retries, restore, VERIFYING_FINDINGS, parse retry…)
+ * is the host's business and tied to the step kind (D-121d); the interpreter only decides which step runs
+ * next. It never imports the orchestrator (D-120): everything it needs comes in through `FlowHost`.
+ */
+import type { GateRef, GateStage } from '../gates/types.js';
+import type { EndReason, Finding, ReviewResult } from '../types.js';
+import type { DiffResult } from '../workspace/types.js';
+import type { ApprovalStep, FlowDefinition, FlowStep, GateStep, ImplementStep, PlanStep, PrStep, ReviewStep } from './schema.js';
+import { ON_FAIL_FAIL } from './schema.js';
+import { gateStepStage, internalGateOf, isWriteStep, onFailTarget } from './validate.js';
+
+/** How a task ends when a step asks for it. */
+export interface StepEnd {
+  state: 'FAILED' | 'STOPPED';
+  reason: EndReason;
+  detail?: string;
+}
+
+/**
+ * A failed step. `next` says what the failure means, never which step runs:
+ *  - `on_fail`: an ordinary failure with findings. A gate/review step follows its `on_fail` (a step id, or
+ *    `fail` = the task ends FAILED `step_failed`); a writing step that changed nothing (D-84) is entered again.
+ *    Either way the round failed: stuck (D-09) and the iteration cap (D-24) are checked first.
+ *  - `plan`: re-run the plan step with `feedback` (a rejected plan); not a round (D-24).
+ *  - `end`: the task ends with `end`.
+ */
+export interface StepFail {
+  ok: false;
+  findings: Finding[];
+  next: 'on_fail' | 'plan' | 'end';
+  end?: StepEnd;
+  feedback?: string;
+  /** Review findings left open for the next VERIFYING_FINDINGS (D-25); undefined = unchanged. */
+  openReviewFindings?: Finding[];
+}
+
+/** Result of a step function: pass (with the step's output) or a typed failure. */
+export type StepResult<T extends object = object> = ({ ok: true } & T) | StepFail;
+
+/** The round's committed diff: the full result for gates, the capped patch for prompts and the Decider. */
+export interface RoundDiff {
+  diff: DiffResult;
+  patch: string;
+}
+
+/**
+ * The step functions the interpreter calls, one per step kind, plus the three things it cannot do itself.
+ * Implemented by the TaskRunner. A step may also end the task on its own by throwing (agent errors, stop,
+ * env_error retries used up…); the interpreter lets that through.
+ */
+export interface FlowHost {
+  /** Rounds started so far (one per entry into a writing step, D-121a). */
+  iteration(): number;
+  /** Order-independent identity of a finding set (D-09). */
+  findingSetKey(findings: readonly Finding[]): string;
+  /** End the task; does not return. */
+  end(end: StepEnd): never;
+
+  /** Planner turn; the following `plan` gate step is an ordinary gate step. */
+  plan(step: PlanStep, input: { feedback?: string }): Promise<StepResult<{ plan: string }>>;
+  approval(step: ApprovalStep): Promise<StepResult>;
+  /** One round: implementer turn, commit, the round's diff. `alreadyEntered`: a resume already moved the task into the step's state. */
+  implement(step: ImplementStep, input: { plan: string; findings: Finding[]; note?: string; alreadyEntered: boolean }): Promise<StepResult<RoundDiff>>;
+  /** The committed diff without an implementer turn (resume into REVIEWING, `reviewOnly`). */
+  roundDiff(reviewOnly: boolean): Promise<StepResult<RoundDiff>>;
+  /** `gates` is set only when the step's list is not the stage's default set (see `stepGateList`). */
+  gate(step: GateStep, input: { stage: GateStage; gates?: readonly GateRef[]; plan: string; diff?: DiffResult; review?: ReviewResult }): Promise<StepResult>;
+  review(step: ReviewStep, input: { plan: string; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>>;
+  pr(step: PrStep, input: { plan: string }): Promise<StepResult>;
+}
+
+/** Where a resumed run starts (D-114, D-116). */
+export type FlowResume =
+  /** At the first review step after the last writing step, on the committed diff as it is. */
+  | { at: 'REVIEWING'; note?: string }
+  /**
+   * At a writing step (`stepId`, default the last one) whose state the task is already in, with the findings
+   * of the last failed round. Stuck detection starts fresh: the first round after a resume is never compared
+   * with the one before it.
+   */
+  | { at: 'IMPLEMENTING'; stepId?: string; findings: Finding[]; openReviewFindings: Finding[]; note?: string };
+
+export interface FlowRunInput {
+  flow: FlowDefinition;
+  /** Rounds allowed for the whole task (D-121a); already resolved by the host (task → flow → gates.yaml → settings). */
+  maxIterations: number;
+  /** The stored plan of a resumed run; a fresh run gets it from its plan step ('' when the flow has none). */
+  plan?: string;
+  resume?: FlowResume;
+}
+
+/** Default gate set of a stage, as the GateRunner runs it without a list (g1 also runs the skill's extraGates). */
+const STAGE_DEFAULT_GATES: Partial<Record<GateStage, readonly string[]>> = { g1: ['integrity', 'quick'], g2: ['full'] };
+
+/**
+ * The gate list a gate step hands to the GateRunner, or undefined when the runner's stage behaviour applies:
+ * an internal gate (`plan`, `verdict`, `diff-size`), or a list that is exactly the stage's default set in any
+ * order (g1: `quick` + `integrity`; g2: `full`). `standard` only has such steps, so it runs by stage as before.
+ */
+export function stepGateList(step: GateStep): readonly GateRef[] | undefined {
+  if (internalGateOf(step)) return undefined;
+  const dflt = STAGE_DEFAULT_GATES[gateStepStage(step)];
+  const names = step.gates.map((g) => (typeof g === 'string' ? g : undefined));
+  if (dflt && names.length === dflt.length && dflt.every((n) => names.includes(n))) return undefined;
+  return step.gates;
+}
+
+/** Index of the step a resumed run starts at, or a message why the flow has none. */
+function resumeIndex(steps: readonly FlowStep[], resume: FlowResume): number | string {
+  const lastWrite = steps.findLastIndex(isWriteStep);
+  if (resume.at === 'REVIEWING') {
+    const i = steps.findIndex((s, idx) => s.kind === 'review' && idx > lastWrite);
+    return i >= 0 ? i : 'the flow has no review step after its last implement step';
+  }
+  if (resume.stepId !== undefined) {
+    const i = steps.findIndex((s) => s.id === resume.stepId && isWriteStep(s));
+    return i >= 0 ? i : `the flow has no implement step "${resume.stepId}"`;
+  }
+  return lastWrite >= 0 ? lastWrite : 'the flow has no implement step';
+}
+
+/**
+ * Run `flow` to its end (the last step passed) or until the host ends the task. Resolves when the flow is done;
+ * every other outcome leaves through `host.end` or an error thrown by a step.
+ */
+export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void> {
+  const { flow, maxIterations, resume } = input;
+  const steps = flow.steps;
+  const indexOf = (id: string) => steps.findIndex((s) => s.id === id);
+  const internal = (detail: string): never => host.end({ state: 'FAILED', reason: 'internal_error', detail: `flow "${flow.name}": ${detail}` });
+
+  let plan = input.plan ?? '';
+  let feedback: string | undefined; // for the next plan step (a rejected plan)
+  let round: RoundDiff | undefined; // diff of the current round
+  let review: ReviewResult | undefined; // review of the current round
+  let findings: Finding[] = []; // for the next writing step
+  let openReviewFindings: Finding[] = [];
+  // D-09 / D-121a: the previous failed round, keyed by the step its failure went back to. Two failed rounds in
+  // a row that go back to the same step with the same finding set are stuck. In `standard` every failure goes
+  // back to `implement`, which is the former "two failed rounds in a row" rule.
+  let lastFail: { target: string; key: string } | undefined;
+  let note = resume?.note; // first writing step after a resume only (D-116)
+  let alreadyEntered = false;
+  let pc = 0;
+
+  if (resume) {
+    const at = resumeIndex(steps, resume);
+    if (typeof at === 'string') return internal(`cannot resume into ${resume.at}: ${at}`);
+    pc = at;
+    if (resume.at === 'REVIEWING') {
+      const diff = await host.roundDiff(true);
+      if (!diff.ok) return host.end(diff.end ?? { state: 'FAILED', reason: 'workspace_error', detail: 'cannot resume into REVIEWING: the task branch has no changes' });
+      round = diff;
+    } else {
+      alreadyEntered = true;
+      findings = resume.findings;
+      openReviewFindings = resume.openReviewFindings;
+    }
+  }
+
+  while (pc < steps.length) {
+    const step = steps[pc]!;
+    let result: StepResult;
+    switch (step.kind) {
+      case 'plan': {
+        const r = await host.plan(step, { ...(feedback !== undefined ? { feedback } : {}) });
+        if (r.ok) plan = r.plan;
+        result = r;
+        break;
+      }
+      case 'approval':
+        result = await host.approval(step);
+        break;
+      case 'implement': {
+        const guidance = note;
+        note = undefined;
+        const r = await host.implement(step, { plan, findings, ...(guidance !== undefined ? { note: guidance } : {}), alreadyEntered });
+        alreadyEntered = false;
+        findings = []; // consumed: a later writing step only gets findings of a failure after this one
+        review = undefined;
+        if (r.ok) round = r;
+        result = r;
+        break;
+      }
+      case 'gate': {
+        const gates = stepGateList(step);
+        result = await host.gate(step, {
+          stage: gateStepStage(step),
+          ...(gates ? { gates } : {}),
+          plan,
+          ...(round ? { diff: round.diff } : {}),
+          ...(review ? { review } : {}),
+        });
+        break;
+      }
+      case 'review': {
+        if (!round) return internal(`review step "${step.id}" has no diff to review`);
+        const r = await host.review(step, { plan, patch: round.patch, openReviewFindings });
+        if (r.ok) review = r.review;
+        result = r;
+        break;
+      }
+      case 'pr':
+        result = await host.pr(step, { plan });
+        break;
+    }
+    if (result.ok) {
+      pc++;
+      continue;
+    }
+
+    if (result.next === 'end') return host.end(result.end ?? { state: 'FAILED', reason: 'internal_error', detail: `step "${step.id}" failed without an end` });
+    if (result.next === 'plan') {
+      const planAt = steps.findIndex((s) => s.kind === 'plan');
+      if (planAt < 0) return internal(`step "${step.id}" asked to re-plan but the flow has no plan step`);
+      feedback = result.feedback;
+      pc = planAt;
+      continue;
+    }
+
+    // An ordinary failure: the round failed. A writing step is entered again; other steps follow on_fail.
+    if (result.openReviewFindings) openReviewFindings = result.openReviewFindings;
+    const target = isWriteStep(step) ? step.id : onFailTarget(step);
+    if (target === ON_FAIL_FAIL) {
+      const detail = result.findings.map((f) => f.message).join('; ');
+      return host.end({ state: 'FAILED', reason: 'step_failed', detail: `step "${step.id}" failed${detail ? `: ${detail}` : ''}` });
+    }
+    const back = indexOf(target);
+    if (back < 0 || back > pc) return internal(`on_fail of step "${step.id}" points to "${target}", which is not an earlier step`);
+    // D-24: stuck first, then the cap.
+    const key = host.findingSetKey(result.findings);
+    const iteration = host.iteration();
+    if (lastFail && lastFail.target === target && lastFail.key === key) {
+      return host.end({ state: 'FAILED', reason: 'stuck', detail: `same findings in iterations ${iteration - 1} and ${iteration}` });
+    }
+    if (iteration >= maxIterations) return host.end({ state: 'FAILED', reason: 'max_iterations', detail: `max_iterations=${maxIterations} reached` });
+    lastFail = { target, key };
+    findings = result.findings;
+    pc = back;
+  }
+}

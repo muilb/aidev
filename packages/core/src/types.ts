@@ -75,6 +75,8 @@ export const END_REASONS = [
   'review_parse_error',
   'gate_env_error',
   'plan_gate_failed',
+  /** A flow gate/review step with `on_fail: fail` failed (B-051); never reached by the `standard` flow. */
+  'step_failed',
   'interrupted',
   /** Invalid `.aidev/gates.yaml` or skill (D-87). */
   'config_error',

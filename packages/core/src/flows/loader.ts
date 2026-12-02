@@ -69,6 +69,20 @@ export interface LoadFlowsOptions extends ValidateFlowOptions {
   builtinDir?: string;
 }
 
+const builtinCache = new Map<string, Promise<[string, LoadedFlow | FlowLoadError][]>>();
+
+async function readFlowDir(dir: string, source: FlowSource, opts: ValidateFlowOptions): Promise<[string, LoadedFlow | FlowLoadError][]> {
+  const out: [string, LoadedFlow | FlowLoadError][] = [];
+  for (const file of await listYaml(dir)) {
+    const name = basename(file, extname(file));
+    const r = parseFlowYaml(await readFile(file, 'utf8'), file, opts);
+    const issues = [...r.issues];
+    if (r.flow && r.flow.name !== name) issues.push({ file, path: 'name', message: `name "${r.flow.name}" must match the file name "${name}"` });
+    out.push([name, r.flow && issues.length === 0 ? { ...r.flow, source, file } : { name, source, file, issues }]);
+  }
+  return out;
+}
+
 /**
  * Load every flow. A file's flow name is its file stem and must equal its `name` field. When the
  * winning (highest-priority) file of a name is invalid, the name is reported in `errors` and left
@@ -82,13 +96,19 @@ export async function loadFlows(opts: LoadFlowsOptions = {}): Promise<FlowLoadRe
   if (opts.repoPath) dirs.push({ dir: projectFlowsDir(opts.repoPath), source: 'project' });
   const winners = new Map<string, LoadedFlow | FlowLoadError>();
   for (const { dir, source } of dirs) {
-    for (const file of await listYaml(dir)) {
-      const name = basename(file, extname(file));
-      const r = parseFlowYaml(await readFile(file, 'utf8'), file, opts);
-      const issues = [...r.issues];
-      if (r.flow && r.flow.name !== name) issues.push({ file, path: 'name', message: `name "${r.flow.name}" must match the file name "${name}"` });
-      winners.set(name, r.flow && issues.length === 0 ? { ...r.flow, source, file } : { name, source, file, issues });
+    // The package's own flows never change while the process runs: read and validate them once (every task
+    // start loads its flow, B-051). A `builtinDir` override (tests) is always read.
+    const cached = source === 'builtin' && opts.builtinDir === undefined;
+    const key = `${dir}\0${opts.allowFlowsWithoutReview === true}`;
+    let entries = cached ? builtinCache.get(key) : undefined;
+    if (!entries) {
+      entries = readFlowDir(dir, source, opts);
+      if (cached) {
+        builtinCache.set(key, entries);
+        entries.catch(() => builtinCache.delete(key)); // a read error is not remembered
+      }
     }
+    for (const [name, v] of await entries) winners.set(name, v);
   }
   const flows: LoadedFlow[] = [];
   const errors: FlowLoadError[] = [];

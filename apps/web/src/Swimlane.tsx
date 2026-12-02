@@ -1,4 +1,4 @@
-import { JEV_THRESHOLD, buildSwimlane, cellText, jevText, type SwimEvent, type SwimStep } from './lib/swimlane';
+import { JEV_THRESHOLD, buildSwimlane, cellText, jevText, votesText, type SwimEvent, type SwimStep } from './lib/swimlane';
 
 /** B-071: the swimlane of one session (Live board and the Flow tab of Session detail). Pure render of `buildSwimlane`. */
 export function Swimlane({ steps, events, handoff, taskId }: { steps: readonly SwimStep[]; events: readonly SwimEvent[]; handoff?: string | null; taskId?: string }) {
@@ -36,6 +36,11 @@ export function Swimlane({ steps, events, handoff, taskId }: { steps: readonly S
                     title={c.detail}
                   >
                     {c.status === 'none' ? null : r.kind === 'jev' ? <span className="small">{c.detail}</span> : cellText(c)}
+                    {c.votes && c.status !== 'none' && (
+                      <div className="small muted swim-votes" data-testid="swimlane-votes" data-merge={c.merge}>
+                        {votesText(c.votes) || 'no votes yet'} · {c.merge}
+                      </div>
+                    )}
                   </td>
                 ))}
               </tr>

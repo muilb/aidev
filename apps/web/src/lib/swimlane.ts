@@ -16,6 +16,9 @@ export interface SwimStep {
   on_fail?: string;
   point?: string;
   agent?: string;
+  /** B-070: review step with several reviewers (B-067) and its merge rule. */
+  agents?: string[];
+  merge?: string;
 }
 
 /** An audit event as `GET /api/tasks/:id/history` (full payload) or the board (reduced payload, `reduceAuditEvent`) returns it. */
@@ -41,6 +44,17 @@ export interface SwimCell {
   next: boolean;
   /** Provider that ran it (agent cells), or "N call(s)" for the jev row. */
   detail?: string;
+  /**
+   * B-070: a review step with several reviewers is ONE cell (row `reviewers`) whose status is the merged verdict; the
+   * reviewers' votes (`review` events with `vote`, then `review_merged.verdicts`) and the merge rule are details of that cell.
+   */
+  votes?: SwimVote[];
+  merge?: string;
+}
+
+export interface SwimVote {
+  agent: string;
+  verdict: 'pass' | 'fail' | 'error';
 }
 
 export interface SwimRow {
@@ -95,8 +109,9 @@ export function swimGateStage(step: Pick<SwimStep, 'kind' | 'stage' | 'gates'>):
 }
 
 /** The row a step belongs to by default: its named agent, else the role of its kind. */
-export function defaultRowKey(step: Pick<SwimStep, 'kind' | 'agent'>): string {
+export function defaultRowKey(step: Pick<SwimStep, 'kind' | 'agent'> & { agents?: string[] }): string {
   if (step.kind === 'gate' || step.kind === 'approval' || step.kind === 'pr') return 'orchestrator';
+  if (step.kind === 'review' && step.agents && step.agents.length > 0) return 'reviewers';
   if (step.agent) return step.agent;
   return step.kind === 'review' ? 'reviewer' : 'implementer';
 }
@@ -115,6 +130,9 @@ interface Work {
   resultOk: boolean;
   detail?: string;
   row: string;
+  /** B-070: votes of the current round of a multi-reviewer review step. */
+  votes: SwimVote[];
+  voteIter: number;
 }
 
 /** A gate_results payload passed: reduced form has `status`, the full one lists `results`. */
@@ -127,7 +145,7 @@ const isJev = (src: unknown) => src === 'jev';
 
 export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimEvent[]): Swimlane {
   const n = steps.length;
-  const work: Work[] = steps.map((s) => ({ status: 'pending', prev: 'pending', loops: 0, runs: 0, loopIter: -1, resultKey: '', resultOk: true, row: defaultRowKey(s) }));
+  const work: Work[] = steps.map((s) => ({ status: 'pending', prev: 'pending', loops: 0, runs: 0, loopIter: -1, resultKey: '', resultOk: true, row: defaultRowKey(s), votes: [], voteIter: -1 }));
   let cur = -1;
   let base = 0;
   let terminal = false;
@@ -232,7 +250,7 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
         if (cur >= 0 && typeof d.providerId === 'string') {
           const w = work[cur]!;
           w.detail = d.providerId;
-          if (typeof d.agent === 'string' && d.agent && !steps[cur]!.agent) w.row = d.agent;
+          if (typeof d.agent === 'string' && d.agent && !steps[cur]!.agent && !steps[cur]!.agents) w.row = d.agent;
         }
         break;
       }
@@ -247,11 +265,35 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
         const idx = seek((s) => s.kind === 'review');
         if (idx < 0) break;
         if (cur !== idx) enter(idx);
+        if (d.vote) {
+          // One reviewer's vote of a merged review (B-067): it decides nothing alone, `review_merged` carries the result.
+          const w = work[idx]!;
+          const iteration = Number(d.iteration ?? 0);
+          if (w.voteIter !== iteration) w.votes = [];
+          w.voteIter = iteration;
+          const verdict: SwimVote['verdict'] = d.parseError ? 'error' : (d.verdict ?? d.review?.verdict) === 'pass' ? 'pass' : 'fail';
+          w.votes = [...w.votes.filter((v) => v.agent !== d.agent), { agent: String(d.agent ?? '?'), verdict }];
+          break;
+        }
         const ok = !d.parseError && (d.verdict ?? d.review?.verdict) === 'pass';
         if (typeof d.providerId === 'string') work[idx]!.detail = d.providerId;
         // A failing verdict is carried to the verdict gate (G3), which sends the flow back: the loop is counted there.
         const defer = !ok && steps.some((s, i) => i > idx && swimGateStage(s) === 'g3');
         result(idx, ok, Number(d.iteration ?? 0), Number(d.attempt ?? 1), defer);
+        break;
+      }
+      case 'review_merged': {
+        const idx = seek((s) => s.id === d.step && s.kind === 'review') >= 0 ? seek((s) => s.id === d.step && s.kind === 'review') : seek((s) => s.kind === 'review');
+        if (idx < 0) break;
+        if (cur !== idx) enter(idx);
+        const w = work[idx]!;
+        if (Array.isArray(d.verdicts)) {
+          w.votes = d.verdicts.map((v: { agent?: string; verdict?: string }) => ({ agent: String(v.agent ?? '?'), verdict: v.verdict === 'pass' ? 'pass' : v.verdict === 'fail' ? 'fail' : 'error' }));
+          w.voteIter = Number(d.iteration ?? 0);
+        }
+        const ok = d.verdict === 'pass' && !d.error;
+        const defer = !ok && steps.some((s, i) => i > idx && swimGateStage(s) === 'g3');
+        result(idx, ok, Number(d.iteration ?? 0), 1, defer);
         break;
       }
       case 'awaiting_approval': {
@@ -377,7 +419,12 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
 
 function cell(s: SwimStep, w: Work, next: boolean): SwimCell {
   const status: CellStatus = next && w.status === 'pending' ? 'next' : w.status;
-  return { stepId: s.id, status, loops: w.loops, runs: w.runs, next, ...(w.detail ? { detail: w.detail } : {}) };
+  return { stepId: s.id, status, loops: w.loops, runs: w.runs, next, ...(w.detail ? { detail: w.detail } : {}), ...(s.agents && s.agents.length > 0 ? { votes: w.votes, merge: s.merge ?? 'all-pass' } : {}) };
+}
+
+/** B-070: the votes of a merged review as one line: "security ✓ · perf ✕ · lint !" (`!` = the reviewer failed). Empty when there are none. */
+export function votesText(votes: readonly SwimVote[] | undefined): string {
+  return (votes ?? []).map((v) => `${v.agent} ${v.verdict === 'pass' ? '✓' : v.verdict === 'fail' ? '✕' : '!'}`).join(' · ');
 }
 
 /** Short text of one cell: "●", "✓", "✕ ↺2", "✓ ↺1" (passed after looping), "◔ needs you", "next", "–". */

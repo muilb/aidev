@@ -48,6 +48,10 @@ export type TimelineItem =
   | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
+  /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
+  | (Base & { kind: 'guard'; step: string; agent?: string; guard: string; findings: FindingView[] })
+  /** B-070: the files the `repro` step wrote are now locked against the `fix` step (D-149). */
+  | (Base & { kind: 'repro_locked'; files: string[] })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
   | (Base & {
       kind: 'review';
@@ -210,6 +214,10 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       });
     case 'workspace_restored':
       return addItem(m, it, { ...base, kind: 'restored', stage: d.stage, discarded: (d.discarded ?? []) as string[] });
+    case 'step_guard_failed':
+      return addItem(m, it, { ...base, kind: 'guard', step: String(d.step ?? ''), ...(typeof d.agent === 'string' ? { agent: d.agent } : {}), guard: String(d.guard ?? ''), findings: findings(d.findings) });
+    case 'repro_files_locked':
+      return addItem(m, it, { ...base, kind: 'repro_locked', files: Array.isArray(d.files) ? (d.files as unknown[]).map(String) : [] });
     case 'decider_error':
       return addItem(m, it, { ...base, kind: 'info', title: `Decider error (${d.call}), fallback used`, detail: d.error });
     case 'finding_check':
@@ -269,6 +277,13 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
 export function applyEvents(model: TimelineModel, events: WireEvent[]): TimelineModel {
   return events.reduce(applyEvent, model);
 }
+
+/** Why a guard failed, in words (D-149). */
+export const GUARD_LABEL: Record<string, string> = {
+  read_only: 'a read-only agent changed files',
+  agent_scope: 'the agent wrote outside its allow_write',
+  repro_lock: 'the fix changed the locked reproduction files',
+};
 
 /** All diff items, newest last. */
 export function latestDiff(model: TimelineModel): Extract<TimelineItem, { kind: 'diff' }> | undefined {
@@ -438,7 +453,7 @@ export function currentModel(model: TimelineModel): string | undefined {
 
 export type CompactSegment = { kind: 'item'; item: TimelineItem } | { kind: 'notes'; id: number; items: TimelineItem[] };
 
-const NOTE_KINDS = new Set<TimelineItem['kind']>(['info', 'state', 'restored', 'finding_check']);
+const NOTE_KINDS = new Set<TimelineItem['kind']>(['info', 'state', 'restored', 'repro_locked', 'finding_check']);
 
 /** Fold runs of low-signal notes (state changes, info lines) into one collapsible segment. */
 export function compactItems(items: TimelineItem[]): CompactSegment[] {

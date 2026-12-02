@@ -4,7 +4,8 @@ import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
 import { api } from '../lib/api';
 import { parseBudgetCap } from '../lib/budget';
-import { agentFormDirty, changedAgentDefaults, EFFORT_OPTIONS, PROVIDER_LABEL, reviewerSourceNote, toAgentForm, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
+import { agentFormDirty, changedAgentDefaults, EFFORT_OPTIONS, PROVIDER_IDS, PROVIDER_LABEL, providersFor, reviewerSourceNote, toAgentForm, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
+import { authView, LOGIN_COMMAND } from '../lib/authStatus';
 import { checkAllLabel, checkAllWarning, checkedText, modelKey, modelsFor, STATUS_LABEL, STATUS_TONE, toggledEnabled, validateNewModel } from '../lib/models';
 import type { AuthStatus, ModelView, SettingsData } from '../lib/types';
 
@@ -17,7 +18,7 @@ function AgentFields({ role, form, onChange, note, models }: { role: 'implemente
         <label>
           <span>Provider</span>
           <select data-testid={`agent-${role}-provider`} value={form.provider} onChange={(e) => onChange(withProvider(form, e.target.value as ProviderId))}>
-            {(Object.keys(PROVIDER_LABEL) as ProviderId[]).map((p) => (
+            {providersFor(role).map((p) => (
               <option key={p} value={p}>
                 {PROVIDER_LABEL[p]}
               </option>
@@ -151,7 +152,7 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
         Unreachable models are blocked before a session starts.
       </p>
       <div className="card stack">
-        {(['claude', 'codex'] as const).map((provider) => (
+        {PROVIDER_IDS.map((provider) => (
           <div key={provider} data-testid={`models-${provider}`}>
             <h3>{PROVIDER_LABEL[provider]}</h3>
             <table className="table models-table">
@@ -225,7 +226,7 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
           <label>
             <span>Provider</span>
             <select data-testid="model-add-provider" value={newProvider} onChange={(e) => setNewProvider(e.target.value as ProviderId)}>
-              {(Object.keys(PROVIDER_LABEL) as ProviderId[]).map((p) => (
+              {PROVIDER_IDS.map((p) => (
                 <option key={p} value={p}>
                   {PROVIDER_LABEL[p]}
                 </option>
@@ -252,37 +253,41 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
   );
 }
 
-const AUTH_LABEL: Record<AuthStatus['status'], string> = { ok: 'Logged in', missing: 'Not logged in', unknown: 'Cannot verify' };
-
-function AuthCard({ title, status, loading, login, notNeeded }: { title: string; status?: AuthStatus; loading: boolean; login: string; notNeeded?: string }) {
-  const s = status?.status;
+function AuthCard({ title, provider, status, loading, notNeeded }: { title: string; provider: ProviderId; status?: AuthStatus; loading: boolean; notNeeded?: string }) {
+  const id = title.toLowerCase();
   if (notNeeded) {
     return (
-      <div className="card auth-card" data-testid={`auth-${title.toLowerCase()}`} data-status="not-needed">
+      <div className="card auth-card" data-testid={`auth-${id}`} data-status="not-needed">
         <div className="row">
           <h3 className="grow">{title}</h3>
-          <span className="badge tone-idle" data-testid={`auth-${title.toLowerCase()}-status`}>
+          <span className="badge tone-idle" data-testid={`auth-${id}-status`}>
             Not needed
           </span>
         </div>
-        <p className="muted small" data-testid={`auth-${title.toLowerCase()}-detail`}>
+        <p className="muted small" data-testid={`auth-${id}-detail`}>
           {notNeeded}
         </p>
       </div>
     );
   }
+  const v = authView(provider, status?.status, loading);
   return (
-    <div className="card auth-card" data-testid={`auth-${title.toLowerCase()}`} data-status={s ?? 'loading'}>
+    <div className="card auth-card" data-testid={`auth-${id}`} data-status={status?.status ?? 'loading'}>
       <div className="row">
         <h3 className="grow">{title}</h3>
-        <span className={`badge tone-${s === 'ok' ? 'ok' : s === 'missing' ? 'bad' : 'wait'}`} data-testid={`auth-${title.toLowerCase()}-status`}>
-          {loading ? 'Checking…' : s ? AUTH_LABEL[s] : 'Unknown'}
+        <span className={`badge tone-${v.tone}`} data-testid={`auth-${id}-status`}>
+          {v.label}
         </span>
       </div>
-      <p className="muted small" data-testid={`auth-${title.toLowerCase()}-detail`}>
+      <p className="muted small" data-testid={`auth-${id}-detail`}>
         {status?.detail ?? (loading ? '' : 'No information.')}
       </p>
-      {s !== 'ok' && !loading && <p className="small">To log in, run <code>{login}</code> in a terminal.</p>}
+      {v.note && (
+        <p className="muted small" data-testid={`auth-${id}-note`}>
+          {v.note}
+        </p>
+      )}
+      {v.showLogin && <p className="small">To log in, run <code>{LOGIN_COMMAND[provider]}</code> in a terminal.</p>}
     </div>
   );
 }
@@ -293,7 +298,7 @@ export function SettingsPage() {
   const models = useLoad(() => api.models());
   const meta = useMeta();
   const reviewer = meta.data?.reviewer;
-  const REVIEWER_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude', fake: 'Fake (scripted)' };
+  const REVIEWER_LABEL: Record<string, string> = { ...PROVIDER_LABEL, fake: 'Fake (scripted)' };
   const [maxIter, setMaxIter] = useState('5');
   const [budgetCap, setBudgetCap] = useState('');
   const [deny, setDeny] = useState('');
@@ -343,16 +348,17 @@ export function SettingsPage() {
   return (
     <Page title="Settings">
       <h2 className="section-title">Sign-in status</h2>
-      <p className="hint">aidev uses the sign-in of the Claude Code and Codex command-line tools. It never stores or forwards tokens.</p>
+      <p className="hint">aidev uses the sign-in of the Claude Code, Codex and GitHub Copilot command-line tools (Copilot only reviews, read-only). It never stores or forwards tokens.</p>
       <div className="grid-2">
-        <AuthCard title="Claude" status={auth.data?.claude} loading={auth.loading} login="claude" />
+        <AuthCard title="Claude" provider="claude" status={auth.data?.claude} loading={auth.loading} />
         <AuthCard
           title="Codex"
+          provider="codex"
           status={auth.data?.codex}
           loading={auth.loading}
-          login="codex login"
           notNeeded={reviewer === 'claude' ? 'Not needed: Claude is the reviewer (AIDEV_REVIEWER=claude).' : undefined}
         />
+        <AuthCard title="Copilot" provider="copilot" status={auth.data?.copilot} loading={auth.loading} />
       </div>
       <p className="small" data-testid="active-reviewer">
         Reviewer: <strong>{reviewer ? REVIEWER_LABEL[reviewer] ?? reviewer : '…'}</strong>

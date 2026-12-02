@@ -10,6 +10,12 @@ import {
   gateRefName,
   gatesFromText,
   gatesToText,
+  agentOptions,
+  hasAgentField,
+  REVIEW_MERGES,
+  setReviewMerge,
+  setStepAgent,
+  toggleReviewAgent,
   moveStep,
   needsNoReviewSwitch,
   onFailOptions,
@@ -20,7 +26,9 @@ import {
   type FlowStepFull,
   type FlowStepKind,
   type IssueMap,
+  type ReviewMerge,
 } from '../lib/flow';
+import { MERGE_LABEL } from '../lib/agents';
 
 /** A text field that holds a list; keeps what is typed (a trailing comma) while the list itself is what the flow stores. */
 function ListInput<T>({ testid, value, toText, fromText, onChange, placeholder }: { testid: string; value: T | undefined; toText: (v: T | undefined) => string; fromText: (t: string) => T; onChange: (v: T) => void; placeholder?: string }) {
@@ -49,7 +57,7 @@ function ListInput<T>({ testid, value, toText, fromText, onChange, placeholder }
 const globsToText = (g: string[] | undefined) => (g ?? []).join(', ');
 const globsFromText = (t: string) => t.split(',').map((x) => x.trim()).filter(Boolean);
 
-function StepRow({ flow, index, issues, onChange }: { flow: FlowDraft; index: number; issues: string[]; onChange: (f: FlowDraft) => void }) {
+function StepRow({ flow, index, issues, onChange, roster }: { flow: FlowDraft; index: number; issues: string[]; onChange: (f: FlowDraft) => void; roster: readonly string[] }) {
   const s = flow.steps[index]!;
   const patch = (p: Partial<FlowStepFull>) => onChange(patchStep(flow, index, p));
   const internal = s.kind === 'gate' ? (s.gates ?? []).map(gateRefName).find((n) => Object.hasOwn(INTERNAL_GATE_STAGE, n)) : undefined;
@@ -121,6 +129,49 @@ function StepRow({ flow, index, issues, onChange }: { flow: FlowDraft; index: nu
           </select>
         </label>
       )}
+      {hasAgentField(s.kind) && (
+        <label className="narrow">
+          <span>Agent</span>
+          <select data-testid="flow-edit-agent" value={s.agent ?? ''} onChange={(e) => onChange(setStepAgent(flow, index, e.target.value || undefined))}>
+            <option value="">{s.kind === 'review' ? (s.agents ? '(several reviewers below)' : 'default reviewer') : 'default implementer'}</option>
+            {agentOptions(roster, s.agent ? [s.agent] : []).map((o) => (
+              <option key={o.name} value={o.name}>
+                {o.name}
+                {o.known ? '' : ' (not in roster)'}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {s.kind === 'review' && (
+        <fieldset className="stack" data-testid="flow-edit-reviewers">
+          <legend>Several reviewers (instead of one agent)</legend>
+          <div className="row" style={{ flexWrap: 'wrap' }}>
+            {agentOptions(roster, s.agents ?? []).map((o) => (
+              <label key={o.name} className="check">
+                <input type="checkbox" data-testid="flow-edit-reviewer" data-agent={o.name} checked={(s.agents ?? []).includes(o.name)} onChange={(e) => onChange(toggleReviewAgent(flow, index, o.name, e.target.checked))} />
+                <span>
+                  {o.name}
+                  {o.known ? '' : ' (not in roster)'}
+                </span>
+              </label>
+            ))}
+          </div>
+          {s.agents && (
+            <label className="narrow">
+              <span>Merge</span>
+              <select data-testid="flow-edit-merge" value={s.merge ?? ''} onChange={(e) => onChange(setReviewMerge(flow, index, (e.target.value || undefined) as ReviewMerge | undefined))}>
+                <option value="">all-pass ({MERGE_LABEL['all-pass']})</option>
+                {REVIEW_MERGES.filter((m) => m !== 'all-pass').map((m) => (
+                  <option key={m} value={m}>
+                    {m} ({MERGE_LABEL[m]})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </fieldset>
+      )}
       {isWriteKind(s.kind) && (
         <div className="stack">
           <label>
@@ -152,10 +203,12 @@ export interface FlowEditorProps {
   allowNoReview: boolean;
   saveNote?: { ok: boolean; text: string };
   saving: boolean;
+  /** Agent names of the roster (B-070) the agent pickers offer. */
+  roster?: readonly string[];
 }
 
 /** Edit a copy of a flow (B-056): steps up/down/add/remove, gates, on_fail, approvals. All the rules live in lib/flow.ts. */
-export function FlowEditor({ flow, onChange, onDiscard, onSave, issues, allowNoReview, saveNote, saving }: FlowEditorProps) {
+export function FlowEditor({ flow, onChange, onDiscard, onSave, issues, allowNoReview, saveNote, saving, roster = [] }: FlowEditorProps) {
   const [kind, setKind] = useState<FlowStepKind>('gate');
   const hasReview = flow.steps.some((s) => s.kind === 'review');
   const noReviewBlocked = needsNoReviewSwitch(flow, allowNoReview);
@@ -211,7 +264,7 @@ export function FlowEditor({ flow, onChange, onDiscard, onSave, issues, allowNoR
 
       <ol className="stack plain" data-testid="flow-edit-steps">
         {flow.steps.map((s, i) => (
-          <StepRow key={`${i}`} flow={flow} index={i} issues={issues.byStep.get(i) ?? []} onChange={onChange} />
+          <StepRow key={`${i}`} flow={flow} index={i} issues={issues.byStep.get(i) ?? []} onChange={onChange} roster={roster} />
         ))}
       </ol>
       {issues.general.length > 0 && (

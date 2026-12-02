@@ -15,3 +15,15 @@ describe('reduceAuditEvent (B-071)', () => {
     expect(reduceAuditEvent('diff', { diff: { patch: 'big' } })).toBeNull();
   });
 });
+
+describe('reduceAuditEvent, several reviewers (B-070)', () => {
+  it('keeps the reviewer and vote of a review event', () => {
+    expect(reduceAuditEvent('review', { iteration: 1, attempt: 1, providerId: 'copilot', agent: 'sec', vote: true, review: { verdict: 'pass', findings: [] } })).toEqual({ iteration: 1, attempt: 1, providerId: 'copilot', verdict: 'pass', parseError: false, agent: 'sec', vote: true });
+  });
+
+  it('reduces review_merged to the step, rule, verdicts (no findings or error text)', () => {
+    expect(
+      reduceAuditEvent('review_merged', { iteration: 2, step: 'review', merge: 'majority', verdict: 'fail', verdicts: [{ agent: 'a', providerId: 'x', verdict: 'pass', error: 'e' }, { agent: 'b', verdict: 'error', error: 'boom' }], findings: [{ message: 'long' }], error: 'b failed' }),
+    ).toEqual({ iteration: 2, step: 'review', merge: 'majority', verdict: 'fail', verdicts: [{ agent: 'a', verdict: 'pass' }, { agent: 'b', verdict: 'error' }], error: true });
+  });
+});

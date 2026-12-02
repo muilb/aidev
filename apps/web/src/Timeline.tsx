@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
-import { compactItems, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
+import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
 import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
@@ -348,6 +348,32 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
             {item.results.length === 0 && <div className="muted small">No gates configured for this stage.</div>}
           </div>
         </Card>
+      );
+    case 'guard':
+      return (
+        <Card kind="guard" tone="bad" ts={item.ts} title={<>Guard failed on {item.step}{item.agent ? ` (@${item.agent})` : ''}</>}>
+          <div data-testid="step-guard" data-guard={item.guard} data-step={item.step}>
+            <p className="small">
+              <span className="chip" data-testid="step-guard-name">{item.guard}</span> {GUARD_LABEL[item.guard] ?? item.guard}. The turn&apos;s changes were discarded.
+            </p>
+            <ul className="plain mono small" data-testid="step-guard-files">
+              {item.findings.map((f, i) => (
+                <li key={i}>{f.file || f.message}</li>
+              ))}
+            </ul>
+          </div>
+        </Card>
+      );
+    case 'repro_locked':
+      return (
+        <details className="tl-note muted small" data-testid="timeline-item" data-kind="repro_locked">
+          <summary>Reproduction locked: {plural(item.files.length, 'file')} cannot change in the fix step</summary>
+          <ul className="plain mono small" data-testid="repro-locked-files">
+            {item.files.map((f, i) => (
+              <li key={i}>{f}</li>
+            ))}
+          </ul>
+        </details>
       );
     case 'restored':
       return (

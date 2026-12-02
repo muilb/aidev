@@ -9,6 +9,7 @@ import { budgetCapPlaceholder, parseBudgetCap } from '../lib/budget';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
 import { draftFrom, flowBody, flowChips, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
+import { agentSummary, flowAgentsView, flowAgentWarnings, MERGE_LABEL, type AgentStep, type RosterAgent } from '../lib/agents';
 import { FlowEditor } from './FlowEditor';
 import { CoordinatorOption } from '../CoordinatorOption';
 import { describeCoordinatorCreateError } from '../lib/board';
@@ -125,6 +126,69 @@ function FlowChain({ flow, issues }: { flow: FlowWire; issues: IssueMap }) {
   );
 }
 
+/** B-070: the agents of the chosen flow (each step that names one) with their roster entry, merge rule and warnings. */
+function FlowAgents({ steps, roster, error }: { steps: readonly AgentStep[]; roster: readonly RosterAgent[]; error?: string }) {
+  const views = flowAgentsView(steps, roster);
+  // Without a roster every name would look unknown; the error line says why nothing is checked.
+  const warnings = error ? [] : flowAgentWarnings(steps, roster);
+  return (
+    <div className="stack flow-agents" data-testid="flow-agents">
+      {error && (
+        <div className="alert alert-wait small" role="alert" data-testid="flow-agents-error">
+          The agent roster could not be read: {error}
+        </div>
+      )}
+      {views.length === 0 ? (
+        <p className="hint" data-testid="flow-agents-none">
+          No step names an agent: the implementer and reviewer below run every step.
+        </p>
+      ) : (
+        <ul className="plain stack" aria-label="Agents of the flow steps">
+          {views.map((v) => (
+            <li key={v.stepId} className="flow-agents-step" data-testid="flow-agent-step" data-step={v.stepId} data-kind={v.kind}>
+              <strong className="mono">{v.stepId}</strong>
+              {v.merge && (
+                <span className="badge tone-idle" data-testid="flow-agent-merge" data-merge={v.merge} title={MERGE_LABEL[v.merge]}>
+                  merge: {v.merge}
+                </span>
+              )}
+              <ul className="plain">
+                {v.agents.map((a) => (
+                  <li key={a.name} data-testid="flow-agent" data-agent={a.name} data-known={String(!!a.agent)} data-source={a.agent?.source ?? 'missing'}>
+                    <code>@{a.name}</code> <span className="muted small">{a.summary}</span>
+                    {a.agent && a.agent.source !== 'default' && <span className="badge tone-idle"> {a.agent.source}</span>}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+      {warnings.map((w) => (
+        <div key={`${w.stepId}/${w.agent}/${w.kind}`} className={`alert ${w.kind === 'unknown' || w.kind === 'unsupported' ? 'alert-bad' : 'alert-wait'} small`} role="alert" data-testid="flow-agent-warning" data-kind={w.kind}>
+          {w.message}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RosterList({ roster }: { roster: readonly RosterAgent[] }) {
+  if (roster.length === 0) return null;
+  return (
+    <details className="stack" data-testid="task-roster">
+      <summary className="small muted">Agent roster ({roster.length})</summary>
+      <ul className="plain">
+        {roster.map((a) => (
+          <li key={a.name} data-testid="roster-agent" data-agent={a.name} data-source={a.source}>
+            <code>@{a.name}</code> <span className="muted small">{agentSummary(a)}</span> <span className="badge tone-idle">{a.source}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function NewTaskPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
@@ -190,6 +254,8 @@ export function NewTaskPage() {
   const budget = parseBudgetCap(budgetCap, 0);
   const flowsLoad = useLoad(() => api.flows(selected || undefined), [selected]);
   const flowList = flowsLoad.data?.flows ?? [];
+  const rosterLoad = useLoad(() => api.agents(selected || undefined), [selected]);
+  const roster = rosterLoad.error ? [] : (rosterLoad.data ?? []);
   const flowWarn = flowWarnings(flowsLoad.data?.errors ?? []);
   const suggested = suggestedFlow(chosen, flowList);
   const shownFlow = flowList.find((f) => f.name === flowChoice);
@@ -397,7 +463,7 @@ export function NewTaskPage() {
               ))}
             </div>
             {draft ? (
-              <FlowEditor flow={draft} onChange={editDraft} onDiscard={() => { setDraft(undefined); setFlowIssues([]); setSaveNote(undefined); }} onSave={() => void saveDraftAsFlow()} issues={issueMap} allowNoReview={allowNoReview} saveNote={saveNote} saving={saving} />
+              <FlowEditor flow={draft} onChange={editDraft} onDiscard={() => { setDraft(undefined); setFlowIssues([]); setSaveNote(undefined); }} onSave={() => void saveDraftAsFlow()} issues={issueMap} allowNoReview={allowNoReview} saveNote={saveNote} saving={saving} roster={roster.map((a) => a.name)} />
             ) : shownFlow ? (
               <>
                 <FlowChain flow={shownFlow} issues={issueMap} />
@@ -412,6 +478,8 @@ export function NewTaskPage() {
                 {suggested ? `The skill suggests the "${suggested}" flow; with Auto the Decider can still choose another.` : 'Steps are shown once you pick a flow.'}
               </p>
             )}
+            {(draft || shownFlow) && <FlowAgents steps={draft ? draft.steps : shownFlow!.steps} roster={roster} error={rosterLoad.error} />}
+            <RosterList roster={roster} />
             {issueMap.general.length > 0 && (
               <div className="alert alert-bad" role="alert" data-testid="flow-issues">
                 {issueMap.general.map((m) => (

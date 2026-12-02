@@ -23,6 +23,11 @@ export const MODEL_CATALOG: readonly ModelRef[] = [
   { provider: 'codex', model: 'gpt-5-codex' },
   // docs/DECISIONS.md D-96 and packages/core/src/providers/errors.ts (model-unavailable example)
   { provider: 'codex', model: 'gpt-5.4' },
+  // B-070, `copilot help config` (`model` key) of @github/copilot 1.0.118 as noted by the D-146 spike (copilot is not installed here, so the
+  // list was not re-read; the Copilot CLI also accepts other ids and the account decides which work: use Check access)
+  { provider: 'copilot', model: 'claude-sonnet-5.5' },
+  // docs/HARNESS-ANALYSIS.md, agents.yaml example (`security: { provider: copilot, model: gpt-5.2 }`)
+  { provider: 'copilot', model: 'gpt-5.2' },
 ];
 
 export type ModelStatus = 'unchecked' | 'available' | 'unavailable';

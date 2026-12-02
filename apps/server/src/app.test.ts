@@ -720,20 +720,24 @@ describe('server (fake mode)', () => {
     const projectId = await registerProject();
     expect((await app.inject({ method: 'GET', url: '/api/agents?projectId=nope' })).statusCode).toBe(404);
     const base = await getJson('/api/agents');
+    // B-070: the built-in flow agents (D-149) are listed too, below Settings defaults and files.
     expect(base.agents.map((a: any) => [a.name, a.provider, a.access, a.source])).toEqual([
+      ['tester', 'claude', 'write', 'default'],
+      ['builder', 'claude', 'write', 'default'],
       ['implementer', 'claude', 'write', 'default'],
       ['reviewer', ctx.reviewer === 'fake' ? 'codex' : ctx.reviewer, 'read', 'default'],
     ]);
-    expect((await getJson(`/api/agents?projectId=${projectId}`)).agents).toHaveLength(2);
+    expect((await getJson(`/api/agents?projectId=${projectId}`)).agents).toHaveLength(4);
 
     mkdirSync(join(repo, '.aidev'), { recursive: true });
     writeFileSync(join(repo, '.aidev/agents.yaml'), 'agents:\n  tester: { provider: claude, access: write, allow_write: ["tests/**"] }\n  reviewer: { provider: claude, model: opus, access: read }\n');
     const withFile = await getJson(`/api/agents?projectId=${projectId}`);
     const by = Object.fromEntries(withFile.agents.map((a: any) => [a.name, a]));
-    expect(Object.keys(by).sort()).toEqual(['implementer', 'reviewer', 'tester']);
+    expect(Object.keys(by).sort()).toEqual(['builder', 'implementer', 'reviewer', 'tester']);
+    expect(by.builder.source).toBe('default');
     expect(by.tester).toMatchObject({ source: 'project', allow_write: ['tests/**'] });
     expect(by.reviewer).toMatchObject({ source: 'project', provider: 'claude', model: 'opus' });
-    expect((await getJson('/api/agents')).agents).toHaveLength(2); // no projectId → file ignored
+    expect((await getJson('/api/agents')).agents).toHaveLength(4); // no projectId → file ignored
 
     writeFileSync(join(repo, '.aidev/agents.yaml'), 'agents:\n  a: { provider: gemini, access: read }\n  b: { provider: codex, access: write }\n');
     const bad = await app.inject({ method: 'GET', url: `/api/agents?projectId=${projectId}` });

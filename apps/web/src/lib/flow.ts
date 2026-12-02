@@ -269,6 +269,39 @@ export function changeKind(flow: FlowDraft, index: number, kind: FlowStepKind): 
   return { ...flow, steps: hasOnFail(kind) ? steps : dropTarget(steps, cur.id) };
 }
 
+/** Kinds that run an agent of the roster by name: plan, the writing steps, and review (B-066, B-067). */
+export const hasAgentField = (k: FlowStepKind) => k === 'plan' || isWriteKind(k) || k === 'review';
+
+/** One agent for a step (`undefined` = the role's default). On a review step it replaces `agents`/`merge` (a review takes one or the other, D-152). */
+export function setStepAgent(flow: FlowDraft, index: number, agent: string | undefined): FlowDraft {
+  const cur = flow.steps[index];
+  if (!cur || !hasAgentField(cur.kind)) return flow;
+  const name = agent?.trim() || undefined;
+  return patchStep(flow, index, cur.kind === 'review' && name ? { agent: name, agents: undefined, merge: undefined } : { agent: name });
+}
+
+/** Add or remove a reviewer of a review step's `agents`; the first one replaces `agent`, the last one removed drops `merge` too. */
+export function toggleReviewAgent(flow: FlowDraft, index: number, name: string, on: boolean): FlowDraft {
+  const cur = flow.steps[index];
+  if (!cur || cur.kind !== 'review') return flow;
+  const list = (cur.agents ?? []).filter((a) => a !== name);
+  if (on) list.push(name);
+  if (list.length === 0) return patchStep(flow, index, { agents: undefined, merge: undefined });
+  return patchStep(flow, index, { agents: list, agent: undefined });
+}
+
+/** The merge rule of a review step with `agents` (`undefined` = the default `all-pass`). */
+export function setReviewMerge(flow: FlowDraft, index: number, merge: ReviewMerge | undefined): FlowDraft {
+  const cur = flow.steps[index];
+  if (!cur || cur.kind !== 'review' || !cur.agents) return flow;
+  return patchStep(flow, index, { merge });
+}
+
+/** Names a picker offers: the roster's, plus names the step already has that the roster lacks (flagged `known: false`). */
+export function agentOptions(rosterNames: readonly string[], selected: readonly string[]): { name: string; known: boolean }[] {
+  return [...rosterNames.map((name) => ({ name, known: true })), ...selected.filter((n) => !rosterNames.includes(n)).map((name) => ({ name, known: false }))];
+}
+
 /** Step ids a step at `index` may go back to (earlier steps), `fail` first. */
 export function onFailOptions(flow: FlowDraft, index: number): string[] {
   return ['fail', ...flow.steps.slice(0, index).map((s) => s.id)];

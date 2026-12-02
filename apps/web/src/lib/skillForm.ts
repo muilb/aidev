@@ -288,9 +288,9 @@ export function defaultFlowOptions(flowNames: readonly string[], current: string
 
 /** The effort values a role may pick (blank provider: the reviewer allows both providers' values, as the server does). */
 export function skillEffortChoices(role: Role, provider: string): string[] {
-  if (provider === 'codex' || provider === 'claude') return [...EFFORT_OPTIONS[provider]];
+  if (provider === 'codex' || provider === 'claude' || provider === 'copilot') return [...EFFORT_OPTIONS[provider]];
   if (role === 'implementer') return [...EFFORT_OPTIONS.claude];
-  return [...new Set([...EFFORT_OPTIONS.claude, ...EFFORT_OPTIONS.codex])];
+  return [...new Set([...EFFORT_OPTIONS.claude, ...EFFORT_OPTIONS.codex, ...EFFORT_OPTIONS.copilot])];
 }
 
 /** Confirmation text of a delete (D-34: a built-in is deleted like any skill and is not seeded again). */

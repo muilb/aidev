@@ -11,6 +11,9 @@ export interface FlowStepWire {
   on_fail?: string;
   point?: string;
   agent?: string;
+  /** Review with several reviewers (B-067) and their merge rule. */
+  agents?: string[];
+  merge?: string;
 }
 
 export interface FlowWire {
@@ -71,7 +74,7 @@ export function flowChips(steps: FlowStepWire[]): ChipView[] {
       ...(s.kind === 'gate' && s.gates?.length ? { detail: s.gates.join(', ') } : {}),
       ...(back ? { backTo: back } : {}),
       failEnds: hasOnFail && !back,
-      ...(s.agent ? { agent: s.agent } : {}),
+      ...(s.agent ? { agent: s.agent } : s.agents?.length ? { agent: `${s.agents.join(', ')}${s.merge ? ` (${s.merge})` : ''}` } : {}),
     };
   });
 }
@@ -137,6 +140,9 @@ export const FLOW_STEP_KINDS: FlowStepKind[] = ['plan', 'approval', 'implement',
 export const FLOW_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Gate names that run inside the orchestrator and fix the step's stage (D-123). */
 export const INTERNAL_GATE_STAGE: Record<string, string> = { plan: 'plan', verdict: 'g3', 'diff-size': 'g4' };
+/** How a review step with several reviewers combines their verdicts (B-067; default `all-pass`). */
+export const REVIEW_MERGES = ['all-pass', 'any-critical-blocks', 'majority'] as const;
+export type ReviewMerge = (typeof REVIEW_MERGES)[number];
 
 export type GateRef = string | { name: string; use: string; with?: Record<string, unknown> };
 
@@ -152,6 +158,9 @@ export interface FlowStepFull {
   /** gate */
   stage?: 'g1' | 'g2';
   gates?: GateRef[];
+  /** review: several reviewers (B-067; not with `agent`) and how their verdicts combine */
+  agents?: string[];
+  merge?: ReviewMerge;
   /** gate, review */
   on_fail?: string;
   /** approval */
@@ -251,6 +260,8 @@ export function changeKind(flow: FlowDraft, index: number, kind: FlowStepKind): 
   if (!cur || cur.kind === kind) return flow;
   const base: FlowStepFull = { id: cur.id, kind, ...(cur.title ? { title: cur.title } : {}) };
   if ((kind === 'plan' || isWriteKind(kind) || kind === 'review') && cur.agent) base.agent = cur.agent;
+  if (kind === 'review' && cur.agents) base.agents = [...cur.agents];
+  if (kind === 'review' && cur.merge) base.merge = cur.merge;
   if (kind === 'gate') Object.assign(base, { stage: 'g1', gates: ['quick'], on_fail: 'fail' });
   if (kind === 'review') base.on_fail = 'fail';
   if (kind === 'approval') base.point = 'pr';
@@ -336,6 +347,21 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
     if ((s.kind === 'plan' || isWriteKind(s.kind) || s.kind === 'review') && s.agent !== undefined && !FLOW_SLUG_RE.test(s.agent)) {
       add(at(i, 'agent'), 'agent must be a slug: lowercase letters, digits, "-" or "_", starting with a letter or digit');
     }
+    // B-067: `agents` (slugs, at least one) and `merge` belong to review steps only.
+    if (s.kind === 'review') {
+      if (s.agents !== undefined) {
+        if (!Array.isArray(s.agents)) add(at(i, 'agents'), 'agents must be a list of agent names');
+        else {
+          if (s.agents.length === 0) add(at(i, 'agents'), 'agents needs at least one agent');
+          s.agents.forEach((a, j) => {
+            if (typeof a !== 'string' || !FLOW_SLUG_RE.test(a)) add(at(i, `agents.${j}`), 'agent must be a slug: lowercase letters, digits, "-" or "_", starting with a letter or digit');
+          });
+        }
+      }
+      if (s.merge !== undefined && !(REVIEW_MERGES as readonly string[]).includes(s.merge)) add(at(i, 'merge'), `merge must be one of ${REVIEW_MERGES.join(', ')}`);
+    } else {
+      for (const f of ['agents', 'merge'] as const) if (s[f] !== undefined) add(at(i, f), 'unknown field');
+    }
     if (isWriteKind(s.kind) && s.allow_write !== undefined) {
       if (s.allow_write.length === 0) add(at(i, 'allow_write'), 'allow_write needs at least one glob');
       s.allow_write.forEach((g, j) => {
@@ -346,6 +372,16 @@ export function validateDraft(flow: FlowDraft, opts: ValidateDraftOptions = {}):
   });
   // Like the server, the cross-step rules only run on a well-formed flow.
   if (shapeBad || steps.length === 0) return issues;
+
+  // B-067: a review step names one agent or several, each once; `merge` only combines `agents`.
+  steps.forEach((s, i) => {
+    if (s.kind !== 'review') return;
+    if (s.agents !== undefined && s.agent !== undefined) add(at(i, 'agents'), 'a review step takes either agent or agents, not both');
+    s.agents?.forEach((a, j) => {
+      if (s.agents!.indexOf(a) !== j) add(at(i, `agents.${j}`), `agent "${a}" is listed twice`);
+    });
+    if (s.merge !== undefined && s.agents === undefined) add(at(i, 'merge'), 'merge combines the verdicts of agents: set agents (several reviewers)');
+  });
 
   // B-052: the task leaves CREATED into the state of its first step (plan or a writing step).
   if (steps[0]!.kind === 'gate' || steps[0]!.kind === 'review') add(at(0, 'kind'), 'the first step must be a plan or implement step');
@@ -458,6 +494,8 @@ export function flowToYaml(flow: FlowDraft): string {
       ['kind', s.kind],
       ['title', s.title],
       ['agent', s.agent],
+      ['agents', s.agents],
+      ['merge', s.merge],
       ['point', s.point],
       ['stage', s.stage],
       ['gates', s.gates],

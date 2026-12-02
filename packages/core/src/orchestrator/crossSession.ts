@@ -117,7 +117,8 @@ export interface HandoffEventPayload {
  * Fed every recorded event (`observe`); it only stores a `handoff` row (status `open`) and records `handoff_proposed`
  * on the receiving task. Nothing reaches that task's prompts before the user approves (`decideCrossEvent`).
  *
- * - **When:** a `review` event (or `review_merged`, B-067, when it exists) of task A with findings.
+ * - **When:** a `review` event of task A with findings, or with several reviewers (B-067) their `review_merged` (its merged
+ *   findings; the reviewers' own `vote` reviews are skipped, an outvoted finding is not handed off).
  * - **Against:** every other task of A's project that is running or waiting for an approval (`activeTaskIds`) and whose
  *   latest `diff.files` (cumulative `baseRef..HEAD`) contains the file of a finding (paths normalised like D-09).
  *   Findings without a file never match.
@@ -130,11 +131,10 @@ export class HandoffDetector {
   constructor(private readonly deps: OverlapDetectorDeps) {}
 
   observe(e: OrchestratorEventBody): void {
-    const t = e.type as string;
     if (e.type === 'diff') this.files.set(e.taskId, [...e.diff.files]);
     else if (e.type === 'task_finished') this.files.delete(e.taskId);
-    else if (t === 'review' || t === 'review_merged') {
-      const findings = (e as unknown as { review?: { findings?: Finding[] } }).review?.findings;
+    else if (e.type === 'review' || e.type === 'review_merged') {
+      const findings = e.type === 'review' ? (e.vote ? undefined : e.review?.findings) : e.error ? undefined : e.findings;
       if (findings && findings.length > 0) this.check(e.taskId, findings);
     }
   }

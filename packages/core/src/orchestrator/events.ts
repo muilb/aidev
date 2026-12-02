@@ -5,6 +5,8 @@ import type { FindingResolution, FlowChoice, SkillChoice } from '../decider/type
 import type { DiffResult, PullRequestResult } from '../workspace/types.js';
 import type { EndReason, Finding, ReviewResult, TaskState } from '../types.js';
 import type { ResumeState } from './stateMachine.js';
+import type { ReviewMerge } from '../flows/schema.js';
+import type { ReviewVote } from './review.js';
 
 export type AgentRole = 'implementer' | 'reviewer';
 
@@ -103,7 +105,23 @@ export type OrchestratorEventBody =
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
   | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
-  | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; review?: ReviewResult; parseError?: string }
+  | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; agent?: string; /** B-067: one reviewer's vote of a `review_merged` step. */ vote?: true; review?: ReviewResult; parseError?: string }
+  /**
+   * B-067: the combined result of a review step with several reviewers (`agents`): each reviewer's verdict (`error` = the reviewer
+   * failed after its retry; `error` says why), the merged verdict and findings (what G3 counts). `error` at the top: the step failed
+   * because of reviewer errors under its merge rule (the task then ends FAILED).
+   */
+  | {
+      type: 'review_merged';
+      taskId: string;
+      iteration: number;
+      step: string;
+      merge: ReviewMerge;
+      verdicts: ReviewVote[];
+      verdict: 'pass' | 'fail';
+      findings: Finding[];
+      error?: string;
+    }
   /**
    * B-057: after this task's commit, its changed files (`diff.files`, cumulative vs base) share `files` with
    * another running / approval-waiting task of the same project. `taskIds` = both tasks (sorted);

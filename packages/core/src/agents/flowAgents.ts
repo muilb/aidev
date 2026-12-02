@@ -53,7 +53,15 @@ export async function loadRoster(opts: LoadRosterOptions = {}): Promise<Resolved
 
 /** Does any step of `flow` name an agent? (Only then is the roster read.) */
 export function flowUsesAgents(flow: FlowDefinition): boolean {
-  return flow.steps.some((s) => 'agent' in s && s.agent !== undefined);
+  return flow.steps.some((s) => ('agent' in s && s.agent !== undefined) || (s.kind === 'review' && s.agents !== undefined));
+}
+
+/** Agent names of one step with their field paths: `agent`, or (review, B-067) each of `agents`. */
+function stepAgentNames(s: FlowDefinition['steps'][number], i: number): { name: string; path: string }[] {
+  const out: { name: string; path: string }[] = [];
+  if ('agent' in s && s.agent !== undefined) out.push({ name: s.agent, path: `steps.${i}.agent` });
+  if (s.kind === 'review') s.agents?.forEach((name, j) => out.push({ name, path: `steps.${i}.agents.${j}` }));
+  return out;
 }
 
 /**
@@ -65,11 +73,8 @@ export function flowUsesAgents(flow: FlowDefinition): boolean {
 export function flowAgentIssues(flow: FlowDefinition, roster: readonly ResolvedAgent[], file: string): FlowIssue[] {
   const byName = new Map(roster.map((a) => [a.name, a]));
   const issues: FlowIssue[] = [];
-  flow.steps.forEach((s, i) => {
-    const name = 'agent' in s ? s.agent : undefined;
-    if (name === undefined) return;
+  flow.steps.forEach((s, i) => stepAgentNames(s, i).forEach(({ name, path }) => {
     const agent = byName.get(name);
-    const path = `steps.${i}.agent`;
     if (!agent) {
       issues.push({ file, path, message: `unknown agent "${name}" (known: ${[...byName.keys()].sort().join(', ')})` });
       return;
@@ -80,6 +85,6 @@ export function flowAgentIssues(flow: FlowDefinition, roster: readonly ResolvedA
     } else if ((phase === 'plan' || phase === 'implement') && agent.access === 'write' && agent.provider !== 'claude') {
       issues.push({ file, path, message: `agent "${name}" (${agent.provider}) cannot write: only claude can have access "write" (Q15)` });
     }
-  });
+  }));
   return issues;
 }

@@ -8,9 +8,9 @@ import type { ProjectStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepFail, type StepResult } from '../flows/interpreter.js';
 import { DEFAULT_FLOW, loadFlow, loadFlowAt, loadFlowAtSync, loadFlows } from '../flows/loader.js';
-import type { FlowDefinition, FlowStep } from '../flows/schema.js';
+import type { FlowDefinition, FlowStep, ReviewMerge } from '../flows/schema.js';
 import { FlowsConfigError, ON_FAIL_FAIL } from '../flows/schema.js';
-import { gateStepStage, internalGateOf, isWriteStep, onFailTarget, parseFlow } from '../flows/validate.js';
+import { gateStepStage, internalGateOf, isWriteStep, onFailTarget, parseFlow, reviewMerge } from '../flows/validate.js';
 import { cleanEnv } from '../workspace/git.js';
 import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
 import { matchesAny } from '../gates/glob.js';
@@ -29,7 +29,7 @@ import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
-import { parseReview } from './review.js';
+import { mergeReviews, parseReview, type ReviewerOutcome } from './review.js';
 import { assertTransition, canResume, resumeBlocker, resumeFlowShape, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6). */
@@ -794,10 +794,25 @@ export class TaskRunner {
           { flow: flow.name, step: step.id, ...(gates ? { gates } : {}), ...(reproFiles ? { reproFiles } : {}) },
           restoreAfter.has(step.id),
         ),
-      review: (step, input) => this.stepReview({ ...input, plan: planOf(input.plan), agent: agentOf(step), stepId: step.id }),
+      review: (step, input) =>
+        this.stepReview({
+          ...input,
+          plan: planOf(input.plan),
+          agent: agentOf(step),
+          stepId: step.id,
+          // B-067: several reviewers (checked against the roster when the flow was loaded).
+          ...(step.agents ? { reviewers: step.agents.map((n) => this.rosterAgent(n)), merge: reviewMerge(step) } : {}),
+        }),
       pr: (_step, input) => this.stepPr({ plan: planOf(input.plan) }),
       lockReproFiles: (files) => this.lockReproFiles(files),
     };
+  }
+
+  /** B-067: a roster agent by name (the flow's agents were checked against the roster when it was loaded). */
+  private rosterAgent(name: string): ResolvedAgent {
+    const agent = this.rc.roster?.get(name);
+    if (!agent) throw new TaskEnd('FAILED', 'config_error', `unknown agent "${name}"`);
+    return agent;
   }
 
   /** B-066: hash the repro files as the `repro` step left them (committed); a `fix` step must not change them. */
@@ -1406,7 +1421,16 @@ export class TaskRunner {
    * once then FAILED (SPEC §4), and a "fail" verdict without findings gets a synthetic major finding (D-36).
    * Passing means "reviewed": the verdict itself is judged by the following G3 (`verdict`) gate.
    */
-  private async stepReview(input: { plan: string | undefined; patch: string; openReviewFindings: Finding[]; agent?: ResolvedAgent; stepId?: string }): Promise<StepResult<{ review: ReviewResult }>> {
+  private async stepReview(input: {
+    plan: string | undefined;
+    patch: string;
+    openReviewFindings: Finding[];
+    agent?: ResolvedAgent;
+    stepId?: string;
+    /** B-067: the step's `agents` (several reviewers) and their merge rule. */
+    reviewers?: ResolvedAgent[];
+    merge?: ReviewMerge;
+  }): Promise<StepResult<{ review: ReviewResult }>> {
     const ctx = this.rc;
     if (input.openReviewFindings.length > 0) {
       this.transition(ctx, 'VERIFYING_FINDINGS');
@@ -1425,6 +1449,7 @@ export class TaskRunner {
     }
 
     if (ctx.state !== 'REVIEWING') this.transition(ctx, 'REVIEWING');
+    if (input.reviewers) return this.multiReview(ctx, input.stepId ?? 'review', input.plan, input.patch, input.reviewers, input.merge ?? 'all-pass');
     // B-066: a read-only agent's review must leave the worktree as it was (the providers' review phase is read-only already).
     const before = input.agent?.access === 'read' ? await this.snapshot(ctx) : undefined;
     const review = await this.runReview(ctx, input.plan, input.patch, input.agent);
@@ -1435,6 +1460,50 @@ export class TaskRunner {
       review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
     }
     return { ok: true, review };
+  }
+
+  /**
+   * B-067: REVIEWING with several reviewers. They run in parallel, each in its own fresh read-only session through its provider's
+   * turn slot (D-124; the wait is not part of the turn timeout); each records its own `review` event (with `agent`), findings carry
+   * `source` = the agent's name, and D-36 applies per reviewer. A stop or the budget (STOPPED) ends the task as with one reviewer;
+   * any other failure of a reviewer (model, quota, unparsable JSON after its retry, timeout) is its vote `error`, which the merge
+   * rule handles (`mergeReviews`). `review_merged` records the outcome; G3 judges its findings. Usage adds up under the reviewer role.
+   */
+  private async multiReview(ctx: RunContext, stepId: string, plan: string | undefined, patch: string, reviewers: ResolvedAgent[], merge: ReviewMerge): Promise<StepResult<{ review: ReviewResult }>> {
+    const readOnly = reviewers.filter((a) => a.access === 'read');
+    const before = readOnly.length > 0 ? await this.snapshot(ctx) : undefined;
+    const settled = await Promise.allSettled(reviewers.map((a) => this.runReview(ctx, plan, patch, a, a.name)));
+    for (const r of settled) if (r.status === 'rejected' && !(r.reason instanceof TaskEnd && r.reason.state === 'FAILED')) throw r.reason;
+    this.checkStopped(ctx);
+    if (before) {
+      // One snapshot around the parallel turns: a change cannot be told apart by reviewer, so it is reported for the read-only ones.
+      const blocked = await this.stepGuard(ctx, stepId, false, { ...readOnly[0]!, name: readOnly.map((a) => a.name).join(', ') }, before);
+      if (blocked) return blocked;
+    }
+    let firstError: TaskEnd | undefined;
+    const outcomes: ReviewerOutcome[] = reviewers.map((a, k) => {
+      const r = settled[k]!;
+      const providerId = ctx.agentProviders?.[`reviewer:${a.name}`]?.id;
+      const base = { agent: a.name, ...(providerId ? { providerId } : {}) };
+      if (r.status === 'rejected') {
+        const e = r.reason as TaskEnd;
+        firstError ??= e;
+        return { ...base, error: `${e.reason}${e.detail ? `: ${e.detail}` : ''}` };
+      }
+      const review = r.value;
+      // D-36, per reviewer.
+      if (review.verdict === 'fail' && review.findings.length === 0) {
+        review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: a.name });
+      }
+      return { ...base, review: { verdict: review.verdict, findings: review.findings.map((f) => ({ ...f, id: `${a.name}/${f.id ?? 'F'}` })) } };
+    });
+    const merged = mergeReviews(merge, outcomes);
+    this.record(
+      { type: 'review_merged', taskId: ctx.task.id, iteration: ctx.iteration, step: stepId, merge, verdicts: merged.verdicts, verdict: merged.verdict, findings: merged.findings, ...(merged.error ? { error: merged.error } : {}) },
+      'system',
+    );
+    if (merged.error) throw new TaskEnd('FAILED', firstError?.reason ?? 'agent_error', merged.error);
+    return { ok: true, review: { verdict: merged.verdict, findings: merged.findings } };
   }
 
   /** `pr` step: restore the worktree, last stop check (D-41), create the PR, PR_CREATED. Errors end FAILED `pr_error`. */
@@ -1464,7 +1533,14 @@ export class TaskRunner {
   }
 
   /** REVIEWING: ask the reviewer; on unparsable JSON retry once, then FAILED (SPEC §4). */
-  private async runReview(ctx: RunContext, plan: string | undefined, patch: string, agent?: ResolvedAgent): Promise<ReviewResult> {
+  private async runReview(
+    ctx: RunContext,
+    plan: string | undefined,
+    patch: string,
+    agent?: ResolvedAgent,
+    /** B-067: `source` of the findings (several reviewers: the agent's name); unset = `review`. */
+    source?: string,
+  ): Promise<ReviewResult> {
     const first = await this.runAgent(
       ctx,
       'reviewer',
@@ -1475,18 +1551,20 @@ export class TaskRunner {
       agent,
     );
     const provider = agent ? this.agentProvider(ctx, 'reviewer', agent) : this.providerFor(ctx, 'reviewer');
-    let parsed = parseReview(first.finalText);
-    this.recordReview(ctx, 1, parsed, provider);
+    const withSource = (p: ReturnType<typeof parseReview>): ReturnType<typeof parseReview> =>
+      p.ok && source ? { ok: true, review: { ...p.review, findings: p.review.findings.map((f) => ({ ...f, source })) } } : p;
+    let parsed = withSource(parseReview(first.finalText));
+    this.recordReview(ctx, 1, parsed, provider, agent, source !== undefined);
     if (parsed.ok) return parsed.review;
 
     const second = await this.runAgent(ctx, 'reviewer', 'review', reviewRetryPrompt({ iteration: ctx.iteration, error: parsed.error }), first.sessionId, undefined, agent);
-    parsed = parseReview(second.finalText);
-    this.recordReview(ctx, 2, parsed, provider);
+    parsed = withSource(parseReview(second.finalText));
+    this.recordReview(ctx, 2, parsed, provider, agent, source !== undefined);
     if (parsed.ok) return parsed.review;
     throw new TaskEnd('FAILED', 'review_parse_error', parsed.error);
   }
 
-  private recordReview(ctx: RunContext, attempt: number, parsed: ReturnType<typeof parseReview>, provider: AgentProvider): void {
+  private recordReview(ctx: RunContext, attempt: number, parsed: ReturnType<typeof parseReview>, provider: AgentProvider, agent?: ResolvedAgent, vote = false): void {
     this.record(
       {
         type: 'review',
@@ -1495,6 +1573,8 @@ export class TaskRunner {
         attempt,
         role: 'reviewer',
         providerId: provider.id,
+        ...(agent ? { agent: agent.name } : {}),
+        ...(vote ? { vote: true as const } : {}),
         ...(parsed.ok ? { review: parsed.review } : { parseError: parsed.error }),
       },
       agentActor('reviewer', provider),

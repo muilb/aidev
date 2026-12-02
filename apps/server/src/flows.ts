@@ -1,6 +1,6 @@
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FLOW_SLUG_RE, INTERNAL_GATES, gateStepStage, globalFlowsDir, loadFlows, loadGatesConfig, onFailTarget, parseFlow, parseFlowYaml, type FlowDefinition, type FlowIssue, type FlowLoadError, type LoadedFlow, type Skill } from '@aidev/core';
+import { FLOW_SLUG_RE, INTERNAL_GATES, gateStepStage, globalFlowsDir, loadFlows, loadGatesConfig, onFailTarget, parseFlow, parseFlowYaml, reviewMerge, type FlowDefinition, type FlowIssue, type FlowLoadError, type LoadedFlow, type Skill } from '@aidev/core';
 import type { FastifyInstance } from 'fastify';
 import type { AppContext } from './app.js';
 import { HttpError, withLock, writeTextAtomic } from './skills.js';
@@ -18,6 +18,9 @@ export interface FlowStepSummary {
   /** Approval steps. */
   point?: string;
   agent?: string;
+  /** Review steps with several reviewers (B-067), and how their verdicts combine. */
+  agents?: string[];
+  merge?: string;
 }
 
 export function summarizeSteps(flow: FlowDefinition): FlowStepSummary[] {
@@ -28,6 +31,7 @@ export function summarizeSteps(flow: FlowDefinition): FlowStepSummary[] {
     ...(s.kind === 'gate' || s.kind === 'review' ? { on_fail: onFailTarget(s) } : {}),
     ...(s.kind === 'approval' ? { point: s.point } : {}),
     ...((s.kind === 'plan' || s.kind === 'implement' || s.kind === 'repro' || s.kind === 'fix' || s.kind === 'review') && s.agent ? { agent: s.agent } : {}),
+    ...(s.kind === 'review' && s.agents ? { agents: [...s.agents], merge: reviewMerge(s) } : {}),
   }));
 }
 

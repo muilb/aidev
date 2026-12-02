@@ -56,8 +56,11 @@ export function lastRoundFindings(
     finding?: Finding;
     resolution?: { resolved: boolean };
     diff?: { files: string[]; patch: string };
+    /** review_merged (B-067) */
+    verdict?: 'pass' | 'fail';
+    findings?: Finding[];
   }
-  const kinds = ['gate_results', 'review', 'finding_check', 'diff'];
+  const kinds = ['gate_results', 'review', 'review_merged', 'finding_check', 'diff'];
   const relevant = entries
     .filter((e) => kinds.includes(e.type))
     .map((e) => ({ type: e.type, p: e.payload as P }))
@@ -71,7 +74,9 @@ export function lastRoundFindings(
   if (last.type === 'gate_results') {
     if (!last.p.results!.some((r) => r.status === 'fail')) return none;
     if (last.p.stage === 'g3') {
-      const review = ev.filter((e) => e.type === 'review' && e.p.review).at(-1)?.p.review;
+      // B-067: with several reviewers G3 judged the merged findings (`review_merged`), not the last reviewer's.
+      const merged = ev.filter((e) => e.type === 'review_merged').at(-1)?.p;
+      const review = merged ? { verdict: merged.verdict!, findings: merged.findings ?? [] } : ev.filter((e) => e.type === 'review' && e.p.review).at(-1)?.p.review;
       const reviewFindings = review?.findings ?? [];
       return { findings: reviewFindings.length > 0 ? reviewFindings : gateFindings(last.p.results!), open: reviewFindings };
     }

@@ -23,7 +23,9 @@ import {
   stripComments,
   type GateDefinition,
   type ScriptGateSession,
+  verdictGate,
 } from '../../src/gates/index.js';
+import { mergeReviews } from '../../src/orchestrator/review.js';
 import { HANG_GATE, OTHER_TEST, SAMPLE_TEST, createFixtureRepo, type FixtureRepo } from './fixture.js';
 
 const repos: FixtureRepo[] = [];
@@ -357,5 +359,45 @@ describe('gate environment', () => {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);
     }
+  });
+});
+
+describe('mergeReviews: verdicts of several reviewers (B-067)', () => {
+  type Sev = 'critical' | 'major' | 'minor';
+  const finding = (source: string, severity: Sev = 'critical') => ({ file: 'a.ts', line: 1, severity, message: `${source} says no`, source });
+  const pass = (agent: string, findings: ReturnType<typeof finding>[] = []) => ({ agent, review: { verdict: 'pass' as const, findings } });
+  const fail = (agent: string, severity: Sev = 'critical') => ({ agent, review: { verdict: 'fail' as const, findings: [finding(agent, severity)] } });
+  const err = (agent: string) => ({ agent, error: 'model_unavailable: no access' });
+
+  it('all-pass: every reviewer must pass; any error fails the step', () => {
+    expect(mergeReviews('all-pass', [pass('a'), pass('b')])).toMatchObject({ verdict: 'pass', findings: [] });
+    expect(mergeReviews('all-pass', [pass('a', [finding('a', 'minor')]), fail('b', 'major')])).toMatchObject({ verdict: 'fail', findings: [finding('a', 'minor'), finding('b', 'major')] });
+    const e = mergeReviews('all-pass', [pass('a'), err('b')]);
+    expect(e).toMatchObject({ verdict: 'fail', verdicts: [{ agent: 'a', verdict: 'pass' }, { agent: 'b', verdict: 'error', error: 'model_unavailable: no access' }] });
+    expect(e.error).toContain('reviewer "b"');
+  });
+
+  it('any-critical-blocks: only a critical blocks; errors are skipped unless every reviewer errored', () => {
+    expect(mergeReviews('any-critical-blocks', [pass('a'), fail('b')])).toMatchObject({ verdict: 'fail', findings: [finding('b')] });
+    // A fail with only a major finding does not block; its findings are not counted by G3.
+    expect(mergeReviews('any-critical-blocks', [pass('a'), fail('b', 'major')])).toMatchObject({ verdict: 'pass', findings: [] });
+    expect(mergeReviews('any-critical-blocks', [pass('a'), err('b')])).toMatchObject({ verdict: 'pass' });
+    expect(mergeReviews('any-critical-blocks', [pass('a'), err('b')]).error).toBeUndefined();
+    expect(mergeReviews('any-critical-blocks', [err('a'), err('b')]).error).toContain('every reviewer failed');
+  });
+
+  it('majority: more passes than fails among valid votes; a tie fails; no valid vote fails the step', () => {
+    expect(mergeReviews('majority', [pass('a'), fail('b'), pass('c')])).toMatchObject({ verdict: 'pass', findings: [] });
+    expect(mergeReviews('majority', [pass('a'), fail('b')])).toMatchObject({ verdict: 'fail', findings: [finding('b')] });
+    expect(mergeReviews('majority', [pass('a'), fail('b'), err('c')])).toMatchObject({ verdict: 'fail' });
+    expect(mergeReviews('majority', [pass('a'), err('b')])).toMatchObject({ verdict: 'pass' });
+    expect(mergeReviews('majority', [err('a')]).error).toContain('every reviewer failed');
+  });
+
+  it('G3 counts the merged findings', () => {
+    const merged = mergeReviews('all-pass', [fail('a'), fail('b', 'minor')]);
+    const g3 = verdictGate({ verdict: merged.verdict, findings: merged.findings }, { maxCritical: 0, maxMajor: 0 });
+    expect(g3.status).toBe('fail');
+    expect(g3.summary).toContain('critical=1/0');
   });
 });

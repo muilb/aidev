@@ -37,6 +37,15 @@ export const GATE_STEP_STAGES = ['g1', 'g2'] as const;
 export type GateStepStage = (typeof GATE_STEP_STAGES)[number];
 
 export const APPROVAL_POINTS = ['plan', 'pr'] as const;
+
+/**
+ * B-067: how the verdicts of a review step with several reviewers (`agents`) are combined. `all-pass` (default): every reviewer
+ * must pass, a reviewer error fails the step; `majority`: more valid passes than fails (a tie fails; errored reviewers are not
+ * counted); `any-critical-blocks`: fails only when a valid reviewer reports a critical finding (errored reviewers are skipped).
+ */
+export const REVIEW_MERGES = ['all-pass', 'any-critical-blocks', 'majority'] as const;
+export type ReviewMerge = (typeof REVIEW_MERGES)[number];
+export const DEFAULT_REVIEW_MERGE: ReviewMerge = 'all-pass';
 export type ApprovalPoint = (typeof APPROVAL_POINTS)[number];
 
 /** Slug used for flow names and step ids (same as agent names, D-119). */
@@ -89,6 +98,10 @@ export interface GateStep extends StepBase {
 }
 export interface ReviewStep extends AgentStepBase {
   kind: 'review';
+  /** B-067: several reviewers run in parallel (each its own read-only session); not together with `agent`. */
+  agents?: string[];
+  /** B-067: how their verdicts combine (only with `agents`); unset = `all-pass`. */
+  merge?: ReviewMerge;
   on_fail?: string;
 }
 export interface ApprovalStep extends StepBase {
@@ -166,7 +179,13 @@ const STEP_SCHEMAS: Record<StepKind, z.ZodType> = {
     gates: z.array(gateRefSchema, { message: 'gates is required' }).min(1, 'a gate step needs at least one gate'),
     on_fail: onFail,
   }),
-  review: z.strictObject({ kind: z.literal('review'), ...agentBase, on_fail: onFail }),
+  review: z.strictObject({
+    kind: z.literal('review'),
+    ...agentBase,
+    agents: opt(z.array(slug('agent'), { message: 'agents must be a list of agent names' }).min(1, 'agents needs at least one agent')),
+    merge: opt(z.enum(REVIEW_MERGES, { message: `merge must be one of ${REVIEW_MERGES.join(', ')}` })),
+    on_fail: onFail,
+  }),
   approval: z.strictObject({ kind: z.literal('approval'), ...base, point: z.enum(APPROVAL_POINTS, { message: 'point must be "plan" or "pr"' }) }),
   pr: z.strictObject({ kind: z.literal('pr'), ...base }),
 };

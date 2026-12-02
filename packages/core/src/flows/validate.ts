@@ -4,6 +4,7 @@
 import { parse as parseYaml } from 'yaml';
 import type { GateStage } from '../gates/types.js';
 import {
+  DEFAULT_REVIEW_MERGE,
   INTERNAL_GATES,
   ON_FAIL_FAIL,
   WRITE_STEP_KINDS,
@@ -13,6 +14,8 @@ import {
   type FlowStep,
   type GateStep,
   type InternalGateName,
+  type ReviewMerge,
+  type ReviewStep,
 } from './schema.js';
 
 export interface ValidateFlowOptions {
@@ -44,6 +47,11 @@ export function onFailTarget(step: FlowStep): string {
   return (step.kind === 'gate' || step.kind === 'review' ? step.on_fail : undefined) ?? ON_FAIL_FAIL;
 }
 
+/** B-067: the merge rule of a review step with `agents` (default `all-pass`). */
+export function reviewMerge(step: ReviewStep): ReviewMerge {
+  return step.merge ?? DEFAULT_REVIEW_MERGE;
+}
+
 /** Semantic issues of a shape-valid flow. Empty = valid. */
 export function validateFlow(flow: FlowDefinition, file: string, opts: ValidateFlowOptions = {}): FlowIssue[] {
   const issues: FlowIssue[] = [];
@@ -55,6 +63,16 @@ export function validateFlow(flow: FlowDefinition, file: string, opts: ValidateF
   // → PLANNING | IMPLEMENTING). An approval or pr step first is already reported by the rules below.
   const first = steps[0];
   if (first && (first.kind === 'gate' || first.kind === 'review')) add(at(0, 'kind'), 'the first step must be a plan or implement step');
+
+  // B-067: a review step names one agent (`agent`) or several (`agents`), each once; `merge` only combines `agents`.
+  steps.forEach((s, i) => {
+    if (s.kind !== 'review') return;
+    if (s.agents !== undefined && s.agent !== undefined) add(at(i, 'agents'), 'a review step takes either agent or agents, not both');
+    s.agents?.forEach((a, j) => {
+      if (s.agents!.indexOf(a) !== j) add(at(i, `agents.${j}`), `agent "${a}" is listed twice`);
+    });
+    if (s.merge !== undefined && s.agents === undefined) add(at(i, 'merge'), 'merge combines the verdicts of agents: set agents (several reviewers)');
+  });
 
   // Unique ids.
   const firstIndex = new Map<string, number>();

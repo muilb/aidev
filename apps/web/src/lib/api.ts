@@ -1,4 +1,4 @@
-import type { AuditRow, AuthStatus, Meta, Project, SettingsData, SkillInfo, Task, VerifyResult, WireEvent } from './types';
+import type { AuditRow, AuthStatus, Meta, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -68,5 +68,6 @@ export const api = {
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
   saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),
   authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
 };

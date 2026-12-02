@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ErrorNote, StateBadge, inlineCode } from '../components';
+import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
+import { Inspector } from '../Inspector';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
-import { outcomeLabel, reasonLabel } from '../lib/format';
+import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
+import { buildStepper, totalTokens } from '../lib/stepper';
+import { currentModel, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
 import { ErrorCard, Timeline } from '../Timeline';
 
@@ -87,6 +90,8 @@ export function TaskDetailPage() {
   const task = useLoad(() => api.task(id), [id]);
   const { model, status } = useTaskStream(id, task.reload);
   const meta = useMeta();
+  const summary = useLoad(() => api.summary(id), [id]);
+  const [tab, setTab] = useState<InspectorTab>('diff');
   const [stopError, setStopError] = useState<string>();
   const [stopping, setStopping] = useState(false);
   const atBottom = useRef(true);
@@ -111,7 +116,17 @@ export function TaskDetailPage() {
     if (atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
     else setShowJump(true);
   }, [model.lastId]);
+  // The summary is derived from the audit log: refetch whenever the task changes state or round (D-98).
+  const reloadSummary = summary.reload;
+  useEffect(() => {
+    reloadSummary();
+  }, [model.state, model.iteration, reloadSummary]);
   const t = task.data;
+
+  function inspect(next: InspectorTab) {
+    setTab(next);
+    if (window.innerWidth < 1000) document.querySelector('[data-testid="inspector"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   async function stop() {
     if (stopping) return;
@@ -161,39 +176,54 @@ export function TaskDetailPage() {
       </div>
       <ErrorNote error={stopError} />
 
-      <div className="card meta-grid" data-testid="task-meta">
-        <div>
-          <span className="muted small">Repository</span>
-          <div>{t.projectName}</div>
-        </div>
-        <div>
-          <span className="muted small">Skill</span>
-          <div>{t.resolvedSkill ?? t.skill ?? (t.skill === null ? 'Auto' : 'none')}</div>
-        </div>
-        <div>
-          <span className="muted small">Iteration</span>
-          <div data-testid="task-iteration">
-            {t.iteration} / {t.effectiveMaxIterations}
-          </div>
-        </div>
-        <div>
-          <span className="muted small">Approvals</span>
-          <div>{[t.approvePlan && 'plan', t.approvePR && 'PR'].filter(Boolean).join(' + ') || 'automatic'}</div>
-        </div>
-        {t.branch && (
-          <div>
-            <span className="muted small">Branch</span>
-            <div className="mono">{t.branch}</div>
-          </div>
+      <Stepper steps={buildStepper(summary.data, model)} />
+
+      <div className="meta-bar small" data-testid="task-meta">
+        <span>
+          <span className="muted">Repo</span> {t.projectName}
+        </span>
+        <span>
+          <span className="muted">Skill</span> {t.resolvedSkill ?? t.skill ?? (t.skill === null ? 'Auto' : 'none')}
+        </span>
+        {currentModel(model) && (
+          <span>
+            <span className="muted">Model</span> <span className="chip" data-testid="task-model">{currentModel(model)}</span>
+          </span>
         )}
-        <div>
-          <span className="muted small">Stream</span>
-          <div data-testid="stream-status" data-status={status}>
+        <span>
+          <span className="muted">Round</span>{' '}
+          <span data-testid="task-iteration">
+            {t.iteration} / {t.effectiveMaxIterations}
+          </span>
+        </span>
+        {totalTokens(summary.data) > 0 && (
+          <span data-testid="task-tokens">
+            <span className="muted">Tokens</span> {formatTokens(totalTokens(summary.data))}
+          </span>
+        )}
+        <span>
+          <span className="muted">Approvals</span> {[t.approvePlan && 'plan', t.approvePR && 'PR'].filter(Boolean).join(' + ') || 'automatic'}
+        </span>
+        {t.branch && (
+          <span>
+            <span className="muted">Branch</span> <span className="mono">{t.branch}</span>
+          </span>
+        )}
+        {t.worktreePath && (
+          <span className="worktree-path">
+            <span className="muted">Worktree</span> <span className="mono" data-testid="worktree-path">{t.worktreePath}</span> <CopyButton text={t.worktreePath} />
+          </span>
+        )}
+        <span>
+          <span className="muted">Stream</span>{' '}
+          <span data-testid="stream-status" data-status={status}>
             {!live || status === 'complete' ? 'complete' : status === 'live' ? 'live' : status === 'retrying' ? 'disconnected, retrying…' : 'connecting…'}
-          </div>
-        </div>
+          </span>
+        </span>
       </div>
 
+      <div className="task-layout">
+        <div className="task-main">
       {t.state === 'PR_CREATED' && t.prUrl && (
         <div className="alert alert-ok" data-testid="pr-result">
           {outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })}: {/^https?:\/\//.test(t.prUrl) ? (
@@ -224,7 +254,10 @@ export function TaskDetailPage() {
       <Approvals task={t} onDone={task.reload} />
 
       <h2 className="section-title">Timeline</h2>
-      <Timeline model={model} reviewer={meta.data?.reviewer} />
+      <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />
+        </div>
+        <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} />
+      </div>
       {showJump && live && (
         <div className="jump-bar">
           <button

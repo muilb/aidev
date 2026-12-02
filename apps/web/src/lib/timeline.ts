@@ -285,3 +285,88 @@ export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, wo
   }
   return { toolCounts, filesChanged: files, blockedCount, usage: { inputTokens, outputTokens }, finalText, ...(error !== undefined ? { error } : {}) };
 }
+
+/* ---- Inspector data (B-017) ---- */
+
+export type InspectorTab = 'diff' | 'plan' | 'gates' | 'review' | 'logs';
+export const INSPECTOR_TABS: InspectorTab[] = ['diff', 'plan', 'gates', 'review', 'logs'];
+
+type GateItem = Extract<TimelineItem, { kind: 'gate' }>;
+type ReviewItem = Extract<TimelineItem, { kind: 'review' }>;
+
+/** Gate stages grouped by iteration, in order. */
+export function gateRounds(model: TimelineModel): { iteration: number; stages: GateItem[] }[] {
+  const out: { iteration: number; stages: GateItem[] }[] = [];
+  for (const s of model.sections) {
+    const stages = s.items.filter((i): i is GateItem => i.kind === 'gate');
+    if (stages.length > 0) out.push({ iteration: s.iteration, stages });
+  }
+  return out;
+}
+
+/** Reviews grouped by iteration, newest first. */
+export function reviewRounds(model: TimelineModel): { iteration: number; review: ReviewItem }[] {
+  const out: { iteration: number; review: ReviewItem }[] = [];
+  for (const s of model.sections) for (const i of s.items) if (i.kind === 'review') out.push({ iteration: s.iteration, review: i });
+  return out.reverse();
+}
+
+/** Tab that shows the details of a timeline item, if any. */
+export function tabForItem(item: TimelineItem): InspectorTab | undefined {
+  switch (item.kind) {
+    case 'gate':
+      return 'gates';
+    case 'review':
+      return 'review';
+    case 'diff':
+      return 'diff';
+    default:
+      return undefined;
+  }
+}
+
+/** Small counters shown on the tab labels; undefined means no badge. */
+export function inspectorBadges(model: TimelineModel, plan: string | null): Record<InspectorTab, number | undefined> {
+  const diff = latestDiff(model);
+  const gates = gateRounds(model).reduce((n, r) => n + r.stages.reduce((m, s) => m + s.results.length, 0), 0);
+  const reviews = reviewRounds(model);
+  return {
+    diff: diff ? diff.files.length : undefined,
+    plan: plan ? 1 : undefined,
+    gates: gates > 0 ? gates : undefined,
+    review: reviews.length > 0 ? reviews[0]!.review.findings.length : undefined,
+    logs: undefined,
+  };
+}
+
+/** Model of the most recent agent turn that reports one (implementer preferred). */
+export function currentModel(model: TimelineModel): string | undefined {
+  let any: string | undefined;
+  let impl: string | undefined;
+  for (const s of model.sections)
+    for (const i of s.items)
+      if (i.kind === 'agent' && i.model) {
+        any = i.model;
+        if (i.role === 'implementer') impl = i.model;
+      }
+  return impl ?? any;
+}
+
+export type CompactSegment = { kind: 'item'; item: TimelineItem } | { kind: 'notes'; id: number; items: TimelineItem[] };
+
+const NOTE_KINDS = new Set<TimelineItem['kind']>(['info', 'state', 'restored', 'finding_check']);
+
+/** Fold runs of low-signal notes (state changes, info lines) into one collapsible segment. */
+export function compactItems(items: TimelineItem[]): CompactSegment[] {
+  const out: CompactSegment[] = [];
+  for (const item of items) {
+    if (!NOTE_KINDS.has(item.kind)) {
+      out.push({ kind: 'item', item });
+      continue;
+    }
+    const last = out.at(-1);
+    if (last && last.kind === 'notes') last.items.push(item);
+    else out.push({ kind: 'notes', id: item.id, items: [item] });
+  }
+  return out;
+}

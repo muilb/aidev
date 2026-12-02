@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-107**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-108**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -73,7 +73,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-035 | G0 ép `tools.writeAllow` của skill | M4 | M | B-031 | todo |
 | B-036 | Web: màn hình Skills (danh sách + form) | M4 | M | B-033 | todo |
 | B-037 | Web: Skills chế độ YAML, Duplicate, Dry-run; thẻ skill ở New session | M4 | M | B-034, B-036 | todo |
-| B-038 | Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` ở output | M5 | M | — | todo |
+| B-038 | Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` ở output | M5 | M | — | done |
 | B-039 | Gate `runtime: python \| node \| binary \| shell` | M5 | M | — | done |
 | B-040 | Helper `aidev_gate.py` (chỉ thư viện chuẩn) | M5 | M | B-038, B-039 | todo |
 | B-041 | `use: builtin/<name>` + gate `scope` | M5 | M | B-040 | todo |

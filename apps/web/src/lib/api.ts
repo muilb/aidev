@@ -52,6 +52,9 @@ export const api = {
   board: (projectId?: string) => request<BoardData>(`/api/board${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   /** B-058 / D-137: 409 `stack_started` carries `hint: 'fork'`. */
   decideCrossEvent: (id: number, body: { action: DecideAction; first?: string }) => post(`/api/cross-events/${id}/decide`, body),
+  /** B-063 / B-064b: 400 `invalid_payload`/`cycle`, 409 `stack_started`/`not_open`/... (`code` in the body). */
+  approveProposal: (id: number) => post<{ proposal: unknown; createdTasks?: string[] }>(`/api/proposals/${id}/approve`),
+  rejectProposal: (id: number, body: { reason?: string }) => post<{ proposal: unknown }>(`/api/proposals/${id}/reject`, body),
   slots: () => request<Slots>('/api/slots'),
   meta: () => request<Meta>('/api/meta'),
   projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),
@@ -88,6 +91,8 @@ export const api = {
     flow?: string;
     /** B-056: an edited flow definition (instead of `flow`). */
     flowOverride?: FlowDraft;
+    /** B-064b: `coordinator` = an epic (409 `coordinator_disabled` / `coordinator_slots`). */
+    kind?: 'session' | 'coordinator';
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
@@ -102,7 +107,7 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'defaultBudgetCap' | 'allowFlowsWithoutReview' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'defaultBudgetCap' | 'allowFlowsWithoutReview' | 'coordinatorEnabled' | 'coordinatorMaxTurns' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
   models: () => request<ModelView[]>('/api/models'),
   checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
   summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),

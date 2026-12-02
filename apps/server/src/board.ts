@@ -1,4 +1,4 @@
-import { gateLocks, loadFlow, parseFlow, parseGateLockKey, type Task } from '@aidev/core';
+import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, type Task } from '@aidev/core';
 import type { AppContext } from './app.js';
 import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
@@ -109,12 +109,28 @@ export interface BoardLogEntry {
   payload: unknown;
 }
 
+/** B-064b: a coordinator (epic) with its child sessions and open proposals. */
+export interface BoardCoordinator {
+  taskId: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  state: string;
+  endReason: string | null;
+  /** Turns run so far (`iteration`) and the cap (Settings `coordinatorMaxTurns`). */
+  turn: number;
+  maxTurns: number;
+  children: { taskId: string; seq: number; state: string; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
+  openProposals: { id: number; kind: string; payload: unknown; rationale?: string }[];
+}
+
 export interface Board {
   slots: ReturnType<AppContext['orchestrator']['slots']>;
   sessions: BoardSession[];
   events: BoardEvent[];
   locks: BoardLock[];
   harnessLog: BoardLogEntry[];
+  coordinators: BoardCoordinator[];
 }
 
 /** Full step list of the task's flow (override, named, or `standard`); [] when it cannot be read. Cached per call by `cache`. */
@@ -148,7 +164,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
   const active = new Set([...orchestrator.runningTaskIds(), ...orchestrator.pendingApprovals().map((a) => a.taskId), ...orchestrator.queuedTaskIds()]);
   const rows = tasks
     .list({ projectId })
-    .filter((t) => active.has(t.id))
+    .filter((t) => active.has(t.id) && t.kind !== 'coordinator')
     .sort((a, b) => a.seq - b.seq);
   const sessions: BoardSession[] = [];
   const flowCache = new Map<string, Promise<BoardFlowStep[]>>();
@@ -210,5 +226,48 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     payload: JSON.parse(r.payload) as unknown,
   }));
 
-  return { slots: orchestrator.slots(), sessions, events, locks, harnessLog };
+  return { slots: orchestrator.slots(), sessions, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId) };
+}
+
+/** B-064b: rationale of each proposal id, from the `proposals_created` audit events of the coordinator (rationales live only there, D-154). */
+export function rationalesOf(audit: { type: string; payload: unknown }[]): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const e of audit) {
+    if (e.type !== 'proposals_created') continue;
+    const p = (e.payload ?? {}) as { ids?: unknown; rationales?: unknown };
+    if (!Array.isArray(p.ids) || !Array.isArray(p.rationales)) continue;
+    p.ids.forEach((id, i) => {
+      const r = p.rationales instanceof Array ? p.rationales[i] : undefined;
+      if (typeof id === 'number' && typeof r === 'string' && r.trim()) out.set(id, r);
+    });
+  }
+  return out;
+}
+
+/** Coordinators that have not finished (a stopped one is history, not the board), with children and open proposals. */
+function buildCoordinators(ctx: AppContext, projectId: string | undefined): BoardCoordinator[] {
+  const { orchestrator, tasks } = ctx;
+  const maxTurns = ctx.settings.get().coordinatorMaxTurns;
+  return tasks
+    .list({ projectId })
+    .filter((t) => t.kind === 'coordinator' && !isTerminalState(t.state))
+    .sort((a, b) => a.seq - b.seq)
+    .map((t) => {
+      const rationales = rationalesOf(ctx.audit.list({ taskId: t.id, limit: 1_000_000 }));
+      return {
+        taskId: t.id,
+        seq: t.seq,
+        projectId: t.projectId,
+        description: t.description,
+        state: t.state,
+        endReason: t.endReason ?? null,
+        turn: t.iteration,
+        maxTurns,
+        children: orchestrator
+          .children(t.id)
+          .sort((a, b) => a.seq - b.seq)
+          .map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
+        openProposals: (ctx.deps.proposals?.list({ coordinatorTaskId: t.id, status: ['open'] }) ?? []).map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
+      };
+    });
 }

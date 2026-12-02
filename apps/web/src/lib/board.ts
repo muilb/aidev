@@ -57,10 +57,12 @@ export interface BoardData {
   events: BoardEvent[];
   locks: BoardLock[];
   harnessLog: BoardLogEntry[];
+  /** B-064b: epics with their child sessions and open proposals (absent from an older server). */
+  coordinators?: BoardCoordinator[];
 }
 
 /** SSE event types after which the board is refetched (locks have no event: the page also polls). */
-export const BOARD_EVENT_TYPES: readonly string[] = ['task_state', 'awaiting_approval', 'approval', 'overlap_detected', 'slots_changed', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'handoff_proposed', 'handoff_applied'];
+export const BOARD_EVENT_TYPES: readonly string[] = ['task_state', 'awaiting_approval', 'approval', 'overlap_detected', 'slots_changed', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created', 'proposal_decided'];
 
 export function isBoardEvent(ev: { type?: unknown } | null | undefined): boolean {
   return typeof ev?.type === 'string' && BOARD_EVENT_TYPES.includes(ev.type);
@@ -255,4 +257,119 @@ export function logLine(e: BoardLogEntry): string {
 export function lockText(l: Pick<BoardLock, 'held' | 'waiting'>): string {
   if (!l.held) return l.waiting > 0 ? `free, ${l.waiting} waiting` : 'free';
   return l.waiting > 0 ? `held, ${l.waiting} waiting` : 'held';
+}
+
+/* ---- B-064b: coordinator strip ---- */
+
+export interface BoardCoordinatorChild {
+  taskId: string;
+  seq: number;
+  state: string;
+  waitingOn: { taskId: string; seq: number; state: string; kind: 'after' | 'stack' | string }[];
+}
+
+export interface BoardProposal {
+  id: number;
+  kind: string;
+  payload: unknown;
+  rationale?: string;
+}
+
+export interface BoardCoordinator {
+  taskId: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  state: string;
+  endReason: string | null;
+  turn: number;
+  maxTurns: number;
+  children: BoardCoordinatorChild[];
+  openProposals: BoardProposal[];
+}
+
+/** "turn 2/5"; the cap is not shown when unknown. */
+export function turnText(c: Pick<BoardCoordinator, 'turn' | 'maxTurns'>): string {
+  return c.maxTurns > 0 ? `turn ${c.turn}/${c.maxTurns}` : `turn ${c.turn}`;
+}
+
+/** What a coordinator is doing now (D-154: PLANNING = a turn is running, AWAITING_PLAN_APPROVAL = waiting for you or its sessions). */
+export function coordinatorStatus(c: Pick<BoardCoordinator, 'state' | 'endReason' | 'openProposals'>): string {
+  if (c.endReason === 'coordinator_done') return 'done';
+  if (c.state === 'STOPPED' || c.state === 'FAILED') return c.endReason ? `stopped (${c.endReason.replace(/_/g, ' ')})` : 'stopped';
+  if (c.state === 'PLANNING') return 'thinking';
+  return c.openProposals.length > 0 ? 'waiting for your decision' : 'waiting for its sessions';
+}
+
+/** Dependency label of a child session: "after #3", "stacked on #3, after #5" or ''. */
+export function childDepLabel(c: Pick<BoardCoordinatorChild, 'waitingOn'>): string {
+  return c.waitingOn.map((w) => (w.kind === 'stack' ? `stacked on #${w.seq}` : `after #${w.seq}`)).join(', ');
+}
+
+const PROPOSAL_TITLES: Record<string, string> = { split: 'Split into sessions', depends_on: 'Add dependency', stack: 'Stack sessions', brief: 'Brief', handoff: 'Handoff' };
+
+export function proposalTitle(kind: string): string {
+  return PROPOSAL_TITLES[kind] ?? kind.replace(/_/g, ' ');
+}
+
+/**
+ * Short summary of a proposal payload, one line each (never throws on a malformed payload):
+ * split: one line per part with its dependencies; depends_on / stack: who goes after / on whom; brief: its text.
+ */
+export function proposalSummary(kind: string, payload: unknown, known: readonly { taskId: string; seq: number }[] = []): string[] {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const ref = (id: string) => {
+    const k = known.find((x) => x.taskId === id);
+    return k ? `#${k.seq}` : id.slice(0, 8);
+  };
+  if (kind === 'split') {
+    const tasks = Array.isArray(p.tasks) ? p.tasks : [];
+    return tasks.flatMap((t) => {
+      const o = (t ?? {}) as Record<string, unknown>;
+      if (!str(o.key) && !str(o.description)) return [];
+      const deps = Array.isArray(o.dependsOn) ? o.dependsOn.filter((d): d is string => typeof d === 'string') : [];
+      const desc = str(o.description).replace(/\s+/g, ' ').trim();
+      return [`${str(o.key)}: ${desc.length > 120 ? `${desc.slice(0, 117)}...` : desc}${deps.length ? ` (after ${deps.join(', ')})` : ''}`];
+    });
+  }
+  if (kind === 'depends_on') return str(p.taskId) && str(p.dependsOn) ? [`${ref(str(p.taskId))} starts after ${ref(str(p.dependsOn))}`] : [];
+  if (kind === 'stack') return str(p.taskId) && str(p.on) ? [`${ref(str(p.taskId))} is stacked on ${ref(str(p.on))}`] : [];
+  if (kind === 'brief') return str(p.text) ? [str(p.text)] : [];
+  return [];
+}
+
+const PROPOSAL_ERRORS: Record<string, string> = {
+  cycle: 'That would make a dependency cycle between the sessions.',
+  stack_started: 'Stack needs a session that has not started yet. Fork the session that already started instead.',
+  not_open: 'This proposal was already decided.',
+  not_found: 'This proposal no longer exists.',
+  unsupported: 'This kind of proposal cannot be approved yet.',
+  invalid_payload: 'The proposal is not valid and was marked failed.',
+  already_finished: 'A session in this proposal already finished.',
+};
+
+/** Message of a failed approve/reject call, shown where the buttons are. */
+export function describeProposalError(err: unknown): string {
+  if (!(err instanceof ApiError)) return err instanceof Error ? err.message : String(err);
+  const code = (err.body as { code?: string } | undefined)?.code;
+  return (code && PROPOSAL_ERRORS[code]) || err.message;
+}
+
+const COORDINATOR_CREATE_ERRORS: Record<string, string> = {
+  coordinator_disabled: 'The coordinator is turned off. Turn on "Allow coordinator sessions" in Settings first.',
+  coordinator_slots: 'No slot is free for another coordinator: coordinators must leave at least one slot for their sessions. Raise maxParallel or stop a coordinator.',
+};
+
+/** Message of a failed coordinator create (409); null when the error is not a coordinator one. */
+export function describeCoordinatorCreateError(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const code = (err.body as { code?: string } | undefined)?.code;
+  return (code && COORDINATOR_CREATE_ERRORS[code]) || null;
+}
+
+/** Body of POST /api/proposals/:id/reject: the reason only when typed. */
+export function rejectBody(reason: string): { reason?: string } {
+  const r = reason.trim();
+  return r ? { reason: r } : {};
 }

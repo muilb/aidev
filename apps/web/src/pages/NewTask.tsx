@@ -10,6 +10,8 @@ import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
 import { draftFrom, flowBody, flowChips, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
 import { FlowEditor } from './FlowEditor';
+import { CoordinatorOption } from '../CoordinatorOption';
+import { describeCoordinatorCreateError } from '../lib/board';
 import type { ModelBlock, ModelView } from '../lib/types';
 
 const ROLE_TITLE: Record<Role, string> = { implementer: 'Implementer', reviewer: 'Reviewer' };
@@ -148,6 +150,9 @@ export function NewTaskPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  /** B-064b: create an epic coordinator instead of a session. */
+  const [coordinator, setCoordinator] = useState(false);
+  const asCoordinator = coordinator && !!settings.data?.coordinatorEnabled;
 
   const from = fromParam(params);
   const [fromNote, setFromNote] = useState<string>();
@@ -253,14 +258,14 @@ export function NewTaskPage() {
       const { task } = await api.createTask({
         projectId: selected,
         description: description.trim(),
-        skill: skill === 'auto' ? null : skill,
+        skill: skill === 'auto' || asCoordinator ? null : skill,
         approvePlan,
         approvePR,
         maxIterations: max,
         ...(cap.value !== undefined ? { budgetCap: cap.value } : {}),
         implementer: choicePayload(agents.implementer),
         reviewer: choicePayload(agents.reviewer),
-        ...flowBody(draft, flowChoice),
+        ...(asCoordinator ? { kind: 'coordinator' as const } : flowBody(draft, flowChoice)),
       });
       nav(`/tasks/${task.id}`);
     } catch (err) {
@@ -268,7 +273,7 @@ export function NewTaskPage() {
       if (err instanceof ApiError && err.status === 422 && isModelBlock(err.body)) {
         setServerBlock(err.body);
         modelList.reload();
-      } else setError(err instanceof Error ? err.message : String(err));
+      } else setError(describeCoordinatorCreateError(err) ?? (err instanceof Error ? err.message : String(err)));
       setBusy(false);
     }
   }
@@ -423,6 +428,8 @@ export function NewTaskPage() {
               <AgentRow key={role} role={role} choice={agents[role]} onChange={(c) => setAgent(role, c)} preview={previews[role]} check={checks[role]} models={modelList.data ?? []} serverBlock={serverBlock?.role === role ? serverBlock : undefined} />
             ))}
           </fieldset>
+
+          <CoordinatorOption enabled={!!settings.data?.coordinatorEnabled} checked={coordinator} onChange={setCoordinator} />
 
           <label>
             <span>Description</span>

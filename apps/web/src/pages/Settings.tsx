@@ -1,3 +1,4 @@
+import { CoordinatorSettings } from '../CoordinatorSettings';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
@@ -374,6 +375,8 @@ export function SettingsPage() {
       </div>
 
       <ModelsSection settings={settings.data} onSaved={settings.reload} />
+
+      <CoordinatorSettings settings={settings.data} onSaved={settings.reload} />
 
       <h2 className="section-title">Session defaults and safety</h2>
       <form className="card stack" onSubmit={save} data-testid="settings-form">

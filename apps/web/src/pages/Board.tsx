@@ -30,6 +30,7 @@ import { formatDateTime } from '../lib/format';
 import { sessionTitle, slotsText } from '../lib/sessions';
 import { latestHandoff } from '../lib/swimlane';
 import { Swimlane } from '../Swimlane';
+import { CoordinatorStrip } from '../CoordinatorStrip';
 
 const POLL_MS = 5000;
 
@@ -156,6 +157,7 @@ export function BoardPage() {
       {!b && board.loading && <p className="muted">Loading…</p>}
       {b && (
         <>
+          <CoordinatorStrip coordinators={b.coordinators ?? []} onDecided={reload} />
           <div className="board-grid">
             <section aria-label="Sessions">
               <h2 className="section-title">Sessions</h2>

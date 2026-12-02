@@ -241,7 +241,7 @@ const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 
  * payload (`role`, `providerId`). FakeProvider keeps the role mapping of D-27 (D-95).
  */
 export function agentActor(role: AgentRole, provider: Pick<AgentProvider, 'id'>): Actor {
-  return provider.id === 'claude' || provider.id === 'codex' ? provider.id : ROLE_ACTOR[role];
+  return provider.id === 'claude' || provider.id === 'codex' || provider.id === 'copilot' ? provider.id : ROLE_ACTOR[role];
 }
 
 function anySignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {

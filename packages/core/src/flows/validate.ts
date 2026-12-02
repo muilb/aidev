@@ -51,6 +51,11 @@ export function validateFlow(flow: FlowDefinition, file: string, opts: ValidateF
   const steps = flow.steps;
   const at = (i: number, field?: string) => (field ? `steps.${i}.${field}` : `steps.${i}`);
 
+  // B-052: the task leaves CREATED into the state of its first step, which must be a plan or implement step (CREATED
+  // → PLANNING | IMPLEMENTING). An approval or pr step first is already reported by the rules below.
+  const first = steps[0];
+  if (first && (first.kind === 'gate' || first.kind === 'review')) add(at(0, 'kind'), 'the first step must be a plan or implement step');
+
   // Unique ids.
   const firstIndex = new Map<string, number>();
   steps.forEach((s, i) => {

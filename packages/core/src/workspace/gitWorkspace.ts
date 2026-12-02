@@ -123,6 +123,17 @@ export class GitWorkspace implements Workspace {
     return (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal: opts.signal })).trim();
   }
 
+  /** A file as committed at `handle.baseRef` (`git show <baseRef>:<path>`); null when it does not exist there (B-052). */
+  async readBaseFile(handle: WorkspaceHandle, path: string, opts: WorkspaceCallOptions = {}): Promise<string | null> {
+    const { signal } = opts;
+    const spec = `${handle.baseRef}:${path.split('\\').join('/')}`;
+    if ((await exec('git', ['cat-file', '-e', spec], handle.cwd, { signal })).code !== 0) {
+      signal?.throwIfAborted();
+      return null;
+    }
+    return git(handle.cwd, ['show', spec], { signal });
+  }
+
   async commit(handle: WorkspaceHandle, message: string, opts: WorkspaceCallOptions = {}): Promise<{ sha: string | null }> {
     const { signal } = opts;
     await this.assertOnBranch(handle, signal);

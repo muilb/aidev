@@ -1,35 +1,29 @@
 import type { TaskState } from '../types.js';
-import { isTerminalState } from '../types.js';
+import { TASK_STATES, isTerminalState } from '../types.js';
 import type { GateResult, GateStage } from '../gates/types.js';
 import { INTEGRITY_GATE } from '../gates/integrity.js';
+import type { FlowDefinition } from '../flows/schema.js';
+import { internalGateOf, isWriteStep } from '../flows/validate.js';
 
 /**
- * Allowed transitions (SPEC §4). Additionally every non-terminal state may go to
- * STOPPED (user stop / PR rejected, D-04) or FAILED.
+ * Allowed transitions (B-052; widens the SPEC §4 table). A flow (D-123) decides the order of its steps and the
+ * flow validator checks that order, so the state machine only guards what no flow may do:
+ *  - CREATED goes to the state of a flow's first step: PLANNING (`plan`) or IMPLEMENTING (`implement`) — the
+ *    validator requires one of those first;
+ *  - an active state (neither CREATED nor terminal) may go to any active state, itself included (D-84: a round
+ *    that changed nothing; two gate steps of one stage in a row), and to PR_CREATED;
+ *  - every non-terminal state may go to STOPPED (user stop / PR rejected, D-04) or FAILED;
+ *  - nothing leaves a terminal state (a resume goes through `canResume`, D-103) and nothing goes back to CREATED.
+ * `standard` still walks exactly the SPEC §4 edges (snapshot `eventSequence.test.ts`).
  */
-const TRANSITIONS: Record<TaskState, readonly TaskState[]> = {
-  CREATED: ['PLANNING'],
-  PLANNING: ['G_PLAN'],
-  G_PLAN: ['AWAITING_PLAN_APPROVAL', 'IMPLEMENTING'],
-  AWAITING_PLAN_APPROVAL: ['PLANNING', 'IMPLEMENTING'],
-  // IMPLEMENTING → IMPLEMENTING: the round changed nothing at all (D-84).
-  IMPLEMENTING: ['G1', 'IMPLEMENTING'],
-  G1: ['IMPLEMENTING', 'G2'],
-  G2: ['IMPLEMENTING', 'VERIFYING_FINDINGS', 'REVIEWING'],
-  VERIFYING_FINDINGS: ['IMPLEMENTING', 'REVIEWING'],
-  REVIEWING: ['G3'],
-  G3: ['IMPLEMENTING', 'G4'],
-  G4: ['IMPLEMENTING', 'AWAITING_PR_APPROVAL', 'PR_CREATED'],
-  AWAITING_PR_APPROVAL: ['PR_CREATED'],
-  PR_CREATED: [],
-  STOPPED: [],
-  FAILED: [],
-};
+const ACTIVE_STATES: readonly TaskState[] = TASK_STATES.filter((s) => s !== 'CREATED' && !isTerminalState(s));
+const FIRST_STEP_STATES: readonly TaskState[] = ['PLANNING', 'IMPLEMENTING'];
 
 export function canTransition(from: TaskState, to: TaskState): boolean {
   if (isTerminalState(from)) return false;
   if (to === 'STOPPED' || to === 'FAILED') return true;
-  return TRANSITIONS[from].includes(to);
+  if (from === 'CREATED') return FIRST_STEP_STATES.includes(to);
+  return to === 'PR_CREATED' || ACTIVE_STATES.includes(to);
 }
 
 export function assertTransition(from: TaskState, to: TaskState): void {
@@ -56,6 +50,72 @@ export interface RecordedGateStage {
   /** Iteration of the run; when given (with `task.iteration`), REVIEWING requires G1/G2 of the current iteration. */
   iteration?: number;
   results: readonly Pick<GateResult, 'gate' | 'status'>[];
+  /** Attempt of the run (env_error re-runs, D-21); 1 starts a new gate step run. Used with a flow shape (B-052). */
+  attempt?: number;
+}
+
+/**
+ * What resumability needs to know about a flow other than `standard` (B-052): its gate steps running gates.yaml /
+ * built-in gates (stage g1 or g2, not `plan`/`verdict`/`diff-size`) between the last writing step and the review
+ * after it, in flow order. `review: false`: the flow has no review step after its last writing step.
+ */
+export interface ResumeFlowShape {
+  gateSteps: readonly { id: string; stage: 'g1' | 'g2'; integrity: boolean }[];
+  review: boolean;
+}
+
+/** The resume shape of a flow (B-052). */
+export function resumeFlowShape(flow: FlowDefinition): ResumeFlowShape {
+  const steps = flow.steps;
+  const lastWrite = steps.findLastIndex(isWriteStep);
+  const reviewAt = steps.findIndex((s, i) => i > lastWrite && s.kind === 'review');
+  const before = steps.slice(lastWrite + 1, reviewAt >= 0 ? reviewAt : steps.length);
+  const gateSteps = before.flatMap((s) =>
+    s.kind === 'gate' && !internalGateOf(s)
+      ? [{ id: s.id, stage: s.stage ?? ('g1' as const), integrity: s.gates.some((g) => (typeof g === 'string' ? g : g.name) === INTEGRITY_GATE) }]
+      : [],
+  );
+  return { gateSteps, review: reviewAt >= 0 };
+}
+
+/**
+ * `resumeBlocker` for a flow other than `standard` (B-052). The recorded g1/g2 runs are grouped into gate step
+ * runs (a new run starts at `attempt` 1; the last attempt counts).
+ *  - integrity_failed (any resume): the last run that has an `integrity` result failed it;
+ *  REVIEWING only:
+ *  - no_review_step: the flow has no review step after its last implement step;
+ *  - integrity_unverified: none of the flow's gate steps before the review runs `integrity` (nothing verified that
+ *    tests and `.aidev/**` are intact, so only IMPLEMENTING may follow, as for `standard` without a G1), or the
+ *    last run with an `integrity` result did not pass it;
+ *  - gates_not_passed: the runs of the task's current iteration are not, in order, one passed run per gate step
+ *    of the flow before the review (a step missing, failed, or of another stage);
+ *  - verifying_findings: as for `standard`.
+ */
+function flowResumeBlocker(
+  task: { iteration?: number; lastActiveState?: TaskState },
+  gateStages: readonly RecordedGateStage[],
+  to: ResumeState | undefined,
+  flow: ResumeFlowShape,
+): ResumeBlocker | null {
+  const integrityOf = (s: RecordedGateStage) => s.results.find((r) => r.gate === INTEGRITY_GATE)?.status;
+  const lastIntegrity = gateStages.findLast((s) => integrityOf(s) !== undefined);
+  if (lastIntegrity && integrityOf(lastIntegrity) === 'fail') return 'integrity_failed';
+  if (to !== 'REVIEWING') return null;
+  if (!flow.review) return 'no_review_step';
+  if (!flow.gateSteps.some((g) => g.integrity) || !lastIntegrity || integrityOf(lastIntegrity) !== 'pass') return 'integrity_unverified';
+  const runs: RecordedGateStage[] = [];
+  for (const s of gateStages) {
+    if (s.stage !== 'g1' && s.stage !== 'g2') continue;
+    if (s.iteration !== undefined && task.iteration !== undefined && s.iteration !== task.iteration) continue;
+    if (s.attempt === undefined || s.attempt <= 1 || runs.length === 0) runs.push(s);
+    else runs[runs.length - 1] = s;
+  }
+  const ok =
+    runs.length >= flow.gateSteps.length &&
+    flow.gateSteps.every((g, i) => runs[i]!.stage === g.stage && runs[i]!.results.every((r) => r.status === 'pass'));
+  if (!ok) return 'gates_not_passed';
+  if (task.lastActiveState === 'VERIFYING_FINDINGS') return 'verifying_findings';
+  return null;
 }
 
 export type ResumeBlocker =
@@ -66,6 +126,8 @@ export type ResumeBlocker =
   | 'integrity_unverified'
   | 'gates_not_passed'
   | 'verifying_findings'
+  /** REVIEWING only, flows other than `standard` (B-052): the flow has no review step to resume at. */
+  | 'no_review_step'
   /** Set by Orchestrator.resume (needs the worktree): HEAD is not the last gated commit. REVIEWING only. */
   | 'head_changed'
   /** Set by Orchestrator.resume: the task branch has no changes vs baseRef. REVIEWING only. */
@@ -86,15 +148,19 @@ export type ResumeBlocker =
  *    such G2; or they belong to an earlier iteration than the task's current one;
  *  - verifying_findings: the task ended in VERIFYING_FINDINGS (`lastActiveState`); resuming at the
  *    reviewer would skip checking the open review findings, so only IMPLEMENTING may follow.
+ * The rules above assume `standard` (G1 with integrity, then G2). With `flow` (B-052: any other flow, see
+ * `resumeFlowShape`) the gate rules follow the flow's gate steps instead — see `flowResumeBlocker`.
  */
 export function resumeBlocker(
   task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number; lastActiveState?: TaskState },
   gateStages: readonly RecordedGateStage[],
   to?: ResumeState,
+  flow?: ResumeFlowShape,
 ): ResumeBlocker | null {
   if (task.state !== 'FAILED' && task.state !== 'STOPPED') return 'not_resumable_state';
   if (!task.worktreePath) return 'no_worktree';
   if (task.gateBaseline === null) return 'no_baseline';
+  if (flow) return flowResumeBlocker(task, gateStages, to, flow);
   const g1Index = gateStages.findLastIndex((s) => s.stage === 'g1');
   const lastG1 = g1Index >= 0 ? gateStages[g1Index] : undefined;
   if (lastG1?.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail')) return 'integrity_failed';

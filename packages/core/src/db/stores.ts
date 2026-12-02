@@ -40,6 +40,10 @@ export interface Task {
   reviewerProvider: string | null;
   reviewerModel: string | null;
   reviewerEffort: string | null;
+  /** SDK session id of the implementer's last turn (reference/audit; resume opens a new session). */
+  implementerSessionId: string | null;
+  /** Worktree base commit sha (D-46). */
+  baseRef: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -60,7 +64,10 @@ export interface NewTaskInput {
 }
 
 export type TaskPatch = Partial<
-  Pick<Task, 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill'>
+  Pick<
+    Task,
+    'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill' | 'implementerSessionId' | 'baseRef'
+  >
 >;
 
 /** Short, sortable, branch-safe id. */
@@ -93,6 +100,8 @@ interface TaskRow {
   reviewer_provider: string | null;
   reviewer_model: string | null;
   reviewer_effort: string | null;
+  implementer_session_id: string | null;
+  base_ref: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -123,10 +132,21 @@ function toTask(r: TaskRow): Task {
     reviewerProvider: r.reviewer_provider,
     reviewerModel: r.reviewer_model,
     reviewerEffort: r.reviewer_effort,
+    implementerSessionId: r.implementer_session_id,
+    baseRef: r.base_ref,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
+
+/**
+ * Every `tasks` column except `gate_baseline`, which can be large (a hash per worktree file) and is
+ * only read through TaskStore.getGateBaseline().
+ */
+const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
+  state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
+  implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
+  implementer_session_id, base_ref, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -139,6 +159,8 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   prUrl: 'pr_url',
   prKind: 'pr_kind',
   resolvedSkill: 'resolved_skill',
+  implementerSessionId: 'implementer_session_id',
+  baseRef: 'base_ref',
 };
 
 export class ProjectStore {
@@ -214,7 +236,7 @@ export class TaskStore {
   }
 
   get(id: string): Task | undefined {
-    const r = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+    const r = this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).get(id) as TaskRow | undefined;
     return r && toTask(r);
   }
 
@@ -229,7 +251,7 @@ export class TaskStore {
       where.push(`state IN (${filter.states.map(() => '?').join(', ')})`);
       params.push(...filter.states);
     }
-    const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq`;
+    const sql = `SELECT ${TASK_COLUMNS} FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq`;
     return (this.db.prepare(sql).all(...params) as TaskRow[]).map(toTask);
   }
 
@@ -247,5 +269,20 @@ export class TaskStore {
     const t = this.get(id);
     if (!t) throw new Error(`task not found: ${id}`);
     return t;
+  }
+
+  /** Gate baselines captured at task start (GateSession.exportBaseline), or null (B-018). */
+  getGateBaseline(id: string): string | null {
+    const r = this.db.prepare('SELECT gate_baseline FROM tasks WHERE id = ?').get(id) as { gate_baseline: string | null } | undefined;
+    return r?.gate_baseline ?? null;
+  }
+
+  /**
+   * Store the task-start gate baselines. Write-once: a baseline already stored is never replaced
+   * (re-capturing on a changed worktree would defeat the integrity gate). Returns whether it was written.
+   */
+  setGateBaseline(id: string, baseline: string): boolean {
+    const r = this.db.prepare('UPDATE tasks SET gate_baseline = ? WHERE id = ? AND gate_baseline IS NULL').run(baseline, id);
+    return r.changes > 0;
   }
 }

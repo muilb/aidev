@@ -66,7 +66,7 @@ describe('migration 3 (B-005)', () => {
     old.close();
 
     db = openDatabase({ path });
-    expect(db.pragma('user_version', { simple: true })).toBe(3);
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION); // v2 → latest (was 3 before migration 4)
     const tasks = new TaskStore(db);
     expect(tasks.get('t1')).toMatchObject({
       description: 'old task',
@@ -95,6 +95,53 @@ describe('migration 3 (B-005)', () => {
       reviewerModel: 'rm',
       reviewerEffort: 'low',
     });
+  });
+});
+
+describe('migration 4 (B-018)', () => {
+  it('upgrades a v3 database with data; baseline is write-once and not part of Task', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    // Replay migrations 1–3 exactly as they were (user_version 3).
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, end_reason, worktree_path, implementer_model, created_at, updated_at)
+        VALUES ('t1', 1, 'p1', 'old task', 'FAILED', 'agent_error', '/wt/t1', 'opus', 't', 't');
+    `);
+    old.pragma('user_version = 3');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(4);
+    expect(SCHEMA_VERSION).toBe(4);
+    const tasks = new TaskStore(db);
+    const t1 = tasks.get('t1')!;
+    expect(t1).toMatchObject({ description: 'old task', state: 'FAILED', worktreePath: '/wt/t1', implementerModel: 'opus', implementerSessionId: null, baseRef: null });
+    expect(t1).not.toHaveProperty('gateBaseline');
+    expect(tasks.getGateBaseline('t1')).toBeNull();
+
+    expect(tasks.update('t1', { implementerSessionId: 'sess-1', baseRef: 'abc123' })).toMatchObject({ implementerSessionId: 'sess-1', baseRef: 'abc123' });
+    expect(tasks.setGateBaseline('t1', '{"v":1}')).toBe(true);
+    expect(tasks.setGateBaseline('t1', '{"v":2}')).toBe(false);
+    expect(tasks.getGateBaseline('t1')).toBe('{"v":1}');
+    expect(tasks.list()[0]).not.toHaveProperty('gateBaseline');
+    expect(tasks.getGateBaseline('missing')).toBeNull();
   });
 });
 

@@ -225,6 +225,27 @@ describe('Orchestrator — other paths', () => {
     expect(prompts.every((e) => !('model' in (e.payload as object)))).toBe(true);
   });
 
+  it('persists base_ref, the implementer session id and the gate baseline (B-018)', async () => {
+    h = createHarness({ provider: { phases: { plan: { ...PLAN, sessionId: 's-plan' }, implement: { ...IMPL, sessionId: 's-impl' } } }, reviewer: { phases: { review: { ...PASS, sessionId: 'r-1' } } } });
+    const init = h.gates.init.bind(h.gates);
+    h.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":1}' });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    const created = ofType(h.events, 'workspace_created')[0]!;
+    expect(task.baseRef).toBe(created.baseRef);
+    expect(task.implementerSessionId).toBe('s-impl');
+    expect(h.tasks.getGateBaseline(task.id)).toBe('{"v":1}');
+    expect(h.gates.inits[0]!.baseline).toBeUndefined();
+  });
+
+  it('a gate session without exportBaseline stores no baseline (B-018)', async () => {
+    h = createHarness({ provider: fakeScenario('pass') });
+    const task = await h.run();
+    expect(task.state).toBe('PR_CREATED');
+    expect(h.tasks.getGateBaseline(task.id)).toBeNull();
+    expect(task.implementerSessionId).toMatch(/^fake-session-/);
+  });
+
   it('agent error event (e.g. quota) → FAILED', async () => {
     h = createHarness({ provider: { phases: { plan: PLAN, implement: { error: 'usage limit reached' } } } });
     const task = await h.run();

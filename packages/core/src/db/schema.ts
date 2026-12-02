@@ -69,6 +69,13 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
   ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
   `,
+  // 4: resume groundwork (B-018): gate baselines captured at task start (opaque JSON from
+  // GateSession.exportBaseline), the implementer's last SDK session id, the worktree base sha.
+  `
+  ALTER TABLE tasks ADD COLUMN gate_baseline TEXT;
+  ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
+  ALTER TABLE tasks ADD COLUMN base_ref TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

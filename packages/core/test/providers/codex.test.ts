@@ -74,17 +74,33 @@ async function collect(it: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
 }
 
 const review = (n = 1) => reviewPrompt({ task: 't', plan: 'p', iteration: n, diff: 'diff --git a b' });
-const run = (opts: { prompt?: string; sessionId?: string; signal?: AbortSignal; provider?: CodexProvider } = {}) =>
+const run = (opts: { prompt?: string; sessionId?: string; signal?: AbortSignal; provider?: CodexProvider; model?: string; effort?: string } = {}) =>
   collect(
     (opts.provider ?? new CodexProvider({ env: {} })).run({
       cwd,
       prompt: opts.prompt ?? review(),
       sessionId: opts.sessionId,
       signal: opts.signal ?? new AbortController().signal,
+      model: opts.model,
+      effort: opts.effort,
     }),
   );
 
 describe('CodexProvider', () => {
+  it('input.model / input.effort override the constructor options; invalid effort is ignored (B-001)', async () => {
+    cx.script = async function* () {
+      yield { type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'ok' } };
+      yield { type: 'turn.completed', usage };
+    };
+    await run({ provider: new CodexProvider({ env: {}, model: 'y', modelReasoningEffort: 'low' }), model: 'x', effort: 'high' });
+    expect(cx.threads[0]!.options).toMatchObject({ model: 'x', modelReasoningEffort: 'high' });
+    await run({ provider: new CodexProvider({ env: {}, model: 'y', modelReasoningEffort: 'low' }) });
+    expect(cx.threads[1]!.options).toMatchObject({ model: 'y', modelReasoningEffort: 'low' });
+    await run({ provider: new CodexProvider({ env: {}, modelReasoningEffort: 'low' }), effort: 'turbo' });
+    expect(cx.threads[2]!.options).toMatchObject({ modelReasoningEffort: 'low' });
+    expect(cx.threads[2]!.options).not.toHaveProperty('model');
+  });
+
   it('maps a streamed turn and returns the review JSON as finalText', async () => {
     const json = reviewJson('fail', [{ file: 'src/a.ts', line: 3, severity: 'major', message: 'bug' }]);
     cx.script = async function* () {

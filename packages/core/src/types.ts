@@ -69,6 +69,8 @@ export const END_REASONS = [
   'max_iterations',
   'stuck',
   'agent_error',
+  /** The agent's model does not exist or the account has no access to it (error prefix `model:`). */
+  'model_unavailable',
   'agent_timeout',
   'review_parse_error',
   'gate_env_error',

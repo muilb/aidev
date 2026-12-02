@@ -14,6 +14,17 @@ async function collect(p: FakeProvider, prompt: string, cwd = dir, signal = new 
 }
 
 describe('FakeProvider', () => {
+  it('records model / effort of each call (B-001)', async () => {
+    dir = tempDir();
+    const p = new FakeProvider();
+    for await (const _ of p.run({ cwd: dir, prompt: 'x', signal: new AbortController().signal, model: 'm1', effort: 'high' })) void _;
+    for await (const _ of p.run({ cwd: dir, prompt: 'x', signal: new AbortController().signal })) void _;
+    expect(p.calls.map((c) => [c.model, c.effort])).toEqual([
+      ['m1', 'high'],
+      [undefined, undefined],
+    ]);
+  });
+
   it('plays phase scripts in order and repeats the last turn', async () => {
     dir = tempDir();
     const p = new FakeProvider({ phases: { implement: [{ finalText: 'one' }, { finalText: 'two' }], review: { finalText: 'r' } } });

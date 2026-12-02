@@ -38,6 +38,8 @@ export interface FakeCall {
   cwd: string;
   prompt: string;
   sessionId?: string;
+  model?: string;
+  effort?: string;
 }
 
 export type FakeScriptFn = (call: FakeCall) => FakeTurn | Promise<FakeTurn>;
@@ -104,6 +106,8 @@ export class FakeProvider implements AgentProvider {
       cwd: input.cwd,
       prompt: input.prompt,
       sessionId: input.sessionId,
+      model: input.model,
+      effort: input.effort,
     };
     this.calls.push(call);
 

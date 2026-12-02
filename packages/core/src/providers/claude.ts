@@ -47,6 +47,13 @@ export const CLAUDE_PLAN_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep', 'To
 /** Shell tools; also disallowed in the plan phase so stray build artifacts cannot fail G_PLAN (D-89). */
 export const CLAUDE_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell'];
 
+/** Values of the SDK's `EffortLevel` (sdk.d.ts). Anything else is ignored, not forwarded. */
+export const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+function isClaudeEffort(v: string | undefined): v is (typeof CLAUDE_EFFORT_LEVELS)[number] {
+  return v !== undefined && (CLAUDE_EFFORT_LEVELS as readonly string[]).includes(v);
+}
+
 export interface ClaudeProviderOptions {
   model?: string;
   /** Default 'dontAsk' (see file header). */
@@ -149,7 +156,8 @@ export class ClaudeProvider implements AgentProvider {
       stderr: ctl.stderr,
       env: { ...scrubEnv({ ...process.env, ...o.env }, CLAUDE_ENV_DROP), CLAUDE_AGENT_SDK_CLIENT_APP: 'aidev' },
       ...(input.sessionId ? { resume: input.sessionId } : {}),
-      ...(o.model ? { model: o.model } : {}),
+      ...((input.model ?? o.model) ? { model: input.model ?? o.model } : {}),
+      ...(isClaudeEffort(input.effort) ? { effort: input.effort } : {}),
       ...(o.maxTurns ? { maxTurns: o.maxTurns } : {}),
       ...(o.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: o.pathToClaudeCodeExecutable } : {}),
     };

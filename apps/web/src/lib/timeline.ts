@@ -35,7 +35,7 @@ interface Base {
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
-  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
@@ -59,6 +59,8 @@ export interface TimelineModel {
   sections: TimelineSection[];
   /** Warnings recorded when the task was created (e.g. uncommitted .aidev/). */
   warnings: string[];
+  /** Worktree path from workspace_created, used to shorten paths. */
+  worktree?: string;
   /** Result of pr_created, if any. */
   pr?: { kind: string; url: string };
 }
@@ -139,7 +141,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(m, m.iteration, { ...base, kind: 'state', from: d.from, to: d.to, reason: d.reason, detail: d.detail, pr: d.to === 'PR_CREATED' ? m.pr : undefined });
     }
     case 'workspace_created':
-      return addItem(m, it, { ...base, kind: 'info', title: `Worktree ready on ${d.branch}`, detail: d.cwd });
+      return addItem(typeof d.cwd === 'string' ? { ...m, worktree: d.cwd } : m, it, { ...base, kind: 'info', title: `Worktree ready on ${d.branch}`, detail: d.cwd });
     case 'skill_selected':
       return addItem(m, it, { ...base, kind: 'info', title: d.skill ? `Skill: ${d.skill}${d.auto ? ' (auto)' : ''}` : 'No skill' });
     case 'agent_prompt':
@@ -149,6 +151,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         role: d.role,
         phase: d.phase,
         providerId: d.providerId,
+        ...(typeof d.model === 'string' && d.model ? { model: d.model } : {}),
         prompt: d.prompt,
         entries: [],
         finished: false,
@@ -224,4 +227,61 @@ export function latestDiff(model: TimelineModel): Extract<TimelineItem, { kind: 
     }
   }
   return undefined;
+}
+
+export interface TurnSummary {
+  /** Tool calls that ran, by tool name (blocked calls are not included). */
+  toolCounts: Record<string, number>;
+  /** Distinct changed files, relative to the worktree when it is known. */
+  filesChanged: string[];
+  /** Tool calls refused by G0. */
+  blockedCount: number;
+  usage: { inputTokens: number; outputTokens: number };
+  finalText: string;
+  error?: string;
+}
+
+/** Path relative to the worktree when inside it; anything else is returned unchanged. */
+export function relativePath(path: string, worktree?: string): string {
+  if (!worktree) return path;
+  const root = worktree.replace(/\/+$/, '');
+  if (root === '') return path;
+  if (path === root) return '.';
+  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+}
+
+export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, worktree?: string): TurnSummary {
+  const toolCounts: Record<string, number> = {};
+  const files: string[] = [];
+  let blockedCount = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let finalText = '';
+  let error: string | undefined;
+  for (const e of item.entries) {
+    switch (e.kind) {
+      case 'tool_call':
+        if (e.blocked) blockedCount++;
+        else toolCounts[e.name] = (toolCounts[e.name] ?? 0) + 1;
+        break;
+      case 'file_change': {
+        const rel = relativePath(e.path, worktree);
+        if (!files.includes(rel)) files.push(rel);
+        break;
+      }
+      case 'usage':
+        inputTokens += e.inputTokens;
+        outputTokens += e.outputTokens;
+        break;
+      case 'done':
+        finalText = e.finalText;
+        break;
+      case 'error':
+        error = e.message;
+        break;
+      default:
+        break;
+    }
+  }
+  return { toolCounts, filesChanged: files, blockedCount, usage: { inputTokens, outputTokens }, finalText, ...(error !== undefined ? { error } : {}) };
 }

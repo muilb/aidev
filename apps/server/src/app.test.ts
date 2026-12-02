@@ -208,6 +208,64 @@ describe('server (fake mode)', () => {
     await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'STOPPED');
   });
 
+  it('summary: waiting for plan approval, then all steps done with usage matching task_finished', async () => {
+    const projectId = await registerProject();
+    expect((await app.inject({ method: 'GET', url: '/api/tasks/nope/summary' })).statusCode).toBe(404);
+    const id = (await post('/api/tasks', { projectId, description: 'Add a hello file', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    const waiting = await getJson(`/api/tasks/${id}/summary`);
+    expect(waiting.state).toBe('AWAITING_PLAN_APPROVAL');
+    expect(Object.fromEntries(waiting.steps.map((s: { key: string; status: string }) => [s.key, s.status]))).toMatchObject({
+      plan: 'done',
+      approval: 'waiting',
+      implement: 'pending',
+      pr: 'pending',
+    });
+    expect((await post(`/api/tasks/${id}/plan/approve`)).statusCode).toBe(200);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const s = await getJson(`/api/tasks/${id}/summary`);
+    expect(s.steps.map((x: { status: string }) => x.status)).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
+    const history = (await getJson(`/api/tasks/${id}/history`)).events as { type: string; data: any }[];
+    const usage = history.find((e) => e.type === 'task_finished')!.data.usage;
+    expect(s.tokens.byRole).toEqual(usage);
+    // byTurn sums to the same totals as task_finished.usage
+    const sumTurns = (role: string, k: 'inputTokens' | 'outputTokens') =>
+      s.tokens.byTurn.filter((t: { role: string }) => t.role === role).reduce((a: number, t: any) => a + t[k], 0);
+    expect(sumTurns('implementer', 'inputTokens')).toBe(usage.implementer.inputTokens);
+    expect(sumTurns('reviewer', 'outputTokens')).toBe(usage.reviewer.outputTokens);
+    expect(s.diff.files).toBeGreaterThan(0);
+    expect(s.diff.additions).toBeGreaterThan(0);
+    expect(s.iterations).toBe(1);
+  });
+
+  it('harness gate stats: real run counts, hand-built flaky and never-failed gates', async () => {
+    const projectId = await registerProject();
+    expect((await app.inject({ method: 'GET', url: '/api/harness/gates?projectId=nope' })).statusCode).toBe(404);
+    const id = (await post('/api/tasks', { projectId, description: 'Add a hello file' })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const real = await getJson(`/api/harness/gates?projectId=${projectId}`);
+    expect(real.minRuns).toBe(20);
+    expect(real.gates.length).toBeGreaterThan(0);
+    for (const g of real.gates) expect(g).toMatchObject({ projectId, flaky: false, neverFailed: false });
+    expect(real.gates.find((g: { gate: string }) => g.gate === 'integrity')?.runs).toBeGreaterThan(0);
+
+    const gr = (gate: string, status: string, n = 1) => ({
+      stage: 'g1',
+      iteration: 9,
+      attempt: n,
+      results: [{ gate, status, summary: '', findings: [], scriptHash: 'h1', durationMs: 100 * n }],
+    });
+    ctx.audit.append({ taskId: id, actor: 'system', type: 'commit', payload: { iteration: 9, sha: 'abc123' } });
+    ctx.audit.append({ taskId: id, actor: 'gate', type: 'gate_results', payload: gr('flakygate', 'pass') });
+    ctx.audit.append({ taskId: id, actor: 'gate', type: 'gate_results', payload: gr('flakygate', 'fail', 2) });
+    for (let i = 0; i < 20; i++) ctx.audit.append({ taskId: id, actor: 'gate', type: 'gate_results', payload: gr('steadygate', 'pass') });
+    const s = await getJson(`/api/harness/gates?projectId=${projectId}`);
+    const flaky = s.gates.find((g: { gate: string }) => g.gate === 'flakygate');
+    expect(flaky).toMatchObject({ runs: 2, pass: 1, fail: 1, flaky: true, flakyCount: 1, neverFailed: false, avgDurationMs: 150, recent: ['pass', 'fail'] });
+    expect(s.gates.find((g: { gate: string }) => g.gate === 'steadygate')).toMatchObject({ runs: 20, neverFailed: true, flaky: false });
+    expect((await getJson(`/api/harness/gates?minRuns=21`)).gates.find((g: { gate: string }) => g.gate === 'steadygate').neverFailed).toBe(false);
+  });
+
   it('validates task input', async () => {
     const projectId = await registerProject();
     expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);

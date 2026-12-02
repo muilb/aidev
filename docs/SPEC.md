@@ -137,3 +137,5 @@ Phiên AI không có tài khoản Claude/ChatGPT thật. Mọi test tự động
 
 ## 11. Ngoài phạm vi MVP
 Phân phối dạng desktop (Tauri/Electron), nhiều người dùng, chạy song song nhiều task cùng lúc (mỗi lúc chỉ 1 task), Jev ở các điểm ngoài 2 điểm nêu trong mục 6, gate chạy trong Docker.
+
+> **Ghi chú sau MVP (D-124, thay D-06):** "chạy song song nhiều task" đã được làm sau MVP. Scheduler cho tối đa `maxParallel` (mặc định 2) task cùng lúc, tối đa `maxPerProject` (mặc định 1) mỗi project; slot trống đi tới task đầu tiên trong hàng đợi có project còn chỗ (không còn FIFO thuần); task đang chờ duyệt vẫn giữ slot. Gate `full` của cùng project được khóa (D-122, D-125). Audit vẫn là một chuỗi hash tuyến tính duy nhất (mỗi lần ghi đồng bộ).

@@ -63,7 +63,7 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-025 | Scheduler: `maxParallel`, nhiều approval cùng lúc, recover/shutdown | M3 | M | B-024 | done |
 | B-026 | Giới hạn `maxPerProject`, semaphore theo provider, `slots_changed` | M3 | M | B-025 | done |
 | B-027 | Khóa gate `full` theo project + thử lại `index.lock` | M3 | M | B-025 | done |
-| B-028 | Test tích hợp song song + audit đồng thời + quyết định thay D-06 | M3 | M | B-026, B-027 | todo |
+| B-028 | Test tích hợp song song + audit đồng thời + quyết định thay D-06 | M3 | M | B-026, B-027 | done |
 | B-029 | Web: thanh bên (session gần đây, slots) + đổi chữ Task → Session | M3 | M | B-026 | todo |
 | B-030 | Web: trang Sessions có "Needs you", bộ lọc, thông báo trình duyệt | M3 | M | B-015, B-029 | todo |
 | B-031 | Skill: schema mở rộng + thứ tự Settings → Skill → Session | M4 | M | B-007 | todo |

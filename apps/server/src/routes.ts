@@ -1,4 +1,4 @@
-import { getAuthStatuses, isTerminalState, type OrchestratorEvent } from '@aidev/core';
+import { GateSelfTestError, GatesConfigError, getAuthStatuses, isTerminalState, selfTestGate, type OrchestratorEvent } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -213,6 +213,19 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { projectId } = req.query;
     if (projectId && !projects.get(projectId)) throw new HttpError(404, 'project not found');
     return queryGateStats(db, { projectId: projectId || undefined, minRuns: intParam(req.query.minRuns, DEFAULT_NEVER_FAILED_MIN_RUNS, 1, 100000) });
+  });
+
+  /** B-045: run a gate on its fixtures (<repo>/.aidev/gates/fixtures/<name>/{pass,fail}); gates.yaml read from the working directory. */
+  app.post<{ Params: { id: string; name: string } }>('/api/projects/:id/gates/:name/test', async (req) => {
+    const p = projects.get(req.params.id);
+    if (!p) throw new HttpError(404, 'project not found');
+    try {
+      return await selfTestGate(p.path, req.params.name);
+    } catch (e) {
+      if (e instanceof GateSelfTestError) throw new HttpError(e.code === 'gate_not_found' ? 404 : 400, e.message);
+      if (e instanceof GatesConfigError) throw new HttpError(422, e.message);
+      throw e;
+    }
   });
 
   // ------------------------------------------------------------ SSE

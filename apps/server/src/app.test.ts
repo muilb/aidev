@@ -266,6 +266,26 @@ describe('server (fake mode)', () => {
     expect((await getJson(`/api/harness/gates?minRuns=21`)).gates.find((g: { gate: string }) => g.gate === 'steadygate').neverFailed).toBe(false);
   });
 
+  it('gate self-test API: no_fixtures, ok, failed, 404', async () => {
+    const projectId = await registerProject();
+    const url = (name: string) => `/api/projects/${projectId}/gates/${name}/test`;
+    expect((await post('/api/projects/nope/gates/g/test')).statusCode).toBe(404);
+    expect((await post(url('g'))).statusCode).toBe(404); // no gates.yaml => gate not defined
+    mkdirSync(join(repo, '.aidev/gates/fixtures/g/pass'), { recursive: true });
+    mkdirSync(join(repo, '.aidev/gates/fixtures/g/fail'), { recursive: true });
+    writeFileSync(join(repo, '.aidev/gates.yaml'), 'gates:\n  quick:\n    - name: g\n      run: node .aidev/gates/g.cjs\n    - name: h\n      run: node .aidev/gates/g.cjs\n');
+    writeFileSync(join(repo, '.aidev/gates/g.cjs'), "process.exit(require('fs').existsSync('bad.txt')?1:0)");
+    writeFileSync(join(repo, '.aidev/gates/fixtures/g/fail/bad.txt'), 'x');
+    writeFileSync(join(repo, '.aidev/gates/fixtures/g/pass/good.txt'), 'x');
+    const ok = (await post(url('g'))).json();
+    expect(ok).toMatchObject({ gate: 'g', status: 'ok', missing: [] });
+    expect(ok.cases.map((c: { kind: string; ok: boolean }) => [c.kind, c.ok])).toEqual([['pass', true], ['fail', true]]);
+    expect((await post(url('h'))).json()).toMatchObject({ gate: 'h', status: 'no_fixtures', cases: [] });
+    rmSync(join(repo, '.aidev/gates/fixtures/g/fail/bad.txt'));
+    writeFileSync(join(repo, '.aidev/gates/fixtures/g/fail/other.txt'), 'x');
+    expect((await post(url('g'))).json()).toMatchObject({ status: 'failed' });
+  });
+
   it('validates task input', async () => {
     const projectId = await registerProject();
     expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);

@@ -10,6 +10,7 @@
     "build": "pnpm -r build",
     "test": "pnpm -r build && pnpm -r test",
     "dev": "node scripts/dev.mjs",
+    "gate:test": "node scripts/gate-test.mjs",
     "smoke:real": "node scripts/smoke-real.mjs",
     "start": "node scripts/start.mjs"
   }

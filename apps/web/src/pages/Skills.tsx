@@ -23,7 +23,8 @@ import {
   type SkillForm,
   type Tri,
 } from '../lib/skillForm';
-import type { ModelView, SkillDetail, SkillInfo } from '../lib/types';
+import { bodyToYaml, duplicateName, yamlIssueLines } from '../lib/skillYaml';
+import type { DryRunResult, ModelView, SkillDetail, SkillInfo } from '../lib/types';
 
 const NO_ISSUES: MappedIssues = { byField: {}, general: [] };
 const NEW = '__new__';
@@ -159,12 +160,14 @@ interface EditorProps {
   name: string | null;
   projectId?: string;
   models: ModelView[];
+  /** Names in the list, to pick a free name for a copy. */
+  existingNames: string[];
   /** The editor reports unsaved changes so the page can ask before leaving. */
   onDirty: (dirty: boolean) => void;
   onChanged: (selectName: string | null) => void;
 }
 
-function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProps) {
+function SkillEditor({ name, projectId, models, existingNames, onDirty, onChanged }: EditorProps) {
   const isNew = name === null;
   const [loadedForm, setLoadedForm] = useState<SkillForm>(emptyForm());
   const [form, setFormState] = useState<SkillForm>(emptyForm());
@@ -174,6 +177,19 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saved, setSaved] = useState(false);
+  // B-037: one state, two views. The YAML view edits `yamlText`; the form is not touched until a save returns the skill.
+  const [mode, setMode] = useState<'form' | 'yaml'>('form');
+  const [yamlText, setYamlText] = useState('');
+  /** The text the YAML view started with (the file as saved, or what the unsaved form would write). */
+  const [yamlBase, setYamlBase] = useState('');
+  const [loadedYaml, setLoadedYaml] = useState('');
+  const [yamlErrors, setYamlErrors] = useState<string[]>([]);
+  const [dupName, setDupName] = useState<string>();
+  const [dupError, setDupError] = useState<string>();
+  const [dryOpen, setDryOpen] = useState(false);
+  const [dryTask, setDryTask] = useState('');
+  const [dryResult, setDryResult] = useState<DryRunResult>();
+  const [dryError, setDryError] = useState<string>();
 
   const loading = useLoad(
     async () => {
@@ -183,18 +199,34 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
       const f = formFromSkill(r.skill);
       setLoadedForm(f);
       setFormState(f);
+      setLoadedYaml(r.yaml);
       return r;
     },
     [name, projectId],
   );
 
   const ro = detail ? readOnly(detail) : false;
-  const dirty = !ro && formDirty(form, loadedForm);
+  const formIsDirty = !ro && formDirty(form, loadedForm);
+  const yamlDirty = !ro && yamlText !== loadedYaml;
+  const dirty = mode === 'yaml' ? yamlDirty : formIsDirty;
   const setForm = (patch: Partial<SkillForm>) => {
     setFormState((f) => ({ ...f, ...patch }));
     setSaved(false);
   };
-  const unsaved = dirty || (isNew && !!(form.name || form.description));
+  const yamlEdited = yamlText !== yamlBase;
+  function openYaml() {
+    const text = isNew || formIsDirty ? bodyToYaml(formToBody(form)) : loadedYaml;
+    setYamlText(text);
+    setYamlBase(text);
+    setYamlErrors([]);
+    setIssues(NO_ISSUES);
+    setMode('yaml');
+  }
+  function openForm() {
+    setYamlErrors([]);
+    setMode('form');
+  }
+  const unsaved = dirty || (isNew && !!(form.name || form.description || (mode === 'yaml' && yamlEdited)));
   useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
   const fieldError = (k: string) => issues.byField[k];
 
@@ -210,19 +242,32 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
         return;
       }
     }
+    setYamlErrors([]);
     setBusy(true);
     try {
-      const body = formToBody(form);
+      const yamlMode = mode === 'yaml';
+      const body = yamlMode ? { yaml: yamlText } : formToBody(form);
       const r = isNew ? await api.createSkill({ name: form.name, ...body }) : await api.saveSkill(name, body);
       const f = formFromSkill(r.skill);
       setDetail(r.skill);
       setLoadedForm(f);
       setFormState(f);
+      setLoadedYaml(r.yaml);
+      if (yamlMode) {
+        setYamlText(r.yaml);
+        setYamlBase(r.yaml);
+      }
       setSaved(true);
       onChanged(r.skill.name);
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) {
-        const m = mapIssues(issuesOf(err.body));
+        const list = issuesOf(err.body);
+        if (mode === 'yaml') {
+          setYamlErrors(yamlIssueLines(list));
+          setError(list.length === 0 ? err.message : undefined);
+          return;
+        }
+        const m = mapIssues(list);
         setIssues(m);
         setError(Object.keys(m.byField).length === 0 && m.general.length === 0 ? err.message : m.general.length ? m.general.join('; ') : 'Fix the highlighted fields.');
       } else if (err instanceof ApiError && err.status === 409) {
@@ -245,6 +290,38 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setConfirmDelete(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Duplicate: POST the saved definition under a new name (always to the global directory, Q9b). */
+  async function duplicate() {
+    if (!detail || dupName === undefined) return;
+    const p = nameError(dupName);
+    if (p) return setDupError(p);
+    setBusy(true);
+    setDupError(undefined);
+    try {
+      const r = await api.createSkill({ name: dupName, ...formToBody(formFromSkill(detail)) });
+      setDupName(undefined);
+      onChanged(r.skill.name);
+    } catch (err) {
+      setDupError(err instanceof ApiError && err.status === 400 ? yamlIssueLines(issuesOf(err.body)).join('; ') || err.message : err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dryRun() {
+    if (!detail) return;
+    setBusy(true);
+    setDryError(undefined);
+    try {
+      setDryResult(await api.dryRun(detail.name, dryTask.trim(), projectId));
+    } catch (err) {
+      setDryResult(undefined);
+      setDryError(err instanceof ApiError && err.status === 400 ? yamlIssueLines(issuesOf(err.body)).join('; ') || err.message : err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -286,7 +363,45 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
         </div>
       )}
 
-      <fieldset className="skill-section" disabled={ro || busy} style={{ border: 'none', padding: 0 }}>
+      <div className="row" role="tablist" aria-label="Editor view" style={{ gap: 6 }}>
+        <button type="button" role="tab" aria-selected={mode === 'form'} className={`btn small${mode === 'form' ? ' primary' : ''}`} data-testid="skill-mode-form" disabled={mode === 'yaml' && yamlEdited} title={mode === 'yaml' && yamlEdited ? 'Save the YAML first, or discard its changes' : undefined} onClick={openForm}>
+          Form
+        </button>
+        <button type="button" role="tab" aria-selected={mode === 'yaml'} className={`btn small${mode === 'yaml' ? ' primary' : ''}`} data-testid="skill-mode-yaml" onClick={mode === 'yaml' ? undefined : openYaml}>
+          YAML
+        </button>
+        {mode === 'yaml' && yamlEdited && (
+          <button type="button" className="btn small" data-testid="skill-yaml-reset" onClick={() => setYamlText(yamlBase)}>
+            Discard YAML changes
+          </button>
+        )}
+      </div>
+
+      {mode === 'yaml' && (
+        <div className="stack" data-testid="skill-yaml-panel" style={{ gap: 8 }}>
+          {isNew && (
+            <Field k="name" label="Name" error={fieldError('name') ?? (nameProblem || undefined)} hint="Lowercase letters, digits and hyphens; this is the folder name and cannot change later.">
+              <input data-testid="skill-field-name" aria-invalid={!!(fieldError('name') ?? nameProblem)} className="mono" spellCheck={false} value={form.name} onChange={(e) => setForm({ name: e.target.value })} placeholder="write-docs" />
+            </Field>
+          )}
+          <label>
+            <span>skill.yaml</span>
+            <textarea data-testid="skill-yaml" className="mono skill-yaml" spellCheck={false} aria-invalid={yamlErrors.length > 0} readOnly={ro} value={yamlText} onChange={(e) => (setYamlText(e.target.value), setSaved(false))} />
+          </label>
+          <p className="hint" style={{ margin: 0 }}>
+            The same skill as the form shows. Saving checks it with the server's schema; comments are kept only while you edit the saved file.
+          </p>
+          {yamlErrors.length > 0 && (
+            <div className="alert alert-bad" role="alert" data-testid="skill-yaml-error">
+              {yamlErrors.map((l) => (
+                <div key={l}>{l}</div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'form' && <fieldset className="skill-section" disabled={ro || busy} style={{ border: 'none', padding: 0 }}>
         <div className="stack">
           {isNew && (
             <Field k="name" label="Name" error={fieldError('name') ?? (nameProblem || undefined)} hint="Lowercase letters, digits and hyphens; this is the folder name and cannot change later.">
@@ -349,7 +464,7 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
             Approvals apply only when the skill is picked by hand; they pre-fill the New session form.
           </p>
         </fieldset>
-      </fieldset>
+      </fieldset>}
 
       {issues.general.length > 0 && (
         <div className="alert alert-bad" role="alert" data-testid="skill-general-error">
@@ -382,12 +497,67 @@ function SkillEditor({ name, projectId, models, onDirty, onChanged }: EditorProp
             {isNew ? 'Create skill' : 'Save'}
           </button>
         )}
+        {!isNew && (
+          <button type="button" className="btn" data-testid="skill-duplicate" disabled={busy} title="Copy the saved skill to a new global skill" onClick={() => setDupName(duplicateName(detail!.name, existingNames))}>
+            Duplicate
+          </button>
+        )}
+        {!isNew && (
+          <button type="button" className="btn" data-testid="skill-dryrun" disabled={busy} aria-pressed={dryOpen} onClick={() => setDryOpen((o) => !o)}>
+            Dry-run
+          </button>
+        )}
         {!isNew && !ro && (
           <button type="button" className="btn danger" data-testid="skill-delete" disabled={busy} onClick={() => setConfirmDelete(true)}>
             Delete
           </button>
         )}
       </div>
+
+      {dupName !== undefined && (
+        <div className="stack alert alert-wait" data-testid="skill-duplicate-panel" style={{ gap: 8 }}>
+          <Field k="duplicate" label="Name of the copy" error={dupError}>
+            <input data-testid="skill-duplicate-name" aria-invalid={!!dupError} className="mono" spellCheck={false} value={dupName} onChange={(e) => setDupName(e.target.value)} />
+          </Field>
+          <div className="btn-row">
+            <button type="button" className="btn primary" data-testid="skill-duplicate-confirm" disabled={busy} onClick={duplicate}>
+              Create copy
+            </button>
+            <button type="button" className="btn" data-testid="skill-duplicate-cancel" onClick={() => (setDupName(undefined), setDupError(undefined))}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {dryOpen && !isNew && (
+        <div className="stack" data-testid="skill-dryrun-panel" style={{ gap: 8 }}>
+          <p className="hint" style={{ margin: 0 }}>
+            Shows the prompts a session would send with the saved skill. No agent is called. The plan and the diff are placeholders.
+          </p>
+          <Field k="dryrun" label="Task description">
+            <textarea data-testid="skill-dryrun-task" rows={3} value={dryTask} onChange={(e) => setDryTask(e.target.value)} placeholder="Describe a task to preview" />
+          </Field>
+          <div>
+            <button type="button" className="btn primary" data-testid="skill-dryrun-run" disabled={busy || !dryTask.trim()} onClick={dryRun}>
+              Build prompts
+            </button>
+          </div>
+          <ErrorNote error={dryError} />
+          {dryResult && (
+            <div className="skill-prompts" data-testid="skill-dryrun-result">
+              {(['plan', 'implement', 'review'] as const).map((k) => (
+                <details key={k} open>
+                  <summary>{k === 'plan' ? 'Plan prompt' : k === 'implement' ? 'Implement prompt (round 1)' : 'Review prompt (round 1)'}</summary>
+                  <pre className="pre" data-testid={`skill-dryrun-${k}`}>
+                    {dryResult.prompts[k]}
+                  </pre>
+                </details>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -474,6 +644,7 @@ export function SkillsPage() {
               name={selected === NEW ? null : selected}
               projectId={projectId || undefined}
               models={models.data ?? []}
+              existingNames={skills.map((s) => s.name)}
               onDirty={setDirty}
               onChanged={(n) => {
                 list.reload();

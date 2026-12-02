@@ -4,6 +4,7 @@ import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
 import { PROVIDER_LABEL, type ProviderId } from '../lib/agentDefaults';
 import { ApiError, api } from '../lib/api';
+import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
 import type { ModelBlock, ModelView } from '../lib/types';
@@ -98,7 +99,6 @@ export function NewTaskPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
   const projects = useLoad(() => api.projects());
-  const skills = useLoad(() => api.skills());
   const settings = useLoad(() => api.settings());
   const modelList = useLoad(() => api.models());
   const meta = useMeta();
@@ -142,7 +142,17 @@ export function NewTaskPage() {
 
   const list = projects.data ?? [];
   const selected = projectId || list[0]?.id || '';
-  const preview = { settings: settings.data, metaReviewer: meta.data?.reviewer };
+  // Skills of the chosen repository too (`<repo>/.aidev/skills`, D-128).
+  const skills = useLoad(() => api.skills(selected || undefined), [selected]);
+  const skillList = skills.data?.skills ?? [];
+  const chosen = skill === 'auto' ? undefined : skillList.find((s) => s.name === skill);
+  const preview = { settings: settings.data, metaReviewer: meta.data?.reviewer, skillAgents: chosen?.agents };
+  const pickSkill = (name: string) => {
+    setSkill(name);
+    const d = skillDefaults(skillList.find((s) => s.name === name));
+    setApprovePlan(d.approvePlan);
+    setApprovePR(d.approvePR);
+  };
   const previews: Record<Role, EffectivePreview> = { implementer: previewAgent('implementer', agents.implementer, preview), reviewer: previewAgent('reviewer', agents.reviewer, preview) };
   const checks: Record<Role, RoleCheck> = { implementer: checkRole('implementer', agents.implementer, preview, modelList.data), reviewer: checkRole('reviewer', agents.reviewer, preview, modelList.data) };
   const setAgent = (role: Role, c: AgentChoice) => {
@@ -203,11 +213,12 @@ export function NewTaskPage() {
             </label>
             <label>
               <span>Skill</span>
-              <select data-testid="task-skill-select" value={skill} onChange={(e) => setSkill(e.target.value)}>
+              <select data-testid="task-skill-select" value={skill} onChange={(e) => pickSkill(e.target.value)}>
                 <option value="auto">Auto (let aidev choose)</option>
-                {skills.data?.skills.map((s) => (
+                {skillList.map((s) => (
                   <option key={s.name} value={s.name}>
                     {s.name}
+                    {s.kind === 'draft' ? ' (draft)' : ''}
                   </option>
                 ))}
               </select>
@@ -221,15 +232,36 @@ export function NewTaskPage() {
                 max={50}
                 value={maxIterations}
                 onChange={(e) => setMaxIterations(e.target.value)}
-                placeholder="default"
+                placeholder={chosen?.maxIterations !== undefined ? `${chosen.maxIterations} (skill)` : 'default'}
               />
             </label>
           </div>
-          {skill !== 'auto' && <p className="hint">{skills.data?.skills.find((s) => s.name === skill)?.description}</p>}
+          <div className="skill-cards" role="group" aria-label="Skill" data-testid="task-skill-cards">
+            <button type="button" className="skill-card" aria-pressed={skill === 'auto'} data-testid="task-skill-card" data-skill="auto" onClick={() => pickSkill('auto')}>
+              <strong>Auto</strong>
+              <span className="skill-card-desc">aidev picks the skill that fits the description. Draft skills are never picked.</span>
+            </button>
+            {skillList.map((s) => (
+              <button type="button" key={s.name} className="skill-card" aria-pressed={skill === s.name} data-testid="task-skill-card" data-skill={s.name} data-kind={s.kind} onClick={() => pickSkill(s.name)}>
+                <span className="skill-item-head">
+                  <strong>{s.name}</strong>
+                  {s.source === 'project' && <span className="badge tone-idle">project</span>}
+                  {s.kind === 'draft' && <span className="badge tone-wait">draft</span>}
+                </span>
+                <span className="skill-card-desc">{s.whenToUse ?? s.description}</span>
+              </button>
+            ))}
+          </div>
+          {chosen && (
+            <p className="hint" data-testid="task-skill-note">
+              {chosen.whenToUse ?? chosen.description}
+              {skillDefaultsText(chosen) && <> (Skill defaults: {skillDefaultsText(chosen)}.)</>}
+            </p>
+          )}
 
           <fieldset className="stack" data-testid="task-agents">
             <legend>Agents</legend>
-            <p className="hint">Empty fields follow Settings. The line under each agent shows what will actually run and where each value comes from.</p>
+            <p className="hint">Empty fields follow the chosen skill, then Settings. The line under each agent shows what will actually run and where each value comes from.</p>
             {(['implementer', 'reviewer'] as const).map((role) => (
               <AgentRow key={role} role={role} choice={agents[role]} onChange={(c) => setAgent(role, c)} preview={previews[role]} check={checks[role]} models={modelList.data ?? []} serverBlock={serverBlock?.role === role ? serverBlock : undefined} />
             ))}

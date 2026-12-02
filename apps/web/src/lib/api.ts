@@ -1,7 +1,7 @@
 import type { AgentChoicePayload } from './models';
 import type { ResumeBody } from './resume';
 import type { Slots } from './sessions';
-import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
+import type { AuditRow, DryRunResult, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -57,6 +57,8 @@ export const api = {
   createSkill: (body: Record<string, unknown>) => post<SkillResult>('/api/skills', body),
   /** Body: the skill fields, or `{yaml}`. */
   saveSkill: (name: string, body: Record<string, unknown>) => request<SkillResult>(`/api/skills/${encodeURIComponent(name)}`, { method: 'PUT', json: body }),
+  /** Builds the plan / implement / review prompts of a skill for a task description; calls no agent. */
+  dryRun: (name: string, taskDescription: string, projectId?: string) => post<DryRunResult>(`/api/skills/${encodeURIComponent(name)}/dry-run`, { taskDescription, ...(projectId ? { projectId } : {}) }),
   deleteSkill: (name: string) => request<void>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
   task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),

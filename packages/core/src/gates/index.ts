@@ -9,7 +9,7 @@ export {
   type GatesConfig,
 } from './config.js';
 export { ScriptGateRunner, ScriptGateSession, defaultMaxParallel, gateBatches, type ScriptGateRunnerOptions } from './runner.js';
-export { GateResultCache, DEFAULT_GATE_CACHE_ENTRIES, gateCache, gateCacheKey } from './cache.js';
+export { GateResultCache, DEFAULT_GATE_CACHE_ENTRIES, gateCache, gateCacheKey, type GateCacheContext } from './cache.js';
 export {
   runScriptGate,
   parseGateStdout,

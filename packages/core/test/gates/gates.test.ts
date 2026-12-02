@@ -1785,5 +1785,48 @@ process.exit(Number(code ?? 0));
       expect(cache.get('p', 'k2')).toBeUndefined();
       expect(cache.get('p', 'k1')).toBeDefined();
     });
+
+    const diffOf = (...stats: [string, number, number][]) => ({
+      diff: { patch: '', files: stats.map(([p]) => p), linesChanged: 0, fileStats: stats.map(([path, added, removed]) => ({ path, added, removed })) },
+    });
+
+    it('the key covers the context: same input files but another base_ref or changed_files → miss', async () => {
+      const log = join(tempDir(), 'log.txt');
+      const cache = new GateResultCache();
+      const r = cachedRepo(log);
+      const s = await init(r, { cache });
+      const ctxA = diffOf(['src/a.txt', 1, 0]);
+      const a = (await s.run('g2', input(r, 'p1', ctxA)))[0]!;
+      expect((await s.run('g2', input(r, 'p1', ctxA)))[0]!.cached).toBe(true);
+      // Same files, changed_files in another order: still a hit (sorted by path).
+      const reordered = diffOf(['src/z.txt', 2, 0], ['src/a.txt', 1, 0]);
+      await s.run('g2', input(r, 'p1', reordered));
+      expect((await s.run('g2', input(r, 'p1', diffOf(['src/a.txt', 1, 0], ['src/z.txt', 2, 0]))))[0]!.cached).toBe(true);
+      expect(runs(log, 'g')).toBe(2);
+      // Other changed_files (count or line numbers) → miss.
+      expect((await s.run('g2', input(r, 'p1', diffOf(['src/a.txt', 2, 0]))))[0]!.cached).toBeUndefined();
+      // Another base_ref with the same changed_files → miss.
+      const other = { ...input(r, 'p1', ctxA), workspace: { ...r.handle, baseRef: 'other-base' } };
+      const b = (await s.run('g2', other))[0]!;
+      expect(b.cached).toBeUndefined();
+      expect(b.cacheInputsKey).not.toBe(a.cacheInputsKey);
+      expect(runs(log, 'g')).toBe(4);
+      await s.dispose?.();
+    });
+
+    it('builtin scope never hits across tasks whose changed_files differ', async () => {
+      const cache = new GateResultCache();
+      const yamlText = `gates:\n  full:\n    - { name: scope, use: builtin/scope, with: { allow_write: ["src/**"] }, cache_inputs: ["src/**"] }\n`;
+      const r = repo({ '.aidev/gates.yaml': yamlText, 'src/a.txt': 'a\n', 'docs/x.md': 'x\n' });
+      const taskA = await init(r, { cache });
+      expect((await taskA.run('g2', input(r, 'p1', diffOf(['src/a.txt', 1, 0]))))[0]).toMatchObject({ status: 'pass' });
+      // Task B: identical src/** content, but it also touched docs/ → scope must run and fail.
+      const taskB = await new ScriptGateRunner({ cache }).init({ taskId: 't2', workspace: { ...r.handle, taskId: 't2' }, extraGates: [] });
+      const res = (await taskB.run('g2', { ...input(r, 'p1', diffOf(['src/a.txt', 1, 0], ['docs/x.md', 1, 0])), taskId: 't2' }))[0]!;
+      expect(res.cached).toBeUndefined();
+      expect(res.status).toBe('fail');
+      expect(res.findings.map((f) => f.file)).toEqual(['docs/x.md']);
+      for (const x of [taskA, taskB]) await x.dispose?.();
+    });
   });
 });

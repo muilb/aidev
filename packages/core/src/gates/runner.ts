@@ -312,17 +312,19 @@ export class ScriptGateSession implements GateSession {
   }
 
   /**
-   * Run one gate definition. With `cache_inputs` and a project id (B-044, D-121f): compute the cache
-   * key first and replay a stored `pass` instead of running; store the new result when it passes.
+   * Run one gate definition. With `cache_inputs`, a project id and a stage context (B-044, D-121f):
+   * compute the cache key (inputs + definition + base_ref + changed_files) first and replay a stored
+   * `pass` instead of running; store the new result when it passes. `plan`/`review` are not in the key.
    */
   private async runGate(def: GateDefinition, stage: GateStage, input: GateStageInput, context: GateContextV2 | undefined, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
     const run = () => (def.use !== undefined ? this.builtin(def, stage, input, context, signal) : this.script(def, stage, input, contextPath, signal));
     const projectId = input.projectId;
-    if (def.cache_inputs === undefined || projectId === undefined) return run();
+    // No context (it failed to build) → no cache: the key must cover base_ref + changed_files.
+    if (def.cache_inputs === undefined || projectId === undefined || context === undefined) return run();
     const started = Date.now();
     let key: string;
     try {
-      key = await gateCacheKey(def, hashGateCommand(def, input.workspace.cwd), input.workspace.cwd, signal);
+      key = await gateCacheKey(def, hashGateCommand(def, input.workspace.cwd), input.workspace.cwd, context, signal);
     } catch {
       // Unreadable inputs or a bad definition: never skip a gate on doubt, just run it uncached.
       return signal.aborted ? abortedResult(def.name) : run();

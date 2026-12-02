@@ -282,3 +282,80 @@ loop: { max_iterations: 1 }
     await next.shutdown();
   });
 });
+
+describe('integration: resume (B-019)', () => {
+  it('resume at REVIEWING reopens the worktree; integrity still compares against the task-start baseline', async () => {
+    const yaml = `gates:
+  quick: [{ name: extra, run: "node gates/extra.mjs", timeout: 30 }]
+loop: { max_iterations: 2 }
+`;
+    const failReview = { finalText: reviewJson('fail', [{ file: 'hello.txt', line: 1, severity: 'major', message: 'shout it' }]) };
+    const env = setup(yaml, {
+      phases: {
+        plan: PLAN,
+        implement: [{ files: { 'hello.txt': 'hello\n' } }, { files: { 'hello.txt': 'HELLO\n', 'a.test.js': '// tests removed\n' } }],
+        review: [{ error: 'model: codex: no access to model `gpt-x`' }, failReview],
+      },
+    });
+    writeFileSync(join(env.repo, 'a.test.js'), "it('one', () => {});\nit('two', () => {});\n");
+    sh(env.repo, 'add', '-A');
+    sh(env.repo, 'commit', '-qm', 'tests');
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    const failed = env.tasks.get(t.id)!;
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable', iteration: 1 });
+    const baseline = env.tasks.getGateBaseline(t.id);
+    expect(baseline).toBeTruthy();
+
+    // Leftovers in the worktree are discarded when the run resumes.
+    writeFileSync(join(failed.worktreePath!, 'scratch.txt'), 'leftover\n');
+    expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();
+    await env.orchestrator.resume(t.id, { from: 'REVIEWING' });
+    await env.orchestrator.whenIdle();
+
+    const task = env.tasks.get(t.id)!;
+    // Review (round 1) failed → round 2 weakened a test → integrity (baseline from task start) fails → max_iterations=2.
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 2 });
+    expect(ofType(env.events, 'workspace_restored').find((e) => e.stage === 'resume')!.discarded).toEqual(['scratch.txt']);
+    const lastG1 = ofType(env.events, 'gate_results').filter((e) => e.stage === 'g1').at(-1)!;
+    expect(lastG1.iteration).toBe(2);
+    expect(lastG1.results.find((r) => r.gate === 'integrity')!.status).toBe('fail');
+    expect(env.tasks.getGateBaseline(t.id)).toBe(baseline);
+    // The plan ran once; one commit per implementing round.
+    expect(ofType(env.events, 'agent_prompt').filter((e) => e.phase === 'plan')).toHaveLength(1);
+    expect(sh(env.repo, 'rev-list', '--count', `HEAD..aidev/${t.id}`)).toBe('2');
+    // A failed integrity check blocks any further resume.
+    expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('integrity_failed');
+    expect(env.audit.verify().ok).toBe(true);
+  });
+
+  it('GitWorkspace.open refuses a worktree whose HEAD left the task branch', async () => {
+    const env = setup('gates: {}\n', { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } }, review: { error: 'model: x' } } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    const failed = env.tasks.get(t.id)!;
+    sh(failed.worktreePath!, 'checkout', '-q', '--detach');
+    await env.orchestrator.resume(t.id, { from: 'REVIEWING' });
+    await env.orchestrator.whenIdle();
+    const task = env.tasks.get(t.id)!;
+    expect(task.state).toBe('FAILED');
+    expect(task.endReason).toBe('workspace_error');
+    expect(task.endDetail).toMatch(/detached HEAD/);
+  });
+
+  it('a commit added to the task branch outside aidev blocks resuming into REVIEWING (head_changed)', async () => {
+    const env = setup('gates: {}\n', { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } }, review: { error: 'model: x' } } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    const wt = env.tasks.get(t.id)!.worktreePath!;
+    expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();
+    writeFileSync(join(wt, 'sneaky.txt'), 'not gated\n');
+    sh(wt, 'add', '-A');
+    sh(wt, 'commit', '-qm', 'outside aidev');
+    await expect(env.orchestrator.resume(t.id, { from: 'REVIEWING' })).rejects.toMatchObject({ code: 'head_changed' });
+    // Reset back to the base: still refused (HEAD is not the gated commit either).
+    sh(wt, 'reset', '-q', '--hard', env.tasks.get(t.id)!.baseRef!);
+    await expect(env.orchestrator.resume(t.id, { from: 'REVIEWING' })).rejects.toMatchObject({ code: 'head_changed' });
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+  });
+});

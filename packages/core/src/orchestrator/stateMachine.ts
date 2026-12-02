@@ -53,25 +53,59 @@ export function canResume(from: TaskState, to: TaskState): boolean {
 /** The part of a recorded `gate_results` event that resumability depends on. */
 export interface RecordedGateStage {
   stage: GateStage;
+  /** Iteration of the run; when given (with `task.iteration`), REVIEWING requires G1/G2 of the current iteration. */
+  iteration?: number;
   results: readonly Pick<GateResult, 'gate' | 'status'>[];
 }
 
-export type ResumeBlocker = 'not_resumable_state' | 'no_worktree' | 'integrity_failed';
+export type ResumeBlocker =
+  | 'not_resumable_state'
+  | 'no_worktree'
+  | 'no_baseline'
+  | 'integrity_failed'
+  | 'integrity_unverified'
+  | 'gates_not_passed'
+  | 'verifying_findings'
+  /** Set by Orchestrator.resume (needs the worktree): HEAD is not the last gated commit. REVIEWING only. */
+  | 'head_changed'
+  /** Set by Orchestrator.resume: the task branch has no changes vs baseRef. REVIEWING only. */
+  | 'empty_diff';
 
 /**
- * Why a task cannot be resumed, or null when it can.
+ * Why a task cannot be resumed (into `to`, or into any resume state when `to` is omitted), or null when it can.
  *  - not_resumable_state: the task is not FAILED/STOPPED (still running, queued, or PR_CREATED);
  *  - no_worktree: no worktree was ever recorded (the caller still checks that it exists on disk);
+ *  - no_baseline: `gateBaseline` is null — the task-start gate baselines were never stored (D-103). Only
+ *    checked when the field is given (the orchestrator always passes `TaskStore.getGateBaseline()`);
  *  - integrity_failed: the most recent G1 run (last `g1` entry of `gateStages`, in audit order) has an
  *    `integrity` result with status `fail`. Resuming would let REVIEWING/PR follow a failed integrity check.
+ *  REVIEWING only (B-019) — the review continues on the last commit without re-running G1/G2:
+ *  - integrity_unverified: the most recent G1 has no `integrity` result with status `pass` (env_error,
+ *    or no G1 at all); only IMPLEMENTING may follow (D-103);
+ *  - gates_not_passed: the most recent G1, or the last G2 after it, did not pass entirely; there is no
+ *    such G2; or they belong to an earlier iteration than the task's current one;
+ *  - verifying_findings: the task ended in VERIFYING_FINDINGS (`lastActiveState`); resuming at the
+ *    reviewer would skip checking the open review findings, so only IMPLEMENTING may follow.
  */
 export function resumeBlocker(
-  task: { state: TaskState; worktreePath: string | null },
+  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number; lastActiveState?: TaskState },
   gateStages: readonly RecordedGateStage[],
+  to?: ResumeState,
 ): ResumeBlocker | null {
   if (task.state !== 'FAILED' && task.state !== 'STOPPED') return 'not_resumable_state';
   if (!task.worktreePath) return 'no_worktree';
-  const lastG1 = gateStages.filter((s) => s.stage === 'g1').at(-1);
+  if (task.gateBaseline === null) return 'no_baseline';
+  const g1Index = gateStages.findLastIndex((s) => s.stage === 'g1');
+  const lastG1 = g1Index >= 0 ? gateStages[g1Index] : undefined;
   if (lastG1?.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail')) return 'integrity_failed';
+  if (to !== 'REVIEWING') return null;
+  if (!lastG1?.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'pass')) return 'integrity_unverified';
+  const lastG2 = gateStages.slice(g1Index + 1).findLast((s) => s.stage === 'g2');
+  const passedNow = (s: RecordedGateStage | undefined): boolean =>
+    !!s &&
+    s.results.every((r) => r.status === 'pass') &&
+    (s.iteration === undefined || task.iteration === undefined || s.iteration === task.iteration);
+  if (!passedNow(lastG1) || !passedNow(lastG2)) return 'gates_not_passed';
+  if (task.lastActiveState === 'VERIFYING_FINDINGS') return 'verifying_findings';
   return null;
 }

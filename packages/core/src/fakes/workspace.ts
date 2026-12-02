@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { join, relative, sep } from 'node:path';
 import type { DiffResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from '../workspace/types.js';
@@ -55,6 +55,22 @@ export class FakeWorkspace implements Workspace {
     mkdirSync(cwd, { recursive: true });
     return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch: `aidev/${input.taskId}`, baseRef: input.baseRef ?? 'fake-base' };
   }
+
+  /** Resume (B-019): the task's directory must still exist; the committed snapshot lives on in this instance. */
+  async open(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+    this.signals.push({ method: 'open', signal: opts?.signal });
+    if (!existsSync(handle.cwd)) throw new Error(`worktree is gone: ${handle.cwd}`);
+    return { ...handle };
+  }
+
+  /** The task's last commit sha (`handle.baseRef` before any); `headOverride` simulates a moved branch. */
+  async head(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<string> {
+    this.signals.push({ method: 'head', signal: opts?.signal });
+    return this.headOverride.get(handle.taskId) ?? this.commits.filter((c) => c.taskId === handle.taskId).at(-1)?.sha ?? handle.baseRef;
+  }
+
+  /** Test hook: make head() report `sha` for `taskId` (e.g. a commit made outside aidev). */
+  readonly headOverride = new Map<string, string>();
 
   async commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {
     this.signals.push({ method: 'commit', signal: opts?.signal });

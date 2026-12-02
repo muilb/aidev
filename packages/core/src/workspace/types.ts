@@ -52,6 +52,14 @@ export interface WorkspaceCallOptions {
 export interface Workspace {
   /** Create worktree + branch `aidev/<taskId>` from the repo's current HEAD (or baseRef if given). */
   create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
+  /**
+   * Re-open the handle of a task's existing worktree (resume, B-019). Never creates anything; throws when
+   * the worktree is gone, HEAD is not on `branch`, or `baseRef` is no longer an ancestor of HEAD (D-88).
+   * Optional: without it the orchestrator rebuilds the handle from the stored fields as is.
+   */
+  open?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
+  /** The commit HEAD points at (sha, as returned by `commit`). Optional; used to check a resume (B-019). */
+  head?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<string>;
   /** Stage everything and commit on the task branch. Returns null sha when there was nothing to commit. */
   commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }>;
   /** Committed changes of the task branch vs baseRef (`baseRef..HEAD`). Uncommitted/untracked files are ignored (D-85). */

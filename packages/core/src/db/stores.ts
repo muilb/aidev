@@ -66,7 +66,9 @@ export interface NewTaskInput {
 export type TaskPatch = Partial<
   Pick<
     Task,
-    'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill' | 'implementerSessionId' | 'baseRef'
+    | 'state' | 'iteration' | 'endReason' | 'endDetail' | 'plan' | 'branch' | 'worktreePath' | 'prUrl' | 'prKind' | 'resolvedSkill' | 'implementerSessionId' | 'baseRef'
+    // Reviewer override given with a resume (B-019).
+    | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'
   >
 >;
 
@@ -161,6 +163,9 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   resolvedSkill: 'resolved_skill',
   implementerSessionId: 'implementer_session_id',
   baseRef: 'base_ref',
+  reviewerProvider: 'reviewer_provider',
+  reviewerModel: 'reviewer_model',
+  reviewerEffort: 'reviewer_effort',
 };
 
 export class ProjectStore {

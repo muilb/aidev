@@ -46,14 +46,34 @@ export class FakeWorkspace implements Workspace {
   /** Paths discarded by each restore() call that discarded something. */
   readonly restores: { taskId: string; discarded: string[] }[] = [];
   private readonly committed = new Map<string, Map<string, string>>();
+  /** Files a forked task started from (B-023); the diff only reports what differs from them. */
+  private readonly bases = new Map<string, Map<string, string>>();
 
   constructor(private readonly options: FakeWorkspaceOptions) {}
 
-  async create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+  async create(input: { taskId: string; repoPath: string; baseRef?: string; baseBranch?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
     this.signals.push({ method: 'create', signal: opts?.signal });
     const cwd = join(this.options.rootDir, input.taskId);
     mkdirSync(cwd, { recursive: true });
-    return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch: `aidev/${input.taskId}`, baseRef: input.baseRef ?? 'fake-base' };
+    // Fork (B-023): `baseRef` is a commit of another task → start from its committed files (the last snapshot of that task).
+    const from = input.baseRef ? this.commits.find((c) => c.sha === input.baseRef) : undefined;
+    const snap = from && this.committed.get(from.taskId);
+    if (snap) {
+      for (const [f, content] of snap) {
+        mkdirSync(dirname(join(cwd, f)), { recursive: true });
+        writeFileSync(join(cwd, f), content);
+      }
+      this.committed.set(input.taskId, new Map(snap));
+      this.bases.set(input.taskId, new Map(snap));
+    }
+    return {
+      taskId: input.taskId,
+      repoPath: input.repoPath,
+      cwd,
+      branch: `aidev/${input.taskId}`,
+      baseRef: input.baseRef ?? 'fake-base',
+      ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+    };
   }
 
   /** Resume (B-019): the task's directory must still exist; the committed snapshot lives on in this instance. */
@@ -86,7 +106,8 @@ export class FakeWorkspace implements Workspace {
     this.signals.push({ method: 'diff', signal: opts?.signal });
     if (this.options.diff) return this.options.diff(handle);
     const snap = this.committed.get(handle.taskId) ?? new Map<string, string>();
-    const files = [...snap.keys()];
+    const base = this.bases.get(handle.taskId);
+    const files = [...snap.keys()].filter((f) => base?.get(f) !== snap.get(f));
     let linesChanged = 0;
     const patch = files
       .map((f) => {

@@ -128,8 +128,8 @@ describe('migration 4 (B-018)', () => {
     old.close();
 
     db = openDatabase({ path });
-    expect(db.pragma('user_version', { simple: true })).toBe(4);
-    expect(SCHEMA_VERSION).toBe(4);
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION); // v3 → latest (was 4 before migration 5)
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(4);
     const tasks = new TaskStore(db);
     const t1 = tasks.get('t1')!;
     expect(t1).toMatchObject({ description: 'old task', state: 'FAILED', worktreePath: '/wt/t1', implementerModel: 'opus', implementerSessionId: null, baseRef: null });
@@ -166,5 +166,47 @@ describe('stores', () => {
     expect(tasks.list({ states: ['CREATED'] }).map((t) => t.id)).toEqual([t2.id]);
     expect(tasks.list({ projectId: p.id })).toHaveLength(2);
     expect(() => tasks.create({ projectId: 'nope', description: 'x' })).toThrow();
+  });
+});
+
+describe('migration 5 (B-023)', () => {
+  it('upgrades a v4 database with data; fork columns default to null and round-trip', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN gate_baseline TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
+      ALTER TABLE tasks ADD COLUMN base_ref TEXT;
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, base_ref, gate_baseline, created_at, updated_at)
+        VALUES ('t1', 1, 'p1', 'old task', 'PR_CREATED', 'abc', '{"v":1}', 't', 't');
+    `);
+    old.pragma('user_version = 4');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
+    const tasks = new TaskStore(db);
+    expect(tasks.get('t1')).toMatchObject({ description: 'old task', baseRef: 'abc', forkedFrom: null, forkPoint: null });
+    expect(tasks.getGateBaseline('t1')).toBe('{"v":1}');
+    const f = tasks.create({ projectId: 'p1', description: 'fork', forkedFrom: 't1', forkPoint: 'def' });
+    expect(tasks.get(f.id)).toMatchObject({ forkedFrom: 't1', forkPoint: 'def' });
   });
 });

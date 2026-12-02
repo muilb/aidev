@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
+import { ForkButton, ForkedFrom } from '../ForkButton';
 import { Inspector } from '../Inspector';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
@@ -167,6 +168,7 @@ export function TaskDetailPage() {
         </div>
         <div className="page-actions">
           <StateBadge state={t.state} label={outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })} />
+          <ForkButton task={t} />
           {live && (
             <button className="btn danger" onClick={stop} disabled={stopping} data-testid="stop-button">
               {stopping ? 'Stopping…' : 'Stop'}
@@ -185,6 +187,7 @@ export function TaskDetailPage() {
         <span>
           <span className="muted">Skill</span> {t.resolvedSkill ?? t.skill ?? (t.skill === null ? 'Auto' : 'none')}
         </span>
+        <ForkedFrom task={t} />
         {currentModel(model) && (
           <span>
             <span className="muted">Model</span> <span className="chip" data-testid="task-model">{currentModel(model)}</span>

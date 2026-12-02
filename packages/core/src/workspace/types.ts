@@ -50,8 +50,8 @@ export interface WorkspaceCallOptions {
 }
 
 export interface Workspace {
-  /** Create worktree + branch `aidev/<taskId>` from the repo's current HEAD (or baseRef if given). */
-  create(input: { taskId: string; repoPath: string; baseRef?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
+  /** Create worktree + branch `aidev/<taskId>` from the repo's current HEAD (or baseRef if given). `baseBranch` sets the PR base branch (fork, B-023). */
+  create(input: { taskId: string; repoPath: string; baseRef?: string; baseBranch?: string }, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle>;
   /**
    * Re-open the handle of a task's existing worktree (resume, B-019). Never creates anything; throws when
    * the worktree is gone, HEAD is not on `branch`, or `baseRef` is no longer an ancestor of HEAD (D-88).

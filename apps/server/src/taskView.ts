@@ -60,10 +60,12 @@ export interface TaskView extends Task {
    * (only resume() does) and `from: IMPLEMENTING` may still be refused as `unsupported` by resume().
    * Resuming discards uncommitted changes in the worktree (D-114).
    */
+  /** B-023: `#seq` of the task this one was forked from (`forkedFrom` is its id, `forkPoint` the commit sha); null = not a fork. */
+  forkedFromSeq: number | null;
   resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
 }
 
-export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv }): Promise<TaskView> {
+export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined }): Promise<TaskView> {
   const p = orch.pendingApproval();
   let effective = task.maxIterations ?? undefined;
   if (effective === undefined) {
@@ -86,6 +88,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env),
+    forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
   };
 }

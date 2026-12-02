@@ -65,6 +65,8 @@ export type OrchestratorEventBody =
       /** New iteration cap given with the resume (B-020). */
       maxIterations?: number;
     }
+  /** A task was created by forking another (B-023): `from` = source task id, `sha` = the commit its worktree starts from. */
+  | { type: 'task_forked'; taskId: string; from: string; fromSeq: number | null; sha: string }
   | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string; baseBranch?: string }
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
   | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string }

@@ -1195,3 +1195,33 @@ describe('Orchestrator — model_unavailable from the fake (B-009)', () => {
     expect(task.state).toBe('PR_CREATED');
   });
 });
+
+describe('Orchestrator — fork (B-023)', () => {
+  it('copies description, resolved skill, approvals, cap and raw agents; overrides replace them; fake workspace starts from the commit', async () => {
+    h = createHarness({ provider: fakeScenario('pass') });
+    const src = await h.run({ skill: null, approvePR: false, maxIterations: 4, implementerModel: 'opus', reviewerProvider: 'codex', reviewerModel: 'gpt-5-codex' });
+    h.tasks.update(src.id, { resolvedSkill: 'review-only' });
+    const f = h.orchestrator.forkTask(src.id);
+    expect(f).toMatchObject({
+      description: src.description,
+      skill: 'review-only',
+      maxIterations: 4,
+      implementerModel: 'opus',
+      reviewerProvider: 'codex',
+      reviewerModel: 'gpt-5-codex',
+      forkedFrom: src.id,
+      forkPoint: h.workspace.commits[0]!.sha,
+    });
+    await h.orchestrator.whenIdle();
+    // The fork's worktree started with the source's files; the fake diff only lists what is new.
+    const done = h.tasks.get(f.id)!;
+    expect(readFileSync(join(done.worktreePath!, 'src/hello.txt'), 'utf8')).toBe('hello\n');
+    expect(done.baseRef).toBe(h.workspace.commits[0]!.sha);
+
+    const g = h.orchestrator.forkTask(src.id, { description: 'other', implementer: { provider: null, model: null, effort: null }, maxIterations: null, approvePlan: true });
+    expect(g).toMatchObject({ description: 'other', implementerModel: null, maxIterations: null, approvePlan: true, reviewerModel: 'gpt-5-codex' });
+    h.orchestrator.stop(g.id);
+    await h.orchestrator.whenIdle();
+    expect(() => h.orchestrator.forkTask('missing')).toThrowError(expect.objectContaining({ code: 'not_found' }));
+  });
+});

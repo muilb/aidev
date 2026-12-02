@@ -44,6 +44,11 @@ export interface Task {
   reviewerProvider: string | null;
   reviewerModel: string | null;
   reviewerEffort: string | null;
+  /** B-023: the task this one was forked from (id, `#seq`) and the commit its worktree started from; null = not a fork. */
+  forkedFrom: string | null;
+  forkedFromSeq: number | null;
+  forkPoint: string | null;
+  baseRef: string | null;
   createdAt: string;
   updatedAt: string;
 }

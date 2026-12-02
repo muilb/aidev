@@ -44,6 +44,17 @@ export interface PullRequestResult {
   note?: string;
 }
 
+/** B-059: the base a task branch was made from has moved forward (`from` = the task's baseRef, `to` = the new tip). */
+export interface BaseAdvance {
+  from: string;
+  to: string;
+  /** The branch whose tip `to` is (`refs/heads/<branch>`, or its remote-tracking ref when that is further ahead). */
+  branch: string;
+}
+
+/** B-059: outcome of a harness rebase. A conflict leaves the worktree exactly as it was (the rebase was aborted). */
+export type RebaseResult = { ok: true; newBaseRef: string; head: string } | { ok: false; conflict: true; files: string[] };
+
 /** Optional per-call options; `signal` is aborted when the user stops the task. */
 export interface WorkspaceCallOptions {
   signal?: AbortSignal;
@@ -65,6 +76,26 @@ export interface Workspace {
    * Optional; a resume reads the task's flow from the base commit with it (B-052).
    */
   readBaseFile?(handle: WorkspaceHandle, path: string, opts?: WorkspaceCallOptions): Promise<string | null>;
+  /**
+   * B-059: has the base moved forward? Compares `handle.baseRef` with the tip of `branch` (default `handle.baseBranch`;
+   * a stacked task passes `aidev/<A>`) and of its remote-tracking ref, whichever is further ahead. Only a forward move
+   * counts: the tip must contain baseRef and must not already be contained in the task's HEAD. Null otherwise, and
+   * when the branch is unknown. Never fetches.
+   */
+  baseAdvanced?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseAdvance | null>;
+  /** B-059: `git fetch` the base branch from the remote (if any) into its remote-tracking ref. Errors are returned, not thrown. */
+  fetchBase?(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<{ fetched: boolean; error?: string }>;
+  /**
+   * B-059: harness rebase (never the agent) of the task branch from `handle.baseRef` onto `onto`
+   * (`git rebase --onto <onto> <baseRef>`). The tree must be clean. A conflict aborts the rebase and reports the
+   * conflicting files; HEAD and the tree are then unchanged. On success `onto` is an ancestor of the new HEAD (D-88).
+   */
+  rebase?(handle: WorkspaceHandle, onto: string, opts?: WorkspaceCallOptions): Promise<RebaseResult>;
+  /**
+   * B-059: run `fn` on a temporary, read-only-by-convention checkout of commit `ref` (outside the task worktree),
+   * removed afterwards. Used to capture the gate baseline of a new base.
+   */
+  withCheckout?<T>(handle: WorkspaceHandle, ref: string, fn: (cwd: string) => Promise<T>, opts?: WorkspaceCallOptions): Promise<T>;
   /** Stage everything and commit on the task branch. Returns null sha when there was nothing to commit. */
   commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }>;
   /** Committed changes of the task branch vs baseRef (`baseRef..HEAD`). Uncommitted/untracked files are ignored (D-85). */

@@ -79,7 +79,7 @@ export type OrchestratorEventBody =
   | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[]; waitedMs?: number }
   | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
   /** Uncommitted files (gate artifacts) discarded after a gate stage or before the PR (D-85). Only recorded when non-empty. */
-  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr' | 'resume'; discarded: string[] }
+  | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr' | 'resume' | 'rebase'; discarded: string[] }
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
@@ -110,6 +110,15 @@ export type OrchestratorEventBody =
    * it created or changed). `fail` = the stored payload was invalid / could not be applied; `reason` then says why.
    */
   | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string }
+  /** B-059: the user asked to sync the task onto its advanced base (`POST /api/tasks/:id/sync-base`); applied at the next eligible step boundary. */
+  | { type: 'base_sync_requested'; taskId: string; from: string; to: string; branch: string }
+  /**
+   * B-059: the harness rebased the task branch from base `from` onto `to` (new HEAD `head`); `tasks.base_ref` and the
+   * gate baseline (captured on `to`) were replaced. `iteration` = the current round (not incremented).
+   */
+  | { type: 'base_rebased'; taskId: string; from: string; to: string; head: string; branch: string; iteration: number }
+  /** B-059: the rebase onto `to` conflicted in `files`; it was aborted (worktree unchanged) and the round failed with them as findings. */
+  | { type: 'base_rebase_conflict'; taskId: string; from: string; to: string; files: string[]; branch: string; iteration: number }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }

@@ -112,6 +112,25 @@ export class DependencyError extends Error {
   }
 }
 
+/**
+ * Thrown by Orchestrator.requestBaseSync (B-059); `code` maps to HTTP: `not_found` 404, every other code 409.
+ * `terminal`: a finished task is never rebased (fork it instead, B-023); `not_running`: queued, not started, or no
+ * worktree yet; `too_late`: waiting for the PR approval or creating the PR (no step boundary left to apply it at);
+ * `unsupported`: the workspace cannot rebase.
+ */
+export class BaseSyncError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'terminal' | 'not_running' | 'too_late' | 'unsupported',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BaseSyncError';
+  }
+}
+
+/** Result of Orchestrator.requestBaseSync (B-059). `fetchError`: the fetch failed; the local refs were compared. */
+export type BaseSyncResult = ({ advanced: false } | { advanced: true; from: string; to: string; branch: string }) & { fetchError?: string };
+
 /** Body of Orchestrator.decideCrossEvent (B-058). `first`: the task that goes first (default: the one that started first). */
 export interface CrossEventDecision {
   action: CrossEventAction;
@@ -190,6 +209,8 @@ export class Orchestrator {
   private kickHold = 0;
   /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
   private readonly overlaps?: OverlapDetector;
+  /** B-059: base syncs requested for running tasks, taken by the runner at its next eligible step boundary. */
+  private readonly baseSyncs = new Map<string, { branch?: string }>();
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -214,6 +235,11 @@ export class Orchestrator {
       acquireAgentSlot: (providerId, signal) => this.agentSlots.acquire(providerId, signal),
       pauseGate: (taskId, signal) => this.pauseGate(taskId, signal),
       stackBase: (taskId) => this.stackBase(taskId),
+      takeBaseSync: (taskId) => {
+        const req = this.baseSyncs.get(taskId);
+        this.baseSyncs.delete(taskId);
+        return req;
+      },
     };
     if (deps.crossEvents) {
       this.overlaps = new OverlapDetector({
@@ -627,12 +653,7 @@ export class Orchestrator {
       sha = src.baseRef ?? undefined;
       if (!sha) throw new ForkError('no_base', 'the task has not created its worktree yet, so it has no base to fork from');
     } else {
-      sha = this.deps.audit
-        .list({ taskId: sourceId })
-        .filter((e) => e.type === 'commit')
-        .map((e) => (e.payload as { sha: string | null }).sha)
-        .filter((s): s is string => !!s)
-        .at(-1);
+      sha = lastCommitSha(this.deps.audit, sourceId);
       if (!sha) throw new ForkError('no_commit', 'the task has no commit yet; fork from its base instead');
     }
     const impl = opts.implementer ?? { provider: src.implementerProvider, model: src.implementerModel, effort: src.implementerEffort };
@@ -676,6 +697,43 @@ export class Orchestrator {
     }
     this.kick();
     return { interrupted, queued };
+  }
+
+  /**
+   * B-059: the user asks to sync a running task onto its base (`POST /api/tasks/:id/sync-base`). The base followed is
+   * the task's PR base branch, or `aidev/<A>` for a task stacked on A (D-137). With `fetch` (default) the branch is
+   * fetched from the remote first, if there is one; a fetch error is reported in the result and the local refs are
+   * compared anyway. Base not moved forward → `{advanced: false}` (nothing queued). Moved → the request is queued
+   * (`base_sync_requested`) and the runner rebases at its next eligible step boundary (never now, never by the agent).
+   * Never fetches on its own (Q13).
+   */
+  async requestBaseSync(taskId: string, opts: { fetch?: boolean } = {}): Promise<BaseSyncResult> {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new BaseSyncError('not_found', `task not found: ${taskId}`);
+    if (isTerminalState(task.state)) throw new BaseSyncError('terminal', `task is ${task.state}; a finished task is not rebased — fork it instead (POST /api/tasks/${taskId}/fork)`);
+    const runner = this.runners.get(taskId);
+    const handle = storedHandle(this.deps, task);
+    if (!runner?.started || !handle) throw new BaseSyncError('not_running', 'the task is not running (a queued task starts from the current base anyway)');
+    if (task.state === 'AWAITING_PR_APPROVAL' || runner.prStarted) throw new BaseSyncError('too_late', 'the task is at its PR step; there is no step boundary left to rebase at — fork it instead');
+    const ws = this.deps.workspace;
+    if (!ws.baseAdvanced || !ws.rebase) throw new BaseSyncError('unsupported', 'this workspace cannot rebase');
+    const stack = this.deps.taskDeps?.list({ taskId }).find((d) => d.kind === 'stack');
+    const branch = stack ? `aidev/${stack.dependsOn}` : handle.baseBranch;
+    let fetchError: string | undefined;
+    if (opts.fetch !== false && ws.fetchBase) {
+      try {
+        fetchError = (await ws.fetchBase(handle, branch ? { branch } : {})).error;
+      } catch (e) {
+        fetchError = errorMessage(e);
+      }
+    }
+    const err = fetchError ? { fetchError } : {};
+    const adv = await ws.baseAdvanced(handle, branch ? { branch } : {});
+    if (!adv) return { advanced: false, ...err };
+    if (!this.runners.has(taskId)) throw new BaseSyncError('not_running', 'the task finished while its base was checked');
+    this.baseSyncs.set(taskId, branch ? { branch } : {});
+    this.record({ type: 'base_sync_requested', taskId, from: adv.from, to: adv.to, branch: adv.branch }, 'user');
+    return { advanced: true, from: adv.from, to: adv.to, branch: adv.branch, ...err };
   }
 
   /**
@@ -979,6 +1037,7 @@ export class Orchestrator {
         // a faulty listener must not break the run
       }
     }
+    if (body.type === 'task_finished') this.baseSyncs.delete(body.taskId); // B-059: a sync not applied by the end is dropped
     // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
     if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
     // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.

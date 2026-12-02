@@ -113,7 +113,7 @@ describe('GitWorkspace', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
@@ -134,7 +134,7 @@ describe('GitWorkspace', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     sh(repo, 'push', '-q', 'origin', 'main');
     const gh = new FakeGh();
@@ -184,7 +184,7 @@ describe('GitWorkspace restore / baseBranch / ancestry (D-85, D-88, D-90)', () =
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
     const h = await ws.create({ taskId: 'np1', repoPath: repo });
@@ -226,7 +226,7 @@ describe('GitWorkspace restore / baseBranch / ancestry (D-85, D-88, D-90)', () =
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const gh = new FakeGh();
@@ -315,7 +315,7 @@ describe('GitWorkspace hardening', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'https://tok:secret@example.invalid/not-a-repo');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'https://tok:secret@example.invalid/not-a-repo');
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
@@ -329,7 +329,7 @@ describe('GitWorkspace hardening', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     const gh = new FakeGh();
     const ws = new GitWorkspace({ home, gh });
@@ -403,7 +403,7 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const db = openDatabase({ path: join(home, 'aidev.db') });
@@ -550,5 +550,113 @@ describe('GitWorkspace lock retry (B-027)', () => {
     setTimeout(() => ac.abort(), 50);
     await expect(p).rejects.toThrow();
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe('GitWorkspace base sync (B-059)', () => {
+  /** Commit `files` on the checked-out branch of `repo` (the base moving forward). */
+  function advanceMain(repo: string, files: Record<string, string>, msg = 'upstream'): string {
+    for (const [f, c] of Object.entries(files)) writeFileSync(join(repo, f), c);
+    sh(repo, 'add', '-A');
+    sh(repo, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', msg);
+    return sh(repo, 'rev-parse', 'HEAD');
+  }
+
+  it('baseAdvanced: null until the base branch moves forward; only forward moves count', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b1', repoPath: repo });
+    expect(h.baseBranch).toBe('main');
+    expect(await ws.baseAdvanced(h)).toBeNull();
+    const tip = advanceMain(repo, { 'c.txt': 'c\n' });
+    expect(await ws.baseAdvanced(h)).toEqual({ from: h.baseRef, to: tip, branch: 'main' });
+    // A branch tip that does not contain baseRef is not a forward move.
+    sh(repo, 'checkout', '-q', '--orphan', 'other');
+    sh(repo, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', 'orphan', '--allow-empty');
+    expect(await ws.baseAdvanced(h, { branch: 'other' })).toBeNull();
+    expect(await ws.baseAdvanced(h, { branch: '--upload-pack=x' })).toBeNull();
+    expect(await ws.baseAdvanced(h, { branch: 'missing' })).toBeNull();
+    // No remote: fetch does nothing and does not fail.
+    expect(await ws.fetchBase(h)).toEqual({ fetched: false });
+  });
+
+  it('fetchBase reads the remote base; a broken remote is reported, not thrown', async () => {
+    const { home, repo } = setup();
+    const bare = tempDir('aidev-ws-bare-');
+    const other = tempDir('aidev-ws-clone-');
+    dirs.push(bare, other);
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
+    sh(repo, 'remote', 'add', 'origin', bare);
+    sh(repo, 'push', '-q', 'origin', 'main');
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b2', repoPath: repo });
+    // Someone else pushes to the remote's main; the local main does not move.
+    rmSync(other, { recursive: true, force: true });
+    execFileSync('git', ['clone', '-q', '-b', 'main', bare, other]);
+    const tip = advanceMain(other, { 'r.txt': 'remote\n' });
+    sh(other, 'push', '-q', 'origin', 'main');
+    expect(await ws.baseAdvanced(h)).toBeNull();
+    expect(await ws.fetchBase(h)).toEqual({ fetched: true });
+    expect(await ws.baseAdvanced(h)).toEqual({ from: h.baseRef, to: tip, branch: 'main' });
+    sh(repo, 'remote', 'set-url', 'origin', join(bare, 'gone'));
+    const r = await ws.fetchBase(h);
+    expect(r.fetched).toBe(false);
+    expect(r.error).toBeTruthy();
+  });
+
+  it('rebase (clean): the task commits move onto the new base; D-88 holds for the new base', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b3', repoPath: repo });
+    writeFileSync(join(h.cwd, 'mine.txt'), 'task\n');
+    await ws.commit(h, 'task work');
+    const tip = advanceMain(repo, { 'c.txt': 'upstream\n' });
+    const adv = await ws.baseAdvanced(h);
+    const r = await ws.rebase(h, adv!.to);
+    expect(r).toEqual({ ok: true, newBaseRef: tip, head: sh(h.cwd, 'rev-parse', 'HEAD') });
+    expect(readFileSync(join(h.cwd, 'c.txt'), 'utf8')).toBe('upstream\n');
+    expect(readFileSync(join(h.cwd, 'mine.txt'), 'utf8')).toBe('task\n');
+    expect(sh(h.cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/aidev/b3');
+    const moved = { ...h, baseRef: tip };
+    expect((await ws.diff(moved)).files).toEqual(['mine.txt']);
+    // D-88: the new base is an ancestor of HEAD, the old one too (it is an ancestor of the new base).
+    await expect(ws.open(moved)).resolves.toBeTruthy();
+    writeFileSync(join(h.cwd, 'more.txt'), 'x\n');
+    expect((await ws.commit(moved, 'more')).sha).toBeTruthy();
+    expect(await ws.baseAdvanced(moved)).toBeNull();
+  });
+
+  it('rebase (conflict): aborted, worktree and HEAD unchanged, conflicting files reported', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b4', repoPath: repo });
+    writeFileSync(join(h.cwd, 'a.txt'), 'one\nTASK\nthree\n');
+    await ws.commit(h, 'task edit');
+    const head = sh(h.cwd, 'rev-parse', 'HEAD');
+    const tip = advanceMain(repo, { 'a.txt': 'one\nUPSTREAM\nthree\n' });
+    const r = await ws.rebase(h, tip);
+    expect(r).toEqual({ ok: false, conflict: true, files: ['a.txt'] });
+    expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(head);
+    expect(sh(h.cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/aidev/b4');
+    expect(sh(h.cwd, 'status', '--porcelain')).toBe('');
+    expect(readFileSync(join(h.cwd, 'a.txt'), 'utf8')).toBe('one\nTASK\nthree\n');
+    await expect(ws.open(h)).resolves.toBeTruthy(); // D-88 still holds for the old base
+  });
+
+  it('rebase refuses a dirty tree; withCheckout gives a temporary checkout of a commit and removes it', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b5', repoPath: repo });
+    const tip = advanceMain(repo, { 'c.txt': 'new\n' });
+    writeFileSync(join(h.cwd, 'dirty.txt'), 'x');
+    await expect(ws.rebase(h, tip)).rejects.toThrow(/uncommitted/);
+    let seen = '';
+    const out = await ws.withCheckout(h, tip, async (cwd) => {
+      seen = cwd;
+      return readFileSync(join(cwd, 'c.txt'), 'utf8');
+    });
+    expect(out).toBe('new\n');
+    expect(existsSync(seen)).toBe(false);
+    expect(sh(repo, 'worktree', 'list').includes(seen)).toBe(false);
   });
 });

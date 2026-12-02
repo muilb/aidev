@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { aidevHome } from '../paths.js';
-import type { DiffResult, FileStat, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
+import type { BaseAdvance, DiffResult, FileStat, RebaseResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
 import {
   NETWORK_TIMEOUT_MS,
   WorkspaceError,
@@ -17,6 +17,9 @@ import {
 } from './git.js';
 
 export const PROTECTED_BRANCHES = ['main', 'develop'];
+
+/** A branch name safe to put after `refs/heads/` in an argv (B-059). */
+const SAFE_BRANCH = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/;
 
 export interface GitWorkspaceOptions {
   /** Data dir; worktrees go to `<home>/worktrees/<taskId>`. Default: aidevHome(). */
@@ -227,6 +230,95 @@ export class GitWorkspace implements Workspace {
     return note ? { kind: 'compare', url, note } : { kind: 'compare', url };
   }
 
+  /** B-059: the furthest-ahead tip of the base branch (local or remote-tracking) when it moved forward past baseRef. */
+  async baseAdvanced(handle: WorkspaceHandle, opts: WorkspaceCallOptions & { branch?: string } = {}): Promise<BaseAdvance | null> {
+    const { signal } = opts;
+    const branch = opts.branch ?? handle.baseBranch;
+    if (!branch || !SAFE_BRANCH.test(branch)) return null;
+    const remote = await this.remoteName(handle.cwd, signal).catch(() => null);
+    const refs = [`refs/heads/${branch}`, ...(remote ? [`refs/remotes/${remote}/${branch}`] : [])];
+    let best: string | undefined;
+    for (const ref of refs) {
+      const r = await exec('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], handle.cwd, { signal });
+      signal?.throwIfAborted();
+      const sha = r.code === 0 ? r.stdout.trim() : '';
+      if (!sha || sha === best) continue;
+      if (!(await this.isAncestor(handle.cwd, handle.baseRef, sha, signal))) continue; // not a forward move
+      if (best === undefined || (await this.isAncestor(handle.cwd, best, sha, signal))) best = sha;
+    }
+    if (!best || best === handle.baseRef) return null;
+    if (await this.isAncestor(handle.cwd, best, 'HEAD', signal)) return null; // already part of the task branch
+    return { from: handle.baseRef, to: best, branch };
+  }
+
+  /** B-059: fetch the base branch into its remote-tracking ref. No remote → `{fetched: false}`; errors are returned. */
+  async fetchBase(handle: WorkspaceHandle, opts: WorkspaceCallOptions & { branch?: string } = {}): Promise<{ fetched: boolean; error?: string }> {
+    const { signal } = opts;
+    const branch = opts.branch ?? handle.baseBranch;
+    if (!branch || !SAFE_BRANCH.test(branch)) return { fetched: false };
+    let remote: string | null;
+    try {
+      remote = await this.remoteName(handle.cwd, signal);
+    } catch (e) {
+      return { fetched: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (!remote) return { fetched: false };
+    const r = await exec('git', ['fetch', '--no-tags', '--', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], handle.cwd, {
+      signal,
+      timeoutMs: NETWORK_TIMEOUT_MS,
+    });
+    signal?.throwIfAborted();
+    return r.code === 0 ? { fetched: true } : { fetched: false, error: r.stderr.trim().split('\n').slice(-3).join(' ') || `git fetch exited ${r.code}` };
+  }
+
+  /**
+   * B-059: `git rebase --onto <onto> <baseRef>` on the task branch, run by the harness with hooks disabled. A failed
+   * rebase is always aborted (worktree and HEAD back as they were); conflicting paths are returned.
+   */
+  async rebase(handle: WorkspaceHandle, onto: string, opts: WorkspaceCallOptions = {}): Promise<RebaseResult> {
+    const { signal } = opts;
+    await this.assertOnBranch(handle, signal);
+    await this.assertBaseAncestor(handle, signal);
+    if ((await this.dirtyEntries(handle.cwd, signal)).length > 0) throw new WorkspaceError('cannot rebase: the worktree has uncommitted changes');
+    const target = (await git(handle.cwd, ['rev-parse', '--verify', '--quiet', `${onto}^{commit}`], { signal })).trim();
+    const before = (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal })).trim();
+    const args = ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.editor=true', '-c', 'rebase.autoStash=false', '-c', 'rebase.updateRefs=false'];
+    if (!(await this.configured(handle.cwd, 'user.name', signal))) args.push('-c', `user.name=${this.identity.name}`);
+    if (!(await this.configured(handle.cwd, 'user.email', signal))) args.push('-c', `user.email=${this.identity.email}`);
+    const r = await exec('git', [...args, 'rebase', '--no-autosquash', '--onto', target, handle.baseRef], handle.cwd, { signal });
+    if (r.code !== 0) {
+      const unmerged = await exec('git', ['diff', '--name-only', '--diff-filter=U', '-z'], handle.cwd, { signal });
+      const files = unmerged.stdout.split('\0').filter(Boolean).sort();
+      const abort = await exec('git', ['-c', 'core.hooksPath=/dev/null', 'rebase', '--abort'], handle.cwd, {});
+      const after = (await exec('git', ['rev-parse', 'HEAD'], handle.cwd, {})).stdout.trim();
+      signal?.throwIfAborted();
+      if (abort.code !== 0 || after !== before) throw new WorkspaceError(`rebase failed and could not be aborted cleanly: ${abort.stderr.trim() || r.stderr.trim()}`);
+      if (files.length === 0) throw new WorkspaceError(`rebase failed: ${r.stderr.trim()}`);
+      return { ok: false, conflict: true, files };
+    }
+    const moved = { ...handle, baseRef: target };
+    await this.assertOnBranch(moved, signal);
+    await this.assertBaseAncestor(moved, signal); // D-88 holds for the new base
+    return { ok: true, newBaseRef: target, head: (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal })).trim() };
+  }
+
+  /** B-059: a detached temporary worktree of `ref` (under `<home>/worktrees/.checkout-*`), removed after `fn`. */
+  async withCheckout<T>(handle: WorkspaceHandle, ref: string, fn: (cwd: string) => Promise<T>, opts: WorkspaceCallOptions = {}): Promise<T> {
+    const { signal } = opts;
+    const root = join(this.home, 'worktrees');
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, `.checkout-${handle.taskId}-`));
+    rmSync(dir, { recursive: true, force: true }); // `worktree add` wants a path that does not exist
+    const sha = (await git(handle.repoPath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { signal })).trim();
+    await this.retrying(signal, () => git(handle.repoPath, ['worktree', 'add', '--detach', dir, sha], { signal }));
+    try {
+      return await fn(dir);
+    } finally {
+      await exec('git', ['worktree', 'remove', '--force', dir], handle.repoPath, {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   /** Remove the task's worktree; optionally delete its branch too. */
   async remove(handle: WorkspaceHandle, opts: { deleteBranch?: boolean; signal?: AbortSignal } = {}): Promise<void> {
     const { signal } = opts;
@@ -271,6 +363,13 @@ export class GitWorkspace implements Workspace {
     if (head !== `refs/heads/${handle.branch}`) {
       throw new WorkspaceError(`worktree HEAD is ${head}, expected refs/heads/${handle.branch} (branch switched or detached)`);
     }
+  }
+
+  /** `a` is an ancestor of (or equal to) `b`. */
+  private async isAncestor(cwd: string, a: string, b: string, signal?: AbortSignal): Promise<boolean> {
+    const r = await exec('git', ['merge-base', '--is-ancestor', a, b], cwd, { signal });
+    signal?.throwIfAborted();
+    return r.code === 0;
   }
 
   private async configured(cwd: string, key: string, signal?: AbortSignal): Promise<boolean> {

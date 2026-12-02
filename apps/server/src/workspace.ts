@@ -1,7 +1,9 @@
 import {
   GitWorkspace,
   cleanEnv,
+  type BaseAdvance,
   type DiffResult,
+  type RebaseResult,
   type GhClient,
   type PullRequestResult,
   type Workspace,
@@ -63,6 +65,21 @@ export class FakeModeWorkspace implements Workspace {
   }
   restore(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<{ discarded: string[] }> {
     return this.inner.restore(handle, opts);
+  }
+  // B-059: base sync works on the real worktree; a fetch only reaches a local remote (no network in fake mode, D-77).
+  baseAdvanced(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseAdvance | null> {
+    return this.inner.baseAdvanced(handle, opts);
+  }
+  async fetchBase(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<{ fetched: boolean; error?: string }> {
+    const url = await remoteUrl(handle.repoPath);
+    if (url === null || !isLocalRemote(url)) return { fetched: false };
+    return this.inner.fetchBase(handle, opts);
+  }
+  rebase(handle: WorkspaceHandle, onto: string, opts?: WorkspaceCallOptions): Promise<RebaseResult> {
+    return this.inner.rebase(handle, onto, opts);
+  }
+  withCheckout<T>(handle: WorkspaceHandle, ref: string, fn: (cwd: string) => Promise<T>, opts?: WorkspaceCallOptions): Promise<T> {
+    return this.inner.withCheckout(handle, ref, fn, opts);
   }
   async createPullRequest(handle: WorkspaceHandle, input: { title: string; body: string }, opts?: WorkspaceCallOptions): Promise<PullRequestResult> {
     const url = await remoteUrl(handle.repoPath);

@@ -815,7 +815,8 @@ export class TaskRunner {
       skill = await this.collab(ctx, 'config_error', () => deps.skills.get(task.skill!, ctx.handle?.cwd));
       if (!skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${task.skill}`);
     } else {
-      const all = await this.collab(ctx, 'config_error', () => deps.skills.list(ctx.handle?.cwd));
+      // B-037: a draft skill is never picked by Auto (it stays selectable explicitly).
+      const all = (await this.collab(ctx, 'config_error', () => deps.skills.list(ctx.handle?.cwd))).filter((s) => s.kind !== 'draft');
       if (all.length > 0) {
         try {
           choice = await deps.decider.chooseSkill({

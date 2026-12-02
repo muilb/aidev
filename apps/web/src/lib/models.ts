@@ -1,5 +1,5 @@
 import { EFFORT_OPTIONS, PROVIDER_LABEL, type ProviderId } from './agentDefaults';
-import type { AgentDefault, AgentSource, ModelBlock, ModelView, SettingsData } from './types';
+import type { AgentDefault, AgentSource, ModelBlock, ModelView, SettingsData, SkillAgentsWire } from './types';
 
 /** Same bound as the server (D-101). */
 export const MAX_MODEL_LENGTH = 200;
@@ -114,24 +114,31 @@ export interface PreviewInput {
   settings: Pick<SettingsData, 'defaultImplementer' | 'defaultReviewer' | 'defaultImplementerSaved' | 'defaultReviewerSaved'> | undefined;
   /** /api/meta.reviewer: the reviewer AIDEV_REVIEWER (or the built-in default) gives when nothing is saved. */
   metaReviewer?: string;
+  /** B-037: `agents` of the skill picked by hand; sits between the task's own choice and Settings (D-128). */
+  skillAgents?: SkillAgentsWire;
 }
 
 /** Client-side mirror of the server's effectiveAgents (D-108), to show the values before the task exists. */
 export function previewAgent(role: Role, c: AgentChoice, input: PreviewInput): EffectivePreview {
   const def: AgentDefault | undefined = role === 'implementer' ? input.settings?.defaultImplementer : input.settings?.defaultReviewer;
   const saved = role === 'implementer' ? input.settings?.defaultImplementerSaved : input.settings?.defaultReviewerSaved;
+  const sk = input.skillAgents?.[role] ?? {};
   let provider: string;
   let ps: AgentSource;
-  if (role === 'implementer') [provider, ps] = ['claude', c.provider ? 'task' : 'default'];
+  if (role === 'implementer') [provider, ps] = ['claude', c.provider ? 'task' : sk.provider ? 'skill' : 'default'];
   else if (c.provider) [provider, ps] = [c.provider, 'task'];
+  else if (sk.provider) [provider, ps] = [sk.provider, 'skill'];
   else if (saved && def) [provider, ps] = [def.provider, 'settings'];
   else [provider, ps] = [input.metaReviewer && input.metaReviewer !== 'fake' ? input.metaReviewer : (def?.provider ?? 'codex'), 'default'];
   const applies = !!saved && def?.provider === provider;
-  const pick = (t: string, d: string | undefined): EffectiveField => (t ? { value: t, source: 'task' } : applies && d ? { value: d, source: 'settings' } : { value: null, source: 'default' });
-  return { provider: { value: provider, source: ps }, model: pick(c.model.trim(), def?.model), effort: pick(c.effort, def?.effort) };
+  // A skill's model/effort only apply to its own provider (or, when it names none, when the task picked no provider): the server's rule.
+  const skillApplies = (sk.provider ?? (c.provider ? undefined : provider)) === provider;
+  const pick = (t: string, k: string | undefined, d: string | undefined): EffectiveField =>
+    t ? { value: t, source: 'task' } : skillApplies && k ? { value: k, source: 'skill' } : applies && d ? { value: d, source: 'settings' } : { value: null, source: 'default' };
+  return { provider: { value: provider, source: ps }, model: pick(c.model.trim(), sk.model, def?.model), effort: pick(c.effort, sk.effort, def?.effort) };
 }
 
-export const SOURCE_LABEL: Record<AgentSource, string> = { task: 'this task', settings: 'Settings', env: 'AIDEV_REVIEWER', default: 'default' };
+export const SOURCE_LABEL: Record<AgentSource, string> = { task: 'this task', skill: 'the skill', settings: 'Settings', env: 'AIDEV_REVIEWER', default: 'default' };
 
 /** One line: "Codex (Settings) · gpt-5.4 (this task) · effort SDK default". */
 export function describePreview(p: EffectivePreview): string {

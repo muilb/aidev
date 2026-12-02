@@ -1580,6 +1580,28 @@ describe('Orchestrator — skill defaults (B-031)', () => {
     expect(seen).toEqual(['use for docs', 'plain b']);
   });
 
+  it('Auto never offers a draft skill to the Decider, but a draft can still be chosen explicitly (B-037)', async () => {
+    const seen: string[] = [];
+    const skills: Skill[] = [
+      { name: 'wip', ...base, kind: 'draft' } as Skill,
+      { name: 'ready', ...base } as Skill,
+    ];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      skills,
+      decider: { chooseSkill: (options: { name: string; description: string }[]) => (seen.push(...options.map((o) => o.name)), 'wip') },
+    });
+    // The Decider answers a draft anyway: it is not an option, so the first non-draft skill is used.
+    expect(await h.run()).toMatchObject({ state: 'PR_CREATED', resolvedSkill: 'ready' });
+    expect(seen).toEqual(['ready']);
+    expect(await h.run({ skill: 'wip' })).toMatchObject({ state: 'PR_CREATED', resolvedSkill: 'wip' });
+  });
+
+  it('Auto with only draft skills runs without a skill (B-037)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills: [{ name: 'wip', ...base, kind: 'draft' } as Skill] });
+    expect(await h.run()).toMatchObject({ state: 'PR_CREATED', resolvedSkill: null });
+  });
+
   it('asks the registry for project skills in the task worktree (committed copy), not the repo path (B-032)', async () => {
     const skills: Skill[] = [{ name: 's', ...base } as Skill];
     h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills });

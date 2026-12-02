@@ -3,6 +3,7 @@ import { AuditPage } from './pages/Audit';
 import { HarnessPage } from './pages/Harness';
 import { NewTaskPage } from './pages/NewTask';
 import { ProjectsPage } from './pages/Projects';
+import { SkillsPage } from './pages/Skills';
 import { SettingsPage } from './pages/Settings';
 import { TaskDetailPage } from './pages/TaskDetail';
 import { TasksPage } from './pages/Tasks';
@@ -19,6 +20,7 @@ export function App() {
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/tasks/:id" element={<TaskDetailPage />} />
           <Route path="/audit" element={<AuditPage />} />
+          <Route path="/skills" element={<SkillsPage />} />
           <Route path="/harness" element={<HarnessPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<p className="empty">Page not found.</p>} />

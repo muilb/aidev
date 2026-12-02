@@ -44,7 +44,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-006 | Chọn provider theo task (registry), `AIDEV_REVIEWER` thành mặc định | M1 | M | B-005 | done |
 | B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | todo |
 | B-008 | Danh mục model + `GET /api/models` + `enabledModels` | M1 | M | B-002 | done |
-| B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | todo |
+| B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | done |
 | B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | todo |
 | B-011 | Web: màn hình Models & settings | M1 | M | B-008, B-010 | todo |
 | B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | todo |

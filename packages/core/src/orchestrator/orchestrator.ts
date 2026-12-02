@@ -172,6 +172,8 @@ export class Orchestrator {
         approvePlan: task.approvePlan,
         approvePR: task.approvePR,
         maxIterations: task.maxIterations,
+        ...agentChoice('implementer', task.implementerProvider, task.implementerModel, task.implementerEffort),
+        ...agentChoice('reviewer', task.reviewerProvider, task.reviewerModel, task.reviewerEffort),
       },
       'user',
     );
@@ -911,4 +913,14 @@ export class Orchestrator {
       }
     }
   }
+}
+
+/** `{[role]: {provider, model, effort}}` when any field is set, else `{}` (keeps old task_created payloads unchanged). */
+function agentChoice(
+  role: 'implementer' | 'reviewer',
+  provider: string | null,
+  model: string | null,
+  effort: string | null,
+): Partial<Record<'implementer' | 'reviewer', { provider: string | null; model: string | null; effort: string | null }>> {
+  return provider || model || effort ? { [role]: { provider, model, effort } } : {};
 }

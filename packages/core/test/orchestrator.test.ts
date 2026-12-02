@@ -229,6 +229,14 @@ describe('Orchestrator — other paths', () => {
     expect(prompts.every((e) => !('model' in (e.payload as object)))).toBe(true);
   });
 
+  it('task_created carries the per-task agent choice only when set (B-007)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const withAgents = await h.run({ reviewerProvider: 'codex', reviewerModel: 'rm' });
+    const created = ofType(h.events, 'task_created').find((e) => e.taskId === withAgents.id)!;
+    expect(created.reviewer).toEqual({ provider: 'codex', model: 'rm', effort: null });
+    expect('implementer' in created).toBe(false);
+  });
+
   it('persists base_ref, the implementer session id and the gate baseline (B-018)', async () => {
     h = createHarness({ provider: { phases: { plan: { ...PLAN, sessionId: 's-plan' }, implement: { ...IMPL, sessionId: 's-impl' } } }, reviewer: { phases: { review: { ...PASS, sessionId: 'r-1' } } } });
     const init = h.gates.init.bind(h.gates);

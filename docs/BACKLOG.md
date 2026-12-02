@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-101**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-102**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -37,9 +37,9 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | ID | Tiêu đề | M | Cỡ | Phụ thuộc | Status |
 |---|---|---|---|---|---|
 | B-001 | `AgentRunInput.model`/`effort`, provider ưu tiên input | M1 | S | — | done |
-| B-002 | Settings: agent mặc định (provider/model/effort) + nối vào provider | M1 | M | B-001 | todo |
+| B-002 | Settings: agent mặc định (provider/model/effort) + nối vào provider | M1 | M | B-001 | done |
 | B-003 | Phân loại lỗi `model_unavailable` + `end_reason` | M1 | S | — | done |
-| B-004 | Web: thẻ lỗi có hành động (model/auth/quota) + "New session with same settings" | M1 | M | B-003 | todo |
+| B-004 | Web: thẻ lỗi có hành động (model/auth/quota) + "New session with same settings" | M1 | M | B-003 | done |
 | B-005 | Migration 3: cột agent theo task, orchestrator truyền model mỗi lượt | M1 | M | B-001 | done |
 | B-006 | Chọn provider theo task (registry), `AIDEV_REVIEWER` thành mặc định | M1 | M | B-005 | todo |
 | B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | todo |

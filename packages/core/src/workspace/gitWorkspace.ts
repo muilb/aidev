@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { aidevHome } from '../paths.js';
-import type { DiffResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
+import type { DiffResult, FileStat, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
 import { NETWORK_TIMEOUT_MS, WorkspaceError, compareUrlFromRemote, defaultGhClient, exec, git, type GhClient } from './git.js';
 
 export const PROTECTED_BRANCHES = ['main', 'develop'];
@@ -17,6 +17,20 @@ export interface GitWorkspaceOptions {
 }
 
 /** Workspace backed by `git worktree` (SPEC §9, D-08, D-28). */
+const DIFF_COMMON = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** Per-file added/removed line counts of `baseRef..HEAD` in `cwd` (renames = delete + add; binary = 0/0). */
+export async function diffFileStats(cwd: string, baseRef: string, opts: WorkspaceCallOptions = {}): Promise<FileStat[]> {
+  const numstat = await git(cwd, ['diff', ...DIFF_COMMON, '--numstat', '-z', baseRef, 'HEAD'], { signal: opts.signal });
+  return numstat
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const [added, removed, ...rest] = entry.split('\t');
+      return { path: rest.join('\t'), added: added === '-' ? 0 : Number(added), removed: removed === '-' ? 0 : Number(removed) };
+    });
+}
+
 export class GitWorkspace implements Workspace {
   private readonly home: string;
   private readonly gh: GhClient;
@@ -91,18 +105,11 @@ export class GitWorkspace implements Workspace {
   async diff(handle: WorkspaceHandle, opts: WorkspaceCallOptions = {}): Promise<DiffResult> {
     const { signal } = opts;
     // Committed changes only (D-85): gate artifacts and other uncommitted files never count.
-    const common = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
-    const range = [handle.baseRef, 'HEAD'];
-    const patch = await git(handle.cwd, ['diff', ...common, ...range], { signal });
-    const numstat = await git(handle.cwd, ['diff', ...common, '--numstat', '-z', ...range], { signal });
-    const files: string[] = [];
-    let linesChanged = 0;
-    for (const entry of numstat.split('\0').filter(Boolean)) {
-      const [added, deleted, ...rest] = entry.split('\t');
-      files.push(rest.join('\t'));
-      linesChanged += (added === '-' ? 0 : Number(added)) + (deleted === '-' ? 0 : Number(deleted));
-    }
-    return { patch, files, linesChanged };
+    const patch = await git(handle.cwd, ['diff', ...DIFF_COMMON, handle.baseRef, 'HEAD'], { signal });
+    const fileStats = await diffFileStats(handle.cwd, handle.baseRef, opts);
+    const linesChanged = fileStats.reduce((n, f) => n + f.added + f.removed, 0);
+    // fileStats is left out of an empty diff, which keeps its documented `{patch:'', files:[], linesChanged:0}` shape.
+    return { patch, files: fileStats.map((f) => f.path), linesChanged, ...(fileStats.length > 0 ? { fileStats } : {}) };
   }
 
   /** `git reset --hard HEAD` + `git clean -fd` (not -x: ignored files stay). Returns what was discarded. */

@@ -525,7 +525,7 @@ export class Orchestrator {
     // gate sequence (after G1 if it failed, else after G2) — before any agent turn, review or PR.
     for (const stage of ['g1', 'g2'] as const) {
       this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
-      const results = await this.runGateStage(ctx, gates, stage, {});
+      const results = await this.runGateStage(ctx, gates, stage, { plan, diff });
       const failed = results.some((r) => r.status === 'fail');
       if (failed || stage === 'g2') await this.restoreWorktree(ctx, stage);
       if (failed) return fail(this.gateFindings(results));
@@ -669,6 +669,7 @@ export class Orchestrator {
       const results = await gates.run(stage, {
         ...extra,
         taskId: ctx.task.id,
+        description: ctx.task.description,
         iteration: ctx.iteration,
         workspace: ctx.handle!,
         signal: ctx.stop.signal,

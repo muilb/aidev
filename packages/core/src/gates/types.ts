@@ -14,6 +14,10 @@ export interface GateResult {
   /** Hash of the gate script/command, recorded in the audit log (SPEC §9). */
   scriptHash?: string;
   durationMs?: number;
+  /** Contract v2 (B-038): numeric metrics printed by the gate (`metrics` in stdout), e.g. `{tests: 412}`. */
+  metrics?: Record<string, number>;
+  /** Contract v2 (B-038): `cache_key` printed by the gate. Recorded only; not used for caching yet (B-044). */
+  cacheKey?: string;
 }
 
 /** Gate runtimes. Only `shell` goes through a shell. */
@@ -63,14 +67,19 @@ export interface GateInitInput {
 
 export interface GateStageInput {
   taskId: string;
+  /** The task description, written (redacted) to the gate context file `AIDEV_CONTEXT` (B-038). */
+  description?: string;
   /** 0 for the plan stage, otherwise the current IMPLEMENTING iteration (1-based). */
   iteration: number;
   workspace: WorkspaceHandle;
-  /** stage 'plan': the plan text produced by PLANNING. */
+  /** The approved plan (stage 'plan': the plan to check). Also written to `AIDEV_CONTEXT`. */
   plan?: string;
   /** stage 'g3': the parsed review. */
   review?: ReviewResult;
-  /** stage 'g4': the current diff vs the base ref. */
+  /**
+   * The committed diff vs the base ref (required by 'g4'). For 'g1'/'g2' its `fileStats` become the
+   * context's `changed_files`; when absent the runner computes them from git.
+   */
   diff?: DiffResult;
   /** Aborted when the user stops the task; running gate processes should be killed. */
   signal?: AbortSignal;

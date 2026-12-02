@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   GatesConfigError,
@@ -648,5 +648,149 @@ console.log(JSON.stringify({gate:'chk',status:ok?'pass':'fail',summary:ok?'fine'
     const r = repo({ '.aidev/gates.yaml': YAML('"true"') });
     await expect(selfTestGate(r.dir, 'nope')).rejects.toMatchObject({ code: 'gate_not_found' });
     await expect(selfTestGate(r.dir, '../x')).rejects.toMatchObject({ code: 'bad_name' });
+  });
+});
+
+describe('gate contract v2 (B-038)', () => {
+  /** Echoes its AIDEV_CONTEXT (path + parsed content) as the summary. */
+  const CTX_GATE = `const fs = require('fs');
+const p = process.env.AIDEV_CONTEXT;
+console.log(JSON.stringify({ gate: 'ctx', summary: JSON.stringify({ path: p, exists: fs.existsSync(p), ctx: JSON.parse(fs.readFileSync(p, 'utf8')) }), findings: [] }));`;
+  const YAML = `gates:
+  quick:
+    - { name: ctx, run: .aidev/gates/ctx.cjs, runtime: node }
+    - { name: check, run: "node .aidev/gates/check.mjs src/value.txt value=good" }
+  full:
+    - { name: ctx2, run: .aidev/gates/ctx.cjs, runtime: node }
+`;
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd }).toString().trim();
+
+  /** Fixture repo whose task branch has one committed change on top of the base sha. */
+  function changedRepo(): FixtureRepo {
+    const r = repo({ ...BASE_FILES, 'src/value.txt': 'value=bad\nkeep\n', '.aidev/gates/ctx.cjs': CTX_GATE, '.aidev/gates.yaml': YAML });
+    r.handle.baseRef = git(r.dir, 'rev-parse', 'HEAD');
+    r.write('src/value.txt', 'value=good\nkeep\n'); // +1 -1
+    r.write('docs/new file.md', 'a\nb\nc\n'); // +3
+    git(r.dir, 'add', '-A');
+    git(r.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'change');
+    return r;
+  }
+  const ctxOf = (res: { summary: string }) => JSON.parse(res.summary) as { path: string; exists: boolean; ctx: Record<string, any> };
+
+  it('a node gate reads changed_files, task and plan from AIDEV_CONTEXT; secrets are redacted; file outside the worktree', async () => {
+    const r = changedRepo();
+    const s = await session(r);
+    const secret = 'sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    const g1 = await s.run('g1', { ...stageInput(r, 2), description: `fix value, key ${secret}`, plan: `1. edit\ntoken=supersecretvalue` });
+    expect(g1.map((x) => [x.gate, x.status])).toEqual([
+      ['integrity', 'pass'],
+      ['ctx', 'pass'],
+      ['check', 'pass'],
+    ]);
+    const { path, exists, ctx } = ctxOf(g1[1]!);
+    expect(exists).toBe(true);
+    expect(path.startsWith(r.dir)).toBe(false);
+    expect(ctx).toMatchObject({ version: 2, step: 'g1', stage: 'g1', iteration: 2, worktree: r.dir, base_ref: r.handle.baseRef, review: null, previous_results: [] });
+    expect(ctx.changed_files).toEqual([
+      { path: 'docs/new file.md', added: 3, removed: 0 },
+      { path: 'src/value.txt', added: 1, removed: 1 },
+    ]);
+    expect(ctx.task.id).toBe('t1');
+    expect(ctx.task.description).toContain('fix value');
+    expect(JSON.stringify(ctx)).not.toContain(secret);
+    expect(ctx.plan).not.toContain('supersecretvalue');
+    expect(ctx.plan).toContain('[REDACTED]');
+
+    // G2 sees the G1 results; an explicit diff's fileStats are used as given.
+    const diff = { patch: '', files: ['x.ts'], linesChanged: 9, fileStats: [{ path: 'x.ts', added: 7, removed: 2 }] };
+    const g2 = await s.run('g2', { ...stageInput(r, 2), diff });
+    const c2 = ctxOf(g2[0]!).ctx;
+    expect(c2.stage).toBe('g2');
+    expect(c2.changed_files).toEqual(diff.fileStats);
+    expect(c2.previous_results.map((p: { stage: string; gate: string; status: string }) => [p.stage, p.gate, p.status])).toEqual([
+      ['g1', 'integrity', 'pass'],
+      ['g1', 'ctx', 'pass'],
+      ['g1', 'check', 'pass'],
+    ]);
+    // A new iteration starts with no previous results.
+    expect(ctxOf((await s.run('g1', stageInput(r, 3)))[1]!).ctx.previous_results).toEqual([]);
+
+    await s.dispose?.();
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(dirname(path))).toBe(false);
+    expect(git(r.dir, 'status', '--porcelain')).toBe('');
+  });
+
+  it('a review given to a stage is redacted into the context', async () => {
+    const r = changedRepo();
+    const s = await session(r);
+    const review: ReviewResult = { verdict: 'fail', findings: [{ file: 'a', line: 1, severity: 'major', message: 'leaks Bearer abcdefghijklmnop' }] };
+    const ctx = ctxOf((await s.run('g2', { ...stageInput(r), review }))[0]!).ctx;
+    expect(ctx.review.verdict).toBe('fail');
+    expect(ctx.review.findings[0].message).toBe('leaks Bearer [REDACTED]');
+    await s.dispose?.();
+  });
+
+  it('a v1 gate (ignores AIDEV_CONTEXT, prints no metrics/cache_key) passes exactly as before', async () => {
+    const r = changedRepo();
+    const s = await session(r);
+    const [, , check] = await s.run('g1', stageInput(r));
+    expect(check).toMatchObject({ gate: 'check', status: 'pass', summary: 'ok', findings: [] });
+    expect(check).not.toHaveProperty('metrics');
+    expect(check).not.toHaveProperty('cacheKey');
+    await s.dispose?.();
+    // Outside a git repo (no changed_files from git) a v1 gate still runs.
+    const plain = tempDir();
+    writeFileSync(join(plain, 'v.txt'), 'value=good');
+    writeFileSync(join(plain, 'check.mjs'), CHECK_FILE_GATE);
+    writeFileSync(join(plain, 'ctx.cjs'), CTX_GATE);
+    mkdirSync(join(plain, '.aidev'));
+    writeFileSync(join(plain, '.aidev/gates.yaml'), 'gates:\n  full:\n    - { name: c, run: "node check.mjs v.txt value=good" }\n    - { name: x, run: ctx.cjs, runtime: node }\n');
+    const handle = { taskId: 't9', repoPath: plain, cwd: plain, branch: 'aidev/t9', baseRef: 'HEAD' };
+    const s2 = await new ScriptGateRunner().init({ taskId: 't9', workspace: handle, extraGates: [] });
+    const res = await s2.run('g2', { taskId: 't9', iteration: 1, workspace: handle, diff: { patch: '', files: ['v.txt'], linesChanged: 1 } });
+    expect(res.map((x) => x.status)).toEqual(['pass', 'pass']);
+    expect(ctxOf(res[1]!).ctx.changed_files).toEqual([{ path: 'v.txt', added: 0, removed: 0 }]);
+    await s2.dispose?.();
+  });
+
+  it('stdout metrics (numbers only) and cache_key (string only) reach GateResult; bad values are ignored', async () => {
+    const ok = parseGateStdout(JSON.stringify({ summary: 's', findings: [], metrics: { tests: 412, coverage: 81.2, name: 'x', nan: null, nested: { a: 1 } }, cache_key: 'abc' }));
+    expect(ok).toEqual({ summary: 's', findings: [], metrics: { tests: 412, coverage: 81.2 }, cacheKey: 'abc' });
+    expect(parseGateStdout(JSON.stringify({ summary: 's', metrics: [1, 2], cache_key: 42 }))).toEqual({ summary: 's', findings: [] });
+    expect(parseGateStdout(JSON.stringify({ summary: 's', metrics: { a: 'x' }, cache_key: '' }))).toEqual({ summary: 's', findings: [] });
+
+    const r = repo({
+      ...BASE_FILES,
+      '.aidev/gates/m.cjs': `console.log(JSON.stringify({ summary: 'm', findings: [], metrics: { tests: 3, bad: 'x' }, cache_key: 'k1' }))`,
+      '.aidev/gates/badm.cjs': `console.log(JSON.stringify({ summary: 'b', findings: [], metrics: 'lots', cache_key: { k: 1 } }))`,
+    });
+    const m = await runScriptGate({ name: 'm', run: '.aidev/gates/m.cjs', runtime: 'node' }, { cwd: r.dir });
+    expect(m).toMatchObject({ status: 'pass', summary: 'm', metrics: { tests: 3 }, cacheKey: 'k1' });
+    const b = await runScriptGate({ name: 'b', run: '.aidev/gates/badm.cjs', runtime: 'node' }, { cwd: r.dir });
+    expect(b.status).toBe('pass');
+    expect(b).not.toHaveProperty('metrics');
+    expect(b).not.toHaveProperty('cacheKey');
+  });
+
+  it('self-test sets AIDEV_CONTEXT (v2, fixture context.json overlaid) and keeps AIDEV_GATE_CONTEXT', async () => {
+    const GATE = `const fs=require('fs');const p=process.env.AIDEV_CONTEXT;const c=JSON.parse(fs.readFileSync(p,'utf8'));
+const raw=process.env.AIDEV_GATE_CONTEXT?JSON.parse(fs.readFileSync(process.env.AIDEV_GATE_CONTEXT,'utf8')):null;
+const sane=c.version===2&&c.worktree===process.cwd()&&!p.startsWith(process.cwd())&&(raw===null||raw.plan===c.plan);
+const bad=c.changed_files.some(f=>f.path.endsWith('bad.py'));
+console.log(JSON.stringify({summary:JSON.stringify({sane,plan:c.plan,files:c.changed_files}),findings:[]}));process.exit(sane&&!bad?0:1);`;
+    const r = repo({
+      '.aidev/gates.yaml': 'gates:\n  quick:\n    - { name: ctx, run: .aidev/gates/ctx.cjs, runtime: node }\n',
+      '.aidev/gates/ctx.cjs': GATE,
+      '.aidev/gates/fixtures/ctx/pass/src/good.py': 'x = 1\n',
+      '.aidev/gates/fixtures/ctx/pass/context.json': '{"plan":"the plan"}',
+      '.aidev/gates/fixtures/ctx/fail/src/bad.py': 'print(1)\nprint(2)\n',
+    });
+    const res = await selfTestGate(r.dir, 'ctx');
+    expect(res.cases.map((c) => [c.kind, c.actual])).toEqual([
+      ['pass', 'pass'],
+      ['fail', 'fail'],
+    ]);
+    expect(JSON.parse(res.cases[0]!.summary)).toEqual({ sane: true, plan: 'the plan', files: [{ path: 'src/good.py', added: 1, removed: 0 }] });
   });
 });

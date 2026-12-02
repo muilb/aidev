@@ -21,6 +21,10 @@ export {
   OUTPUT_TAIL_LINES,
   MAX_CONTRACT_FINDINGS,
   MAX_FINDING_MESSAGE_CHARS,
+  MAX_METRICS,
+  MAX_CACHE_KEY_CHARS,
+  parseMetrics,
+  type ParsedContract,
   type ScriptGateContext,
 } from './scriptGate.js';
 export {
@@ -31,6 +35,15 @@ export {
   type PythonResolver,
   type GateLaunch,
 } from './runtime.js';
+export {
+  GATE_CONTEXT_VERSION,
+  GATE_CONTEXT_ENV,
+  GateContextFile,
+  buildGateContext,
+  type GateContextV2,
+  type GateContextInput,
+  type GateContextResult,
+} from './context.js';
 export { runCommand, killProcessTree, type RunCommandInput, type RunCommandResult } from './process.js';
 export {
   INTEGRITY_GATE,

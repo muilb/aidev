@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
 import { validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
@@ -206,6 +207,12 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get<{ Params: { id: string } }>('/api/tasks/:id/summary', async (req) => {
     getTask(req.params.id);
     return buildSummary(audit.list({ taskId: req.params.id, limit: 1_000_000 }));
+  });
+
+  app.get<{ Querystring: { projectId?: string; minRuns?: string } }>('/api/harness/gates', async (req) => {
+    const { projectId } = req.query;
+    if (projectId && !projects.get(projectId)) throw new HttpError(404, 'project not found');
+    return queryGateStats(db, { projectId: projectId || undefined, minRuns: intParam(req.query.minRuns, DEFAULT_NEVER_FAILED_MIN_RUNS, 1, 100000) });
   });
 
   // ------------------------------------------------------------ SSE

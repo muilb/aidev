@@ -238,6 +238,34 @@ describe('server (fake mode)', () => {
     expect(s.iterations).toBe(1);
   });
 
+  it('harness gate stats: real run counts, hand-built flaky and never-failed gates', async () => {
+    const projectId = await registerProject();
+    expect((await app.inject({ method: 'GET', url: '/api/harness/gates?projectId=nope' })).statusCode).toBe(404);
+    const id = (await post('/api/tasks', { projectId, description: 'Add a hello file' })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    const real = await getJson(`/api/harness/gates?projectId=${projectId}`);
+    expect(real.minRuns).toBe(20);
+    expect(real.gates.length).toBeGreaterThan(0);
+    for (const g of real.gates) expect(g).toMatchObject({ projectId, flaky: false, neverFailed: false });
+    expect(real.gates.find((g: { gate: string }) => g.gate === 'integrity')?.runs).toBeGreaterThan(0);
+
+    const gr = (gate: string, status: string, n = 1) => ({
+      stage: 'g1',
+      iteration: 9,
+      attempt: n,
+      results: [{ gate, status, summary: '', findings: [], scriptHash: 'h1', durationMs: 100 * n }],
+    });
+    ctx.audit.append({ taskId: id, actor: 'system', type: 'commit', payload: { iteration: 9, sha: 'abc123' } });
+    ctx.audit.append({ taskId: id, actor: 'gate', type: 'gate_results', payload: gr('flakygate', 'pass') });
+    ctx.audit.append({ taskId: id, actor: 'gate', type: 'gate_results', payload: gr('flakygate', 'fail', 2) });
+    for (let i = 0; i < 20; i++) ctx.audit.append({ taskId: id, actor: 'gate', type: 'gate_results', payload: gr('steadygate', 'pass') });
+    const s = await getJson(`/api/harness/gates?projectId=${projectId}`);
+    const flaky = s.gates.find((g: { gate: string }) => g.gate === 'flakygate');
+    expect(flaky).toMatchObject({ runs: 2, pass: 1, fail: 1, flaky: true, flakyCount: 1, neverFailed: false, avgDurationMs: 150, recent: ['pass', 'fail'] });
+    expect(s.gates.find((g: { gate: string }) => g.gate === 'steadygate')).toMatchObject({ runs: 20, neverFailed: true, flaky: false });
+    expect((await getJson(`/api/harness/gates?minRuns=21`)).gates.find((g: { gate: string }) => g.gate === 'steadygate').neverFailed).toBe(false);
+  });
+
   it('validates task input', async () => {
     const projectId = await registerProject();
     expect((await post('/api/tasks', { projectId, description: '   ' })).statusCode).toBe(400);

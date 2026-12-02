@@ -153,6 +153,21 @@ describe('G0 deny rules on lexed commands', () => {
       'git pull',
       'git pull --rebase origin main',
       'git -C . pull --ff-only',
+      // B-059: forging a commit and pointing a ref at it.
+      'git commit-tree abc123^{tree} -p HEAD -m x',
+      'git mktree < tree.txt',
+      'git mktag < tag.txt',
+      'git fast-import < stream',
+      'git hash-object -w src/a.ts',
+      'git hash-object -t blob -w --stdin',
+      'git hash-object --stdin-paths < list',
+      'git fetch . abc123:refs/heads/main',
+      'git fetch . +abc123:refs/remotes/origin/main',
+      'git fetch origin main:main',
+      'git fetch --refmap=+refs/heads/*:refs/x/* origin',
+      'git -C . fetch . HEAD:refs/aidev/sync/t1',
+      'git replace abc123 def456',
+      'git push . HEAD:refs/heads/main',
     ];
     for (const c of deny) expect(verdict(bash(c)), c).toBe('denylist');
     const allow = [
@@ -178,6 +193,10 @@ describe('G0 deny rules on lexed commands', () => {
       'git reset src/a.ts',
       'git fetch',
       'git fetch origin main',
+      'git fetch --all --prune',
+      'git hash-object src/a.ts',
+      'git fetch https://github.com/acme/demo.git main',
+      'git fetch git@github.com:acme/demo.git',
     ];
     for (const c of allow) expect(bash(c), c).toEqual({ allowed: true });
   });

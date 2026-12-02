@@ -129,6 +129,28 @@ export function startOrder(audit: Pick<AuditLog, 'list'>, tasks: Pick<TaskStore,
   return (tasks.get(a)?.seq ?? 0) <= (tasks.get(b)?.seq ?? 0) ? [a, b] : [b, a];
 }
 
+/** B-059: payload of a `base_sync_pending` event. */
+export interface BaseSyncPending {
+  from: string;
+  to: string;
+  branch: string;
+  iteration: number;
+  confirmedFiles?: string[];
+}
+
+/**
+ * B-059: the last `base_sync_pending` of a task that no `base_rebased`, `base_rebase_conflict` or `base_rebase_failed`
+ * followed — a harness rebase whose run ended before its outcome was stored — or undefined.
+ */
+export function openBaseSync(audit: Pick<AuditLog, 'list'>, taskId: string): BaseSyncPending | undefined {
+  let open: BaseSyncPending | undefined;
+  for (const e of audit.list({ taskId })) {
+    if (e.type === 'base_sync_pending') open = e.payload as BaseSyncPending;
+    else if (e.type === 'base_rebased' || e.type === 'base_rebase_conflict' || e.type === 'base_rebase_failed') open = undefined;
+  }
+  return open;
+}
+
 /**
  * The last commit with a sha recorded for a task, if any: a `commit` event, or the new HEAD of a later harness
  * rebase (`base_rebased.head`, B-059 — the rebase rewrote the earlier commits).

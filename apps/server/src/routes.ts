@@ -413,23 +413,25 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   /**
-   * B-059: sync a running task onto its advanced base. Body `{fetch?: boolean}` (default true: `git fetch` the base branch
-   * when the repo has a remote; a fetch error is returned as `fetchError`, never a failure). 202 `{advanced: true, from,
-   * to, branch, fetchError?}` = queued, the harness rebases at the next step boundary; 200 `{advanced: false, fetchError?}`
-   * = the base has not moved forward (nothing queued). 404 unknown task; 409 `{error, code: terminal|not_running|too_late|
-   * unsupported}` (`terminal`/`too_late` carry `hint: 'fork'`).
+   * B-059: sync a running task onto its advanced base. Body `{fetch?: boolean, confirm?: boolean}`. The new base is the
+   * tip the harness fetches from the remote in this request (`fetch: false`, no remote or a failed fetch → not
+   * advanced), or for a stacked task the last audited commit of the task it is stacked on. 202 `{advanced: true, from,
+   * to, branch, confirmedFiles?}` = queued, the harness rebases at the next step boundary; 200 `{advanced: false,
+   * reason, detail?}` = nothing queued. 404 unknown task; 409 `{error, code: terminal|not_running|too_late|unsupported}`
+   * (`terminal`/`too_late` carry `hint: 'fork'`), or 409 `{error, code: 'needs_confirmation', files, from, to, branch}`
+   * when the new base changes test files or `.aidev/**` — send again with `confirm: true` to queue it.
    */
   app.post<{ Params: { id: string } }>('/api/tasks/:id/sync-base', async (req, reply) => {
     const task = getTask(req.params.id);
-    const body = parseBody(z.object({ fetch: z.boolean().optional() }), req.body);
+    const body = parseBody(z.object({ fetch: z.boolean().optional(), confirm: z.boolean().optional() }), req.body);
     try {
-      const r = await orchestrator.requestBaseSync(task.id, body.fetch === false ? { fetch: false } : {});
+      const r = await orchestrator.requestBaseSync(task.id, { ...(body.fetch === false ? { fetch: false } : {}), ...(body.confirm ? { confirm: true } : {}) });
       if (r.advanced) void reply.code(202);
       return r;
     } catch (e) {
       if (!(e instanceof BaseSyncError)) throw e;
       const hint = e.code === 'terminal' || e.code === 'too_late' ? { hint: 'fork' } : {};
-      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code, ...hint });
+      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code, ...hint, ...(e.sync ?? {}) });
     }
   });
 

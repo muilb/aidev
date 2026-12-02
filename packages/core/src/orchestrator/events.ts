@@ -128,15 +128,31 @@ export type OrchestratorEventBody =
    * it created or changed). `fail` = the stored payload was invalid / could not be applied; `reason` then says why.
    */
   | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string }
-  /** B-059: the user asked to sync the task onto its advanced base (`POST /api/tasks/:id/sync-base`); applied at the next eligible step boundary. */
-  | { type: 'base_sync_requested'; taskId: string; from: string; to: string; branch: string }
+  /**
+   * B-059: the user asked to sync the task onto its advanced base (`POST /api/tasks/:id/sync-base`); applied at the next
+   * eligible step boundary. `to` is the tip the harness just fetched (or, stacked on A, A's last audited commit).
+   * `confirmedFiles`: test files / `.aidev/**` changed in `from..to` that the user confirmed (`{confirm: true}`).
+   */
+  | { type: 'base_sync_requested'; taskId: string; from: string; to: string; branch: string; confirmedFiles?: string[] }
+  /**
+   * B-059: recorded right before the harness rebase. Until a `base_rebased`, `base_rebase_conflict` or
+   * `base_rebase_failed` follows, the sync is open: a resume finishes it (or is blocked `base_sync_incomplete`).
+   */
+  | { type: 'base_sync_pending'; taskId: string; from: string; to: string; branch: string; iteration: number; confirmedFiles?: string[] }
   /**
    * B-059: the harness rebased the task branch from base `from` onto `to` (new HEAD `head`); `tasks.base_ref` and the
-   * gate baseline (captured on `to`) were replaced. `iteration` = the current round (not incremented).
+   * gate baseline (captured on `to`) were replaced. `iteration` = the current round (not incremented). `recovered`: the
+   * rebase happened in an earlier run that ended before this was stored; the resume finished it.
    */
-  | { type: 'base_rebased'; taskId: string; from: string; to: string; head: string; branch: string; iteration: number }
+  | { type: 'base_rebased'; taskId: string; from: string; to: string; head: string; branch: string; iteration: number; confirmedFiles?: string[]; recovered?: true }
   /** B-059: the rebase onto `to` conflicted in `files`; it was aborted (worktree unchanged) and the round failed with them as findings. */
   | { type: 'base_rebase_conflict'; taskId: string; from: string; to: string; files: string[]; branch: string; iteration: number }
+  /**
+   * B-059: the sync onto `to` was not applied, nothing changed: git refused the rebase without conflicts (`error` = its
+   * message; the round failed with it as finding), the base was no longer ahead, or a resume found the earlier run
+   * ended before the rebase (`recovered`).
+   */
+  | { type: 'base_rebase_failed'; taskId: string; from: string; to: string; branch: string; iteration: number; error: string; recovered?: true }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }

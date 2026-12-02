@@ -28,6 +28,7 @@ export const BLOCKER_TEXT: Record<string, string> = {
   verifying_findings: 'The task ended while it was verifying review findings. Resume from implement instead.',
   head_changed: 'The worktree is not at the last checked commit any more. Resume from implement instead.',
   empty_diff: 'The task branch has no changes against its base. Resume from implement instead.',
+  base_sync_incomplete: 'A rebase onto a new base was interrupted. Resume from implement to finish it; if that is refused too, the branch no longer matches the state before or after the rebase.',
   unsupported: 'This kind of resume is not supported.',
   not_found: 'The task no longer exists.',
   invalid_reviewer: 'The reviewer override is not valid. Check the provider and effort.',

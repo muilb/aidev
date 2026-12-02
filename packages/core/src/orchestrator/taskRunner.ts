@@ -26,7 +26,7 @@ import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
-import { lastCommitSha } from './crossSession.js';
+import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
 import { parseReview } from './review.js';
@@ -105,9 +105,67 @@ export interface TaskRunnerHost {
   stackBase?(taskId: string): { baseRef: string; baseBranch?: string } | undefined;
   /**
    * B-059: take (remove) the pending base sync of `taskId`, if any. Called only at a step boundary where a sync can be
-   * applied (see `baseSyncable`); `branch` = the branch to follow (`aidev/<A>` for a stacked task), default the PR base.
+   * applied (see `baseSyncable`).
    */
-  takeBaseSync?(taskId: string): { branch?: string } | undefined;
+  takeBaseSync?(taskId: string): BaseSyncRequest | undefined;
+}
+
+/**
+ * B-059: a base sync queued by Orchestrator.requestBaseSync. `to` was fetched by the harness in that request (or is
+ * the last audited commit of the task this one is stacked on), never read from a ref the agent can write; `from` is
+ * the task's base it was checked against. `confirmedFiles`: test / `.aidev/**` files of `from..to` the user confirmed.
+ */
+export interface BaseSyncRequest {
+  from: string;
+  to: string;
+  branch: string;
+  confirmedFiles?: string[];
+}
+
+/** B-059: what the interpreter last handed the round's review steps and gate steps, for a re-run after a rebase. */
+interface BaseSyncSeen {
+  reviewOpen: Map<string, Finding[]>;
+  reproFiles?: string[];
+}
+
+/** B-059: the round's diff after a harness rebase, and the round's review when it ran again on it. */
+type RebasedRound = RoundDiff & { review?: ReviewResult };
+
+/**
+ * B-059: how a resume finishes a base sync left open by an earlier run (`openBaseSync`), judged from the stored
+ * `base_ref` and the task branch: `complete` = base_ref is still `from` and the branch contains `to` (rebased, not
+ * stored); `record` = base_ref is `to` and the branch contains it (stored, `base_rebased` missing); `drop` = base_ref is
+ * `from`, the branch does not contain `to` and HEAD is still the last commit before the sync (never rebased);
+ * `unknown` = anything else, or the workspace cannot tell — the resume is refused (`base_sync_incomplete`).
+ */
+export type BaseSyncRecovery =
+  | { kind: 'complete' | 'record' | 'drop'; pending: BaseSyncPending }
+  | { kind: 'unknown'; pending: BaseSyncPending; why: string };
+
+export async function baseSyncRecovery(
+  deps: Pick<TaskRunnerDeps, 'audit' | 'workspace'>,
+  task: Pick<Task, 'id' | 'baseRef'>,
+  handle: WorkspaceHandle,
+  signal?: AbortSignal,
+): Promise<BaseSyncRecovery | null> {
+  const pending = openBaseSync(deps.audit, task.id);
+  if (!pending) return null;
+  const ws = deps.workspace;
+  const unknown = (why: string): BaseSyncRecovery => ({ kind: 'unknown', pending, why: `the rebase onto ${pending.to} (from ${pending.from}) was interrupted and ${why}` });
+  if (!ws.containsCommit || !ws.head) return unknown('this workspace cannot check the task branch');
+  let hasTo: boolean;
+  let head: string;
+  try {
+    hasTo = await ws.containsCommit(handle, pending.to, { signal });
+    head = await ws.head(handle, { signal });
+  } catch (e) {
+    return unknown(`the task branch cannot be read: ${errorMessage(e)}`);
+  }
+  if (task.baseRef === pending.to) return hasTo ? { kind: 'record', pending } : unknown('base_ref is the new base, but the task branch does not contain it');
+  if (task.baseRef !== pending.from) return unknown(`base_ref is ${task.baseRef ?? 'unset'}, neither the old nor the new base`);
+  if (hasTo) return ws.withCheckout ? { kind: 'complete', pending } : unknown('this workspace cannot check out the new base to capture its gate baseline');
+  const before = lastCommitSha(deps.audit, task.id) ?? pending.from;
+  return head === before ? { kind: 'drop', pending } : unknown(`HEAD (${head}) is neither the last commit before the sync nor on the new base`);
 }
 
 export type ApprovalKind = 'plan' | 'pr';
@@ -181,8 +239,11 @@ interface RunContext {
    * first step. The first step's own move into that state is then not recorded again (consumed by the next transition).
    */
   setupState?: TaskState;
-  /** B-059: the round's diff recomputed after a harness rebase; replaces the interpreter's stale one until the next round. */
-  rebasedRound?: RoundDiff;
+  /**
+   * B-059: the round's diff recomputed after a harness rebase (and the review that ran again on it); replaces the
+   * interpreter's stale ones until the next round (the review: until a review step runs again).
+   */
+  rebasedRound?: RebasedRound;
   /** B-066: the roster, loaded only when the flow names an agent (by name). */
   roster?: Map<string, ResolvedAgent>;
   /** B-066: provider and (writing/plan steps) session of each roster agent used in this run. */
@@ -764,124 +825,219 @@ export class TaskRunner {
    * approval or pr; the request then waits for a later boundary, and is dropped when the run ends). Runs after the
    * pause gate (B-058). A conflict or a failing re-run fails the current round: before `implement` its findings are
    * added to the round's input, otherwise the step fails with them and follows its `on_fail`.
+   * After a rebase the round's diff (and, when the round's review ran again, its review) replaces the interpreter's
+   * stale one for the following steps, until a writing step starts a new round or a review step runs again.
    */
   private baseSyncable(h: FlowHost, flow: FlowDefinition): FlowHost {
     if (!this.host.takeBaseSync || !this.deps.workspace.rebase) return h;
     const ctx = this.rc;
     const eligible = (step: FlowStep) =>
       (step.kind === 'gate' ? gateStepStage(step) !== 'plan' : step.kind === 'review') && onFailTarget(step) !== ON_FAIL_FAIL;
+    // What the interpreter last handed each review step / the gate steps: a re-run after a rebase repeats it.
+    const seen: BaseSyncSeen = { reviewOpen: new Map() };
+    const failed = (sync: { findings: Finding[]; openReviewFindings?: Finding[] }): StepResult => ({
+      ok: false,
+      findings: sync.findings,
+      next: 'on_fail',
+      ...(sync.openReviewFindings ? { openReviewFindings: sync.openReviewFindings } : {}),
+    });
     return {
       ...h,
       implement: async (step, input) => {
-        const sync = await this.applyBaseSync(h, flow, step, input.plan);
+        const sync = await this.applyBaseSync(h, flow, step, input.plan, seen);
         ctx.rebasedRound = undefined; // a new round computes its own diff
         const findings = sync && !sync.ok ? [...input.findings, ...sync.findings] : input.findings;
         return h.implement(step, { ...input, findings });
       },
       gate: async (step, input) => {
+        seen.reproFiles = input.reproFiles;
         if (eligible(step)) {
-          const sync = await this.applyBaseSync(h, flow, step, input.plan);
-          if (sync && !sync.ok) return { ok: false, findings: sync.findings, next: 'on_fail' };
+          const sync = await this.applyBaseSync(h, flow, step, input.plan, seen);
+          if (sync && !sync.ok) return failed(sync);
         }
         const r = ctx.rebasedRound;
-        return h.gate(step, r && input.diff ? { ...input, diff: r.diff } : input);
+        if (!r) return h.gate(step, input);
+        return h.gate(step, { ...input, ...(input.diff ? { diff: r.diff } : {}), ...(r.review ? { review: r.review } : {}) });
       },
       review: async (step, input) => {
+        seen.reviewOpen.set(step.id, input.openReviewFindings);
         if (eligible(step)) {
-          const sync = await this.applyBaseSync(h, flow, step, input.plan);
-          if (sync && !sync.ok) return { ok: false, findings: sync.findings, next: 'on_fail' };
+          const sync = await this.applyBaseSync(h, flow, step, input.plan, seen);
+          if (sync && !sync.ok) return failed(sync) as StepResult<{ review: ReviewResult }>;
         }
         const r = ctx.rebasedRound;
-        return h.review(step, r ? { ...input, patch: r.patch } : input);
+        const res = await h.review(step, r ? { ...input, patch: r.patch } : input);
+        if (r) r.review = undefined; // the interpreter now holds this (fresh) review
+        return res;
       },
     };
   }
 
   /**
-   * B-059: rebase onto the advanced base, if a sync is pending. Order: check the base still moved; restore the tree;
-   * capture the new gate baseline on a temporary checkout of the new base (before touching the branch, so a failure
-   * leaves everything as it was); harness rebase (conflict → aborted, `base_rebase_conflict`, findings = the files);
-   * then `tasks.base_ref` + baseline together, a new gate session on that baseline, `base_rebased`, the new diff.
-   * After the first round, the round's g1/g2 gate steps before `step` run again (same iteration, D-121a) — before an
-   * `implement` step they do not, since the round's own gates follow. Undefined = nothing was done.
+   * B-059: rebase onto the base fetched by Orchestrator.requestBaseSync, if a sync is pending. Order: the request's
+   * `from` must still be the task's base and its `to` still ahead (else `base_rebase_failed`, nothing done); restore
+   * the tree; capture the new gate baseline on a temporary checkout of `to` (before touching the branch, so a failure
+   * leaves everything as it was); `base_sync_pending`; harness rebase (conflict → aborted, `base_rebase_conflict`,
+   * findings = the files; refused without conflict → `base_rebase_failed`, finding = git's message); then
+   * `tasks.base_ref` + baseline together, a new gate session on that baseline, `base_rebased`, the new diff. A run that
+   * ends between the rebase and `base_rebased` (crash, or base_ref changed under it) leaves the sync open; the next
+   * resume finishes it (`finishBaseSync`). After the first round, the steps of the round that ran before `step` (after
+   * its last writing step) run again on the rebased branch (same iteration, D-121a): g1/g2 gate steps, and the review
+   * steps with the g3/g4 gate steps after them — a review of the old diff never reaches a verdict, diff-size, approval
+   * or PR. Before an `implement` step nothing re-runs (the round's own steps follow). Undefined = nothing was done.
    *
    * Integrity (deliberate exception to D-103's write-once baseline): the new baseline is the state of the new base
-   * commit — a commit the task branch did not contain — never the task worktree, so a test the task removed or
-   * weakened is still missing/weaker than the new baseline and G1 `integrity` fails as before.
+   * commit — fetched by the harness from the remote, never a ref the agent can write — not the task worktree, so a
+   * test the task removed or weakened is still missing/weaker than the new baseline and G1 `integrity` fails as before.
+   * A new base that itself changes test files or `.aidev/**` is only queued after the user confirmed it (API 409
+   * `needs_confirmation`); the confirmed files are recorded.
    */
   private async applyBaseSync(
     h: FlowHost,
     flow: FlowDefinition,
     step: FlowStep,
     plan: string,
-  ): Promise<{ ok: true } | { ok: false; findings: Finding[] } | undefined> {
+    seen: BaseSyncSeen,
+  ): Promise<{ ok: true } | { ok: false; findings: Finding[]; openReviewFindings?: Finding[] } | undefined> {
     const req = this.host.takeBaseSync?.(this.taskId);
     const ws = this.deps.workspace;
     const ctx = this.rc;
-    if (!req || !ws.rebase || !ws.baseAdvanced || !ctx.handle) return undefined;
+    if (!req || !ws.rebase || !ctx.handle) return undefined;
     const { deps } = this;
     const signal = ctx.stop.signal;
     const taskId = ctx.task.id;
     const handle = ctx.handle;
-    const adv = await this.collab(ctx, 'workspace_error', () => ws.baseAdvanced!(handle, { ...(req.branch ? { branch: req.branch } : {}), signal }));
-    if (!adv) return undefined;
+    const where = { from: req.from, to: req.to, branch: req.branch, iteration: ctx.iteration };
+    const confirmed = req.confirmedFiles?.length ? { confirmedFiles: req.confirmedFiles } : {};
+    const fwd = handle.baseRef !== req.from ? 'stale' : ws.checkForward ? await this.collab(ctx, 'workspace_error', () => ws.checkForward!(handle, req.to, { signal })) : 'ok';
+    if (fwd !== 'ok') {
+      const why = fwd === 'stale' ? `the task's base is no longer ${req.from}` : `the new base is ${fwd.replace('_', ' ')}`;
+      this.record({ type: 'base_rebase_failed', taskId, ...where, error: `not applied: ${why}` }, 'system');
+      return undefined;
+    }
     // Only now: a gate step may need what the previous gate step left in the tree (D-91); the re-run below rebuilds it.
     await this.restoreWorktree(ctx, 'rebase');
+    const baseline = ctx.gates?.exportBaseline ? await this.captureBaseline(ctx, handle, req.to) : undefined;
+    this.record({ type: 'base_sync_pending', taskId, ...where, ...confirmed }, 'system');
+    const r = await this.collab(ctx, 'workspace_error', () => ws.rebase!(handle, req.to, { signal }));
+    const sha = req.to.slice(0, 12);
+    const finding = (file: string, message: string): Finding => ({ file, line: 0, severity: 'major', message, source: 'aidev' });
+    if (!r.ok && r.conflict) {
+      this.record({ type: 'base_rebase_conflict', taskId, ...where, files: r.files }, 'system');
+      const message = (f: string) =>
+        `Rebasing this task onto the new base ${sha} (${req.branch}) conflicts in ${f}; the rebase was aborted. ` +
+        `Rework your change to ${f} so it applies on top of the new base (see \`git show ${sha}:${f}\`).`;
+      return { ok: false, findings: r.files.map((f) => finding(f, message(f))) };
+    }
+    if (!r.ok) {
+      this.record({ type: 'base_rebase_failed', taskId, ...where, error: r.error }, 'system');
+      return { ok: false, findings: [finding('', `Rebasing this task onto the new base ${sha} (${req.branch}) failed before it started; nothing was changed. git said: ${r.error}`)] };
+    }
+    if (!deps.tasks.rebaseBase(taskId, { from: req.from, to: r.newBaseRef, ...(baseline !== undefined ? { baseline } : {}) })) {
+      // Same path as a crash between the rebase and the DB write: the sync stays open for the resume to finish.
+      throw new TaskEnd('FAILED', 'workspace_error', `base_sync_incomplete: the branch was rebased onto ${req.to} but base_ref of the task is no longer ${req.from}; resume into IMPLEMENTING to finish the sync`);
+    }
+    ctx.handle = { ...handle, baseRef: r.newBaseRef };
+    if (baseline !== undefined) await this.replaceGates(ctx, baseline);
+    this.record({ type: 'base_rebased', taskId, ...where, to: r.newBaseRef, head: r.head, ...confirmed }, 'system');
+    if (ctx.iteration === 0) return { ok: true };
+    const diff = await h.roundDiff(false);
+    if (!diff.ok) {
+      ctx.rebasedRound = undefined;
+      return { ok: false, findings: diff.findings };
+    }
+    const round: RebasedRound = { diff: diff.diff, patch: diff.patch };
+    ctx.rebasedRound = round;
+    if (isWriteStep(step)) return { ok: true };
+    const at = flow.steps.indexOf(step);
+    const first = flow.steps.slice(0, at).findLastIndex(isWriteStep) + 1;
+    for (const s of flow.steps.slice(first, at)) {
+      if (s.kind === 'review') {
+        const res = await h.review(s, { plan, patch: round.patch, openReviewFindings: seen.reviewOpen.get(s.id) ?? [] });
+        if (!res.ok) return { ok: false, findings: res.findings, ...(res.openReviewFindings ? { openReviewFindings: res.openReviewFindings } : {}) };
+        round.review = res.review;
+        continue;
+      }
+      if (s.kind !== 'gate') continue;
+      const stage = gateStepStage(s);
+      if (stage === 'plan') continue;
+      const gates = stepGateList(s);
+      const res = await h.gate(s, {
+        stage,
+        ...(gates ? { gates } : {}),
+        plan,
+        diff: round.diff,
+        ...(round.review ? { review: round.review } : {}),
+        ...(seen.reproFiles ? { reproFiles: seen.reproFiles } : {}),
+      });
+      if (!res.ok) return { ok: false, findings: res.findings, ...(res.openReviewFindings ? { openReviewFindings: res.openReviewFindings } : {}) };
+    }
+    return { ok: true };
+  }
+
+  /** B-059: the gate baseline of commit `to`, captured on a temporary checkout of it (never the task worktree). */
+  private async captureBaseline(ctx: RunContext, handle: WorkspaceHandle, to: string): Promise<string | undefined> {
+    const { deps } = this;
+    const ws = deps.workspace;
+    if (!ws.withCheckout) return undefined;
+    const signal = ctx.stop.signal;
     const extraGates = ctx.skill?.extraGates ?? [];
     const capture = async (cwd: string) => {
-      const s = await deps.gates.init({ taskId, workspace: { ...handle, cwd, baseRef: adv.to }, extraGates, signal });
+      const s = await deps.gates.init({ taskId: ctx.task.id, workspace: { ...handle, cwd, baseRef: to }, extraGates, signal });
       try {
         return s.exportBaseline?.();
       } finally {
         await s.dispose?.();
       }
     };
-    const baseline =
-      ctx.gates?.exportBaseline && ws.withCheckout
-        ? await this.collab(ctx, (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'workspace_error'), () => ws.withCheckout!(handle, adv.to, capture, { signal }))
-        : undefined;
-    const r = await this.collab(ctx, 'workspace_error', () => ws.rebase!(handle, adv.to, { signal }));
-    const where = { from: adv.from, to: adv.to, branch: adv.branch, iteration: ctx.iteration };
-    if (!r.ok) {
-      this.record({ type: 'base_rebase_conflict', taskId, ...where, files: r.files }, 'system');
-      const sha = adv.to.slice(0, 12);
-      const message = (f: string) =>
-        `Rebasing this task onto the new base ${sha} (${adv.branch}) conflicts in ${f}; the rebase was aborted. ` +
-        `Rework your change to ${f} so it applies on top of the new base (see \`git show ${sha}:${f}\`).`;
-      return { ok: false, findings: r.files.map((f) => ({ file: f, line: 0, severity: 'major' as const, message: message(f), source: 'aidev' })) };
+    return this.collab(ctx, (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'workspace_error'), () => ws.withCheckout!(handle, to, capture, { signal }));
+  }
+
+  /** B-059: a new gate session on `baseline` for the (rebased) handle, replacing the current one. */
+  private async replaceGates(ctx: RunContext, baseline: string): Promise<void> {
+    const { deps } = this;
+    const fresh = await this.collab(
+      ctx,
+      (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'internal_error'),
+      () => deps.gates.init({ taskId: ctx.task.id, workspace: ctx.handle!, extraGates: ctx.skill?.extraGates ?? [], signal: ctx.stop.signal, baseline }),
+    );
+    await this.disposeGates();
+    ctx.gates = fresh;
+    ctx.gatesDisposed = false;
+  }
+
+  /**
+   * B-059: a resumed run first finishes a base sync an earlier run left open (`base_sync_pending` without an outcome,
+   * see `baseSyncRecovery`): rebased but not stored → baseline captured again on a checkout of the new base, base_ref
+   * written, `base_rebased {recovered}`; stored but not recorded → `base_rebased {recovered}`; never rebased →
+   * `base_rebase_failed {recovered}`. Anything else ends the run FAILED `workspace_error` "base_sync_incomplete"
+   * (Orchestrator.resume refuses it beforehand with the same blocker).
+   */
+  private async finishBaseSync(ctx: RunContext): Promise<void> {
+    const { deps } = this;
+    const signal = ctx.stop.signal;
+    const taskId = ctx.task.id;
+    const handle = ctx.handle!;
+    const task = deps.tasks.get(taskId);
+    if (!task) return;
+    const rec = await this.collab(ctx, 'workspace_error', () => baseSyncRecovery(deps, task, handle, signal));
+    if (!rec) return;
+    const p = rec.pending;
+    const where = { from: p.from, to: p.to, branch: p.branch, iteration: ctx.iteration };
+    if (rec.kind === 'unknown') throw new TaskEnd('FAILED', 'workspace_error', `base_sync_incomplete: ${rec.why}`);
+    if (rec.kind === 'drop') {
+      this.record({ type: 'base_rebase_failed', taskId, ...where, error: 'the run ended before the rebase; nothing was changed', recovered: true }, 'system');
+      return;
     }
-    if (!deps.tasks.rebaseBase(taskId, { from: adv.from, to: r.newBaseRef, ...(baseline !== undefined ? { baseline } : {}) })) {
-      throw new TaskEnd('FAILED', 'internal_error', `base_ref of the task changed during the rebase (expected ${adv.from})`);
+    if (rec.kind === 'complete') {
+      const baseline = await this.captureBaseline(ctx, handle, p.to);
+      if (!deps.tasks.rebaseBase(taskId, { from: p.from, to: p.to, ...(baseline !== undefined ? { baseline } : {}) })) {
+        throw new TaskEnd('FAILED', 'workspace_error', `base_sync_incomplete: base_ref of the task is no longer ${p.from}`);
+      }
     }
-    ctx.handle = { ...handle, baseRef: r.newBaseRef };
-    if (baseline !== undefined) {
-      const fresh = await this.collab(
-        ctx,
-        (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'internal_error'),
-        () => deps.gates.init({ taskId, workspace: ctx.handle!, extraGates, signal, baseline }),
-      );
-      await this.disposeGates();
-      ctx.gates = fresh;
-      ctx.gatesDisposed = false;
-    }
-    this.record({ type: 'base_rebased', taskId, ...where, to: r.newBaseRef, head: r.head }, 'system');
-    if (ctx.iteration === 0) return { ok: true };
-    const diff = await h.roundDiff(false);
-    ctx.rebasedRound = diff.ok ? { diff: diff.diff, patch: diff.patch } : undefined;
-    if (!diff.ok) return { ok: false, findings: diff.findings };
-    if (isWriteStep(step)) return { ok: true };
-    // The round's g1/g2 gate steps that ran before `step` (after the last writing step), in flow order.
-    const at = flow.steps.indexOf(step);
-    const first = flow.steps.slice(0, at).findLastIndex(isWriteStep) + 1;
-    for (const gs of flow.steps.slice(first, at)) {
-      if (gs.kind !== 'gate' || internalGateOf(gs)) continue;
-      const stage = gateStepStage(gs);
-      if (stage !== 'g1' && stage !== 'g2') continue;
-      const gates = stepGateList(gs);
-      const res = await h.gate(gs, { stage, ...(gates ? { gates } : {}), plan, diff: ctx.rebasedRound!.diff });
-      if (!res.ok) return { ok: false, findings: res.findings };
-    }
-    return { ok: true };
+    ctx.handle = { ...handle, baseRef: p.to };
+    const head = await this.collab(ctx, 'workspace_error', () => deps.workspace.head!(ctx.handle!, { signal }));
+    this.record({ type: 'base_rebased', taskId, ...where, head, ...(p.confirmedFiles?.length ? { confirmedFiles: p.confirmedFiles } : {}), recovered: true }, 'system');
   }
 
   /** Workspace, skill, gate session, flow and iteration cap of a fresh run; then the flow from its first step. */
@@ -991,6 +1147,8 @@ export class TaskRunner {
       ctx.skill = await this.collab(ctx, 'config_error', () => deps.skills.get(stored.resolvedSkill!, ctx.handle?.cwd));
       if (!ctx.skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${stored.resolvedSkill}`);
     }
+    // B-059: a base sync an earlier run left half done is finished (or the run refused) before the baseline is read.
+    await this.finishBaseSync(ctx);
     const baseline = deps.tasks.getGateBaseline(stored.id);
     if (baseline === null) throw new TaskEnd('FAILED', 'internal_error', 'no stored gate baseline (D-103)');
     const handle = ctx.handle;

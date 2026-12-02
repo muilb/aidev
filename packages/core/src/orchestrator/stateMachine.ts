@@ -131,7 +131,13 @@ export type ResumeBlocker =
   /** Set by Orchestrator.resume (needs the worktree): HEAD is not the last gated commit. REVIEWING only. */
   | 'head_changed'
   /** Set by Orchestrator.resume: the task branch has no changes vs baseRef. REVIEWING only. */
-  | 'empty_diff';
+  | 'empty_diff'
+  /**
+   * B-059, set by Orchestrator.resumeCheck / resume: a harness rebase was interrupted (`base_sync_pending` without an
+   * outcome). REVIEWING: always (IMPLEMENTING finishes the sync first); IMPLEMENTING: only when the branch and
+   * base_ref match neither "before" nor "after" the rebase.
+   */
+  | 'base_sync_incomplete';
 
 /**
  * Why a task cannot be resumed (into `to`, or into any resume state when `to` is omitted), or null when it can.

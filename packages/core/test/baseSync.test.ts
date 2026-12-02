@@ -71,7 +71,7 @@ describe('base sync on FakeWorkspace (B-059)', () => {
     expect(await code(h.orchestrator.requestBaseSync('nope'))).toBe('not_found');
     const end = Date.now() + 5_000;
     while (!h.orchestrator.pendingApprovals().length && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
-    expect(await h.orchestrator.requestBaseSync(t.id)).toEqual({ advanced: false });
+    expect(await h.orchestrator.requestBaseSync(t.id)).toEqual({ advanced: false, reason: 'up_to_date' });
     h.workspace.advanceBase(t.id, { 'x.ts': 'x\n' });
     expect(await h.orchestrator.requestBaseSync(t.id)).toMatchObject({ advanced: true, to: 'fakebase1' });
     h.orchestrator.approvePlan(t.id);
@@ -80,5 +80,90 @@ describe('base sync on FakeWorkspace (B-059)', () => {
     expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', baseRef: 'fakebase1', iteration: 1 });
     expect(h.gates.calls.map((c) => c.stage)).toEqual(['plan', 'g1', 'g2', 'g3', 'g4']);
     expect(await code(h.orchestrator.requestBaseSync(t.id))).toBe('terminal');
+  });
+});
+
+describe('base sync review fixes (B-059a)', () => {
+  /** Kinds of what ran after the first `base_rebased`: gate stages, review turns and finding checks. */
+  const after = (x: Harness) => {
+    const i = x.events.findIndex((e) => e.type === 'base_rebased');
+    return x.events
+      .slice(i)
+      .filter((e) => e.type === 'gate_results' || e.type === 'finding_check' || (e.type === 'agent_prompt' && e.phase === 'review'))
+      .map((e) => (e.type === 'gate_results' ? e.stage : e.type === 'finding_check' ? 'check' : 'review'));
+  };
+
+  it('applied before the verdict, after the review ran: the review runs again on the rebased branch before the verdict', async () => {
+    h = harness({ 'other.ts': 'upstream\n' });
+    const t = await h.run();
+    expect(t).toMatchObject({ state: 'PR_CREATED', iteration: 1, baseRef: 'fakebase1' });
+    expect(after(h)).toEqual(['g1', 'g2', 'review', 'g3', 'g4']);
+    expect(h.implementer.calls.filter((c) => c.phase === 'review')).toHaveLength(2);
+  });
+
+  it('the re-run review verifies the open findings again (VERIFYING_FINDINGS) before the verdict', async () => {
+    let x!: Harness;
+    let reviews = 0;
+    const script = async (call: FakeCall): Promise<FakeTurn> => {
+      if (call.phase === 'plan') return { finalText: '1. do it' };
+      if (call.phase === 'implement') return { files: { 'api.ts': `round ${call.phaseIndex + 1}\n` } };
+      reviews++;
+      if (reviews === 1) return { finalText: reviewJson('fail', [{ file: 'api.ts', line: 1, severity: 'major', message: 'handle the error' }]) };
+      if (reviews === 2) {
+        const taskId = x.orchestrator.runningTaskIds()[0]!;
+        x.workspace.advanceBase(taskId, { 'other.ts': 'upstream\n' });
+        await x.orchestrator.requestBaseSync(taskId);
+      }
+      return { finalText: reviewJson('pass') };
+    };
+    x = h = createHarness({ provider: { script } });
+    const t = await h.run();
+    expect(t).toMatchObject({ state: 'PR_CREATED', iteration: 2, baseRef: 'fakebase1' });
+    expect(after(h)).toEqual(['g1', 'g2', 'check', 'review', 'g3', 'g4']);
+    expect(ofType(h, 'finding_check').filter((e) => e.iteration === 2)).toHaveLength(2);
+  });
+
+  it('a new base that changes test files or .aidev/** needs confirmation; confirmed files are recorded', async () => {
+    h = createHarness({ provider: { phases: { plan: { finalText: '1. x' }, implement: { files: { 'a.ts': 'a\n' } }, review: { finalText: reviewJson('pass') } } } });
+    const t = h.orchestrator.createTask({ projectId: h.project.id, description: 'x', approvePlan: true });
+    const end = Date.now() + 5_000;
+    while (!h.orchestrator.pendingApprovals().length && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+    const tip = h.workspace.advanceBase(t.id, { 'src/a.test.ts': "it('x', () => {});\n", '.aidev/gates.yaml': 'gates: {}\n', 'lib.ts': 'lib\n' });
+    const files = ['.aidev/gates.yaml', 'src/a.test.ts'];
+    await expect(h.orchestrator.requestBaseSync(t.id)).rejects.toMatchObject({ code: 'needs_confirmation', sync: { from: 'fake-base', to: tip, files } });
+    expect(ofType(h, 'base_sync_requested')).toEqual([]);
+    expect(await h.orchestrator.requestBaseSync(t.id, { confirm: true })).toEqual({ advanced: true, from: 'fake-base', to: tip, branch: 'main', confirmedFiles: files });
+    h.orchestrator.approvePlan(t.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', baseRef: tip });
+    expect(ofType(h, 'base_sync_requested')).toEqual([expect.objectContaining({ to: tip, confirmedFiles: files })]);
+    expect(ofType(h, 'base_rebased')).toEqual([expect.objectContaining({ to: tip, confirmedFiles: files })]);
+  });
+
+  it('no remote (or a failed fetch): nothing is queued, whatever the local refs say', async () => {
+    h = createHarness({ provider: { phases: { plan: { finalText: '1. x' }, implement: { files: { 'a.ts': 'a\n' } }, review: { finalText: reviewJson('pass') } } } });
+    const t = h.orchestrator.createTask({ projectId: h.project.id, description: 'x', approvePlan: true });
+    const end = Date.now() + 5_000;
+    while (!h.orchestrator.pendingApprovals().length && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+    h.workspace.advanceBase(t.id, { 'x.ts': 'x\n' });
+    h.workspace.probeOverride = { reason: 'no_remote', detail: 'no remote' };
+    expect(await h.orchestrator.requestBaseSync(t.id)).toEqual({ advanced: false, reason: 'no_remote', detail: 'no remote' });
+    h.workspace.probeOverride = undefined;
+    expect(await h.orchestrator.requestBaseSync(t.id, { fetch: false })).toMatchObject({ advanced: false, reason: 'fetch_disabled' });
+    h.orchestrator.approvePlan(t.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', baseRef: 'fake-base' });
+    expect(ofType(h, 'base_sync_requested')).toEqual([]);
+    expect(h.workspace.rebases).toEqual([]);
+  });
+
+  it('a rebase git refuses without conflicts fails the round with git\'s message as finding (not workspace_error)', async () => {
+    h = harness({ 'other.ts': 'upstream\n' });
+    h.workspace.nextRebaseError = "error: Unable to create '.git/index.lock': File exists.";
+    const t = await h.run();
+    expect(t).toMatchObject({ state: 'PR_CREATED', iteration: 2, baseRef: 'fake-base' });
+    expect(ofType(h, 'base_rebase_failed')).toEqual([expect.objectContaining({ to: 'fakebase1', iteration: 1, error: expect.stringContaining('index.lock') })]);
+    expect(ofType(h, 'base_rebased')).toEqual([]);
+    expect(h.implementer.calls.filter((c) => c.phase === 'implement')[1]!.prompt).toContain('index.lock');
   });
 });

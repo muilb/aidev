@@ -244,6 +244,19 @@ function gitDeny(args: string[], ctx: RuleContext): string | undefined {
     case 'cherry-pick':
     case 'merge':
       return `git ${sub} is not allowed (history is managed by the app)`;
+    // B-059: hand-made objects/commits that a ref could then point at (a forged "new base"); history is the app's.
+    case 'commit-tree':
+    case 'mktree':
+    case 'mktag':
+    case 'fast-import':
+      return `git ${sub} is not allowed (commits and objects are made by the app)`;
+    case 'hash-object':
+      return shortHas('w') || flags.includes('--stdin-paths') ? 'git hash-object -w is not allowed (objects are written by the app)' : undefined;
+    case 'fetch':
+      // A refspec with a destination (`<src>:<dst>`, also `+<src>:<dst>` and `--refmap`) writes a ref of the shared repo.
+      // The first operand is the repository (a URL may contain `:`); the refspecs follow it.
+      if (flags.some((f) => f.startsWith('--refmap')) || operands.slice(1).some((o) => o.includes(':'))) return 'git fetch into a ref (`<src>:<dst>`) is not allowed';
+      return undefined;
     default:
       return undefined;
   }

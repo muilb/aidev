@@ -1478,6 +1478,11 @@ describe('POST /api/tasks/:id/sync-base (B-059)', () => {
   beforeEach(async () => {
     tmp = mkdtempSync(join(tmpdir(), 'aidev-sync-'));
     repo = makeRepo(join(tmp, 'repo'));
+    // B-059a: the new base is only ever fetched from the remote, so the fixture has a local bare one.
+    const bare = join(tmp, 'origin.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+    execFileSync('git', ['remote', 'add', 'origin', bare], { cwd: repo });
+    execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: repo, stdio: 'ignore' });
     ({ app } = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp }, fakeMode: 'pass', fakeDelayMs: 0, webDist: null }));
   });
   afterEach(async () => {
@@ -1488,26 +1493,35 @@ describe('POST /api/tasks/:id/sync-base (B-059)', () => {
   const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
   const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
   const state = async (id: string) => (await getJson(`/api/tasks/${id}`)).task.state as string;
-  const upstream = (text: string) => {
-    writeFileSync(join(repo, 'upstream.txt'), text);
+  /** The base moves on the remote: commit on the repo's main and push it. */
+  const upstream = (files: Record<string, string>) => {
+    for (const [f, c] of Object.entries(files)) {
+      mkdirSync(join(repo, f, '..'), { recursive: true });
+      writeFileSync(join(repo, f), c);
+    }
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-qm', 'upstream'], { cwd: repo });
+    execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: repo, stdio: 'ignore' });
     return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
   };
-
-  it('200 not advanced, 202 queued and applied at the next step boundary, 409 terminal/too_late with a fork hint, 404, 400', async () => {
+  const awaitingPlan = async () => {
     const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
     const id = (await post('/api/tasks', { projectId, description: 'x', approvePlan: true, approvePR: true })).json().task.id as string;
     await until(async () => (await state(id)) === 'AWAITING_PLAN_APPROVAL');
-    const start = (await getJson(`/api/tasks/${id}`)).task.baseRef as string;
+    return { id, start: (await getJson(`/api/tasks/${id}`)).task.baseRef as string };
+  };
+
+  it('200 not advanced, 202 queued and applied at the next step boundary, 409 terminal/too_late with a fork hint, 404, 400', async () => {
+    const { id, start } = await awaitingPlan();
 
     const same = await post(`/api/tasks/${id}/sync-base`);
     expect(same.statusCode).toBe(200);
-    expect(same.json()).toEqual({ advanced: false });
+    expect(same.json()).toEqual({ advanced: false, reason: 'up_to_date' });
     expect((await post(`/api/tasks/${id}/sync-base`, { fetch: 'yes' })).statusCode).toBe(400);
 
-    const tip = upstream('new\n');
-    const queued = await post(`/api/tasks/${id}/sync-base`, { fetch: false });
+    const tip = upstream({ 'upstream.txt': 'new\n' });
+    expect((await post(`/api/tasks/${id}/sync-base`, { fetch: false })).json()).toMatchObject({ advanced: false, reason: 'fetch_disabled' });
+    const queued = await post(`/api/tasks/${id}/sync-base`);
     expect(queued.statusCode).toBe(202);
     expect(queued.json()).toEqual({ advanced: true, from: start, to: tip, branch: 'main' });
 
@@ -1518,7 +1532,7 @@ describe('POST /api/tasks/:id/sync-base (B-059)', () => {
     const hist = (await getJson(`/api/tasks/${id}/history`)).events as { type: string; data: any }[];
     expect(hist.find((e) => e.type === 'base_rebased')!.data).toMatchObject({ from: start, to: tip, branch: 'main' });
 
-    upstream('newer\n');
+    upstream({ 'upstream.txt': 'newer\n' });
     const late = await post(`/api/tasks/${id}/sync-base`);
     expect(late.statusCode).toBe(409);
     expect(late.json()).toMatchObject({ code: 'too_late', hint: 'fork' });
@@ -1529,5 +1543,36 @@ describe('POST /api/tasks/:id/sync-base (B-059)', () => {
     expect(done.statusCode).toBe(409);
     expect(done.json()).toMatchObject({ code: 'terminal', hint: 'fork' });
     expect((await post('/api/tasks/nope/sync-base')).statusCode).toBe(404);
+  });
+
+  it('local commits on the base branch are not a new base (no fetch from them): 200 not advanced', async () => {
+    const { id } = await awaitingPlan();
+    writeFileSync(join(repo, 'local.txt'), 'only local\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'local only'], { cwd: repo });
+    const r = await post(`/api/tasks/${id}/sync-base`);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ advanced: false, reason: 'up_to_date' });
+    await post(`/api/tasks/${id}/stop`);
+  });
+
+  it('409 needs_confirmation when the new base changes test files or .aidev/**; confirm: true queues it', async () => {
+    const { id, start } = await awaitingPlan();
+    const tip = upstream({ 'src/x.test.ts': "it('x', () => {});\n", '.aidev/notes.md': 'n\n', 'lib.ts': 'l\n' });
+    const files = ['.aidev/notes.md', 'src/x.test.ts'];
+    const ask = await post(`/api/tasks/${id}/sync-base`);
+    expect(ask.statusCode).toBe(409);
+    expect(ask.json()).toMatchObject({ code: 'needs_confirmation', files, from: start, to: tip, branch: 'main' });
+    expect(((await getJson(`/api/tasks/${id}/history`)).events as { type: string }[]).some((e) => e.type === 'base_sync_requested')).toBe(false);
+    expect((await post(`/api/tasks/${id}/sync-base`, { confirm: 'yes' })).statusCode).toBe(400);
+
+    const ok = await post(`/api/tasks/${id}/sync-base`, { confirm: true });
+    expect(ok.statusCode).toBe(202);
+    expect(ok.json()).toEqual({ advanced: true, from: start, to: tip, branch: 'main', confirmedFiles: files });
+    expect((await post(`/api/tasks/${id}/plan/approve`)).statusCode).toBe(200);
+    await until(async () => (await state(id)) === 'AWAITING_PR_APPROVAL');
+    expect((await getJson(`/api/tasks/${id}`)).task.baseRef).toBe(tip);
+    const hist = (await getJson(`/api/tasks/${id}/history`)).events as { type: string; data: any }[];
+    expect(hist.find((e) => e.type === 'base_rebased')!.data).toMatchObject({ to: tip, confirmedFiles: files });
   });
 });

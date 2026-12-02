@@ -1,7 +1,7 @@
 import {
   GitWorkspace,
   cleanEnv,
-  type BaseAdvance,
+  type BaseProbe,
   type DiffResult,
   type RebaseResult,
   type GhClient,
@@ -66,14 +66,24 @@ export class FakeModeWorkspace implements Workspace {
   restore(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<{ discarded: string[] }> {
     return this.inner.restore(handle, opts);
   }
-  // B-059: base sync works on the real worktree; a fetch only reaches a local remote (no network in fake mode, D-77).
-  baseAdvanced(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseAdvance | null> {
+  head(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<string> {
+    return this.inner.head(handle, opts);
+  }
+  // B-059: base sync works on the real worktree; the base is fetched only from a local remote (no network in fake mode,
+  // D-77) — a network remote counts as no remote, so nothing is synced.
+  async baseAdvanced(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<BaseProbe> {
+    const url = await remoteUrl(handle.repoPath);
+    if (url !== null && !isLocalRemote(url)) return { advanced: false, reason: 'no_remote', detail: 'fake mode: the base is not fetched from a network remote' };
     return this.inner.baseAdvanced(handle, opts);
   }
-  async fetchBase(handle: WorkspaceHandle, opts?: WorkspaceCallOptions & { branch?: string }): Promise<{ fetched: boolean; error?: string }> {
-    const url = await remoteUrl(handle.repoPath);
-    if (url === null || !isLocalRemote(url)) return { fetched: false };
-    return this.inner.fetchBase(handle, opts);
+  checkForward(handle: WorkspaceHandle, to: string, opts?: WorkspaceCallOptions): Promise<'ok' | 'up_to_date' | 'diverged' | 'unknown_commit'> {
+    return this.inner.checkForward(handle, to, opts);
+  }
+  containsCommit(handle: WorkspaceHandle, sha: string, opts?: WorkspaceCallOptions): Promise<boolean> {
+    return this.inner.containsCommit(handle, sha, opts);
+  }
+  filesBetween(handle: WorkspaceHandle, from: string, to: string, opts?: WorkspaceCallOptions): Promise<string[]> {
+    return this.inner.filesBetween(handle, from, to, opts);
   }
   rebase(handle: WorkspaceHandle, onto: string, opts?: WorkspaceCallOptions): Promise<RebaseResult> {
     return this.inner.rebase(handle, onto, opts);

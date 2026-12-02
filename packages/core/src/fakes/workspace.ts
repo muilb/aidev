@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { join, relative, sep } from 'node:path';
 import type { DiffResult, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from '../workspace/types.js';
@@ -54,6 +54,13 @@ export class FakeWorkspace implements Workspace {
     const cwd = join(this.options.rootDir, input.taskId);
     mkdirSync(cwd, { recursive: true });
     return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch: `aidev/${input.taskId}`, baseRef: input.baseRef ?? 'fake-base' };
+  }
+
+  /** Resume (B-019): the task's directory must still exist; the committed snapshot lives on in this instance. */
+  async open(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<WorkspaceHandle> {
+    this.signals.push({ method: 'open', signal: opts?.signal });
+    if (!existsSync(handle.cwd)) throw new Error(`worktree is gone: ${handle.cwd}`);
+    return { ...handle };
   }
 
   async commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {

@@ -86,6 +86,16 @@ export class GitWorkspace implements Workspace {
     return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch, baseRef, ...(baseBranch ? { baseBranch } : {}) };
   }
 
+  /** Existing worktree of a task (resume, B-019): must exist, be on `aidev/<taskId>`, and still contain baseRef. */
+  async open(handle: WorkspaceHandle, opts: WorkspaceCallOptions = {}): Promise<WorkspaceHandle> {
+    const { signal } = opts;
+    if (handle.branch !== `aidev/${handle.taskId}`) throw new WorkspaceError(`unexpected branch ${handle.branch}: expected aidev/${handle.taskId}`);
+    if (!existsSync(handle.cwd)) throw new WorkspaceError(`worktree is gone: ${handle.cwd}`);
+    await this.assertOnBranch(handle, signal);
+    await this.assertBaseAncestor(handle, signal);
+    return { ...handle };
+  }
+
   async commit(handle: WorkspaceHandle, message: string, opts: WorkspaceCallOptions = {}): Promise<{ sha: string | null }> {
     const { signal } = opts;
     await this.assertOnBranch(handle, signal);

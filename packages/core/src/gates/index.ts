@@ -72,5 +72,6 @@ export {
   type FixtureKind,
 } from './selfTest.js';
 export { globMatch, matchesAny } from './glob.js';
+export { KeyedMutex, LockAbortedError, PROJECT_LOCK, gateLockKey, gateLocks, withLock, type LockRelease, type LockedResult } from './locks.js';
 export { BUILTIN_PREFIX, builtinGateNames, findBuiltinGate, hashBuiltinGate, runBuiltinGate, validateBuiltinUse } from './builtinGates.js';
 export type { BuiltinGate, BuiltinOutcome, BuiltinRunContext } from './builtinCore.js';

@@ -770,6 +770,7 @@ export class TaskRunner {
     extra: Pick<GateStageInput, 'plan' | 'review' | 'diff'>,
   ): Promise<GateResult[]> {
     for (let attempt = 1; ; attempt++) {
+      let waitedMs: number | undefined; // B-027: set only when the stage queued for a gate lock
       const results = await gates.run(stage, {
         ...extra,
         taskId: ctx.task.id,
@@ -777,8 +778,11 @@ export class TaskRunner {
         iteration: ctx.iteration,
         workspace: ctx.handle!,
         signal: ctx.stop.signal,
+        projectId: ctx.task.projectId,
+        onLockWait: (w) => (waitedMs = (waitedMs ?? 0) + w.waitedMs),
       });
-      this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results }, 'gate');
+      const waited = waitedMs !== undefined ? { waitedMs } : {};
+      this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results, ...waited }, 'gate');
       this.checkStopped(ctx);
       const envErrors = results.filter((r) => r.status === 'env_error');
       if (envErrors.length === 0) return results;

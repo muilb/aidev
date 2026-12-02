@@ -3,7 +3,18 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { aidevHome } from '../paths.js';
 import type { DiffResult, FileStat, PullRequestResult, Workspace, WorkspaceCallOptions, WorkspaceHandle } from './types.js';
-import { NETWORK_TIMEOUT_MS, WorkspaceError, compareUrlFromRemote, defaultGhClient, exec, git, type GhClient } from './git.js';
+import {
+  NETWORK_TIMEOUT_MS,
+  WorkspaceError,
+  compareUrlFromRemote,
+  defaultGhClient,
+  exec,
+  git,
+  retryOnGitLock,
+  type GhClient,
+  type GitLockRetryOptions,
+  type GitLockRetryPolicy,
+} from './git.js';
 
 export const PROTECTED_BRANCHES = ['main', 'develop'];
 
@@ -14,6 +25,10 @@ export interface GitWorkspaceOptions {
   gh?: GhClient;
   /** Committer identity used only when the repo has none configured. */
   fallbackIdentity?: { name: string; email: string };
+  /** Backoff for git writes that hit another process's lock file (B-027). Default DEFAULT_GIT_LOCK_RETRY. */
+  lockRetry?: GitLockRetryPolicy;
+  /** Called before each lock retry (tests, logging). */
+  onLockRetry?: GitLockRetryOptions['onRetry'];
 }
 
 /** Workspace backed by `git worktree` (SPEC §9, D-08, D-28). */
@@ -35,8 +50,10 @@ export class GitWorkspace implements Workspace {
   private readonly home: string;
   private readonly gh: GhClient;
   private readonly identity: { name: string; email: string };
+  private readonly options: GitWorkspaceOptions;
 
   constructor(options: GitWorkspaceOptions = {}) {
+    this.options = options;
     this.home = options.home ?? aidevHome();
     this.gh = options.gh ?? defaultGhClient;
     this.identity = options.fallbackIdentity ?? { name: 'aidev', email: 'aidev@localhost' };
@@ -84,7 +101,11 @@ export class GitWorkspace implements Workspace {
       if (r.code === 0 && r.stdout.trim()) baseBranch = r.stdout.trim();
     }
     signal?.throwIfAborted();
-    await git(input.repoPath, ['worktree', 'add', '-b', branch, cwd, baseRef], { signal });
+    await this.retrying(signal, async (attempt) => {
+      // A failed attempt may already have created the branch (it did not exist above): then check it out.
+      const created = attempt > 1 && (await exec('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], input.repoPath, { signal })).code === 0;
+      await git(input.repoPath, created ? ['worktree', 'add', cwd, branch] : ['worktree', 'add', '-b', branch, cwd, baseRef], { signal });
+    });
     return { taskId: input.taskId, repoPath: input.repoPath, cwd, branch, baseRef, ...(baseBranch ? { baseBranch } : {}) };
   }
 
@@ -106,7 +127,7 @@ export class GitWorkspace implements Workspace {
     const { signal } = opts;
     await this.assertOnBranch(handle, signal);
     await this.assertBaseAncestor(handle, signal);
-    await git(handle.cwd, ['add', '-A'], { signal });
+    await this.retrying(signal, () => git(handle.cwd, ['add', '-A'], { signal }));
     if ((await exec('git', ['diff', '--cached', '--quiet'], handle.cwd, { signal })).code === 0) {
       signal?.throwIfAborted();
       return { sha: null };
@@ -114,7 +135,7 @@ export class GitWorkspace implements Workspace {
     const args: string[] = ['-c', 'commit.gpgsign=false'];
     if (!(await this.configured(handle.cwd, 'user.name', signal))) args.push('-c', `user.name=${this.identity.name}`);
     if (!(await this.configured(handle.cwd, 'user.email', signal))) args.push('-c', `user.email=${this.identity.email}`);
-    await git(handle.cwd, [...args, 'commit', '--no-verify', '-m', message], { signal });
+    await this.retrying(signal, () => git(handle.cwd, [...args, 'commit', '--no-verify', '-m', message], { signal }));
     return { sha: (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal })).trim() };
   }
 
@@ -134,7 +155,7 @@ export class GitWorkspace implements Workspace {
     await this.assertOnBranch(handle, signal);
     const discarded = await this.dirtyEntries(handle.cwd, signal);
     if (discarded.length === 0) return { discarded };
-    await git(handle.cwd, ['reset', '-q', '--hard', 'HEAD'], { signal });
+    await this.retrying(signal, () => git(handle.cwd, ['reset', '-q', '--hard', 'HEAD'], { signal }));
     await git(handle.cwd, ['clean', '-q', '-f', '-d'], { signal });
     return { discarded };
   }
@@ -197,8 +218,18 @@ export class GitWorkspace implements Workspace {
 
   /** Remove the task's worktree; optionally delete its branch too. */
   async remove(handle: WorkspaceHandle, opts: { deleteBranch?: boolean; signal?: AbortSignal } = {}): Promise<void> {
-    await git(handle.repoPath, ['worktree', 'remove', '--force', handle.cwd], { signal: opts.signal });
-    if (opts.deleteBranch) await git(handle.repoPath, ['branch', '-D', handle.branch], { signal: opts.signal });
+    const { signal } = opts;
+    await this.retrying(signal, () => git(handle.repoPath, ['worktree', 'remove', '--force', handle.cwd], { signal }));
+    if (opts.deleteBranch) await this.retrying(signal, () => git(handle.repoPath, ['branch', '-D', handle.branch], { signal }));
+  }
+
+  /** Retry a git write while it fails on another process's lock file (B-027); other errors are thrown at once. */
+  private retrying<T>(signal: AbortSignal | undefined, fn: (attempt: number) => Promise<T>): Promise<T> {
+    return retryOnGitLock(fn, {
+      ...(this.options.lockRetry ? { policy: this.options.lockRetry } : {}),
+      ...(this.options.onLockRetry ? { onRetry: this.options.onLockRetry } : {}),
+      ...(signal ? { signal } : {}),
+    });
   }
 
   /** Uncommitted entries (`git status --porcelain`, untracked files listed individually, ignored files excluded). */

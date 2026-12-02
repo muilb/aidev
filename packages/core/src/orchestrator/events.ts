@@ -73,7 +73,8 @@ export type OrchestratorEventBody =
   | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
-  | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[] }
+  /** `waitedMs` (B-027): time this attempt queued for the project's gate lock; only present when it had to queue. */
+  | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[]; waitedMs?: number }
   | { type: 'commit'; taskId: string; iteration: number; sha: string | null }
   /** Uncommitted files (gate artifacts) discarded after a gate stage or before the PR (D-85). Only recorded when non-empty. */
   | { type: 'workspace_restored'; taskId: string; iteration: number; stage: 'g1' | 'g2' | 'pr' | 'resume'; discarded: string[] }

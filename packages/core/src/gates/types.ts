@@ -90,6 +90,20 @@ export interface GateStageInput {
   diff?: DiffResult;
   /** Aborted when the user stops the task; running gate processes should be killed. */
   signal?: AbortSignal;
+  /**
+   * Project of the task (B-027). With it, the `g2` stage (`full` gates) holds the project's gate lock,
+   * so two sessions of one project never run their full gates at the same time. Without it: no lock.
+   */
+  projectId?: string;
+  /** Called once per lock the stage had to queue for (never when the lock was free), after it was granted. */
+  onLockWait?: (wait: GateLockWait) => void;
+}
+
+/** A gate lock the stage waited for (B-027). */
+export interface GateLockWait {
+  /** Lock name within the project (`project` for the `full` gates). */
+  lock: string;
+  waitedMs: number;
 }
 
 /** Settings read from `.aidev/gates.yaml` that the orchestrator needs. */

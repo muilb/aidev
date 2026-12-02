@@ -1,3 +1,4 @@
+import type { AgentChoicePayload } from './models';
 import type { AuditRow, AuthStatus, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
@@ -57,6 +58,8 @@ export const api = {
     approvePlan: boolean;
     approvePR: boolean;
     maxIterations?: number | null;
+    implementer?: AgentChoicePayload;
+    reviewer?: AgentChoicePayload;
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),

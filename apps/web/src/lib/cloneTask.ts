@@ -1,3 +1,4 @@
+import { choicesFromTask, hasAgentChoice, type AgentChoice, type Role } from './models';
 import type { Task } from './types';
 
 /** Form values for "New session with same settings" (`/new?from=<taskId>`). */
@@ -10,10 +11,12 @@ export interface TaskFormValues {
   approvePR: boolean;
   /** Empty = use the default. */
   maxIterations: string;
+  /** Raw agent choice of the old task ('' = not set). */
+  agents?: Record<Role, AgentChoice>;
 }
 
 /** Copies what the user chose for a task (not what was resolved or defaulted). */
-export function taskToFormValues(t: Pick<Task, 'projectId' | 'skill' | 'description' | 'approvePlan' | 'approvePR' | 'maxIterations'>): TaskFormValues {
+export function taskToFormValues(t: Pick<Task, 'projectId' | 'skill' | 'description' | 'approvePlan' | 'approvePR' | 'maxIterations' | 'implementerProvider' | 'implementerModel' | 'implementerEffort' | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'>): TaskFormValues {
   return {
     projectId: t.projectId,
     skill: t.skill ?? 'auto',
@@ -21,6 +24,7 @@ export function taskToFormValues(t: Pick<Task, 'projectId' | 'skill' | 'descript
     approvePlan: t.approvePlan,
     approvePR: t.approvePR,
     maxIterations: t.maxIterations === null ? '' : String(t.maxIterations),
+    agents: hasAgentChoice(t) ? choicesFromTask(t) : undefined,
   };
 }
 

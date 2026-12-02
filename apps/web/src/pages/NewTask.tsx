@@ -1,15 +1,109 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ErrorNote, Page } from '../components';
-import { useLoad } from '../hooks';
-import { api } from '../lib/api';
+import { useLoad, useMeta } from '../hooks';
+import { PROVIDER_LABEL, type ProviderId } from '../lib/agentDefaults';
+import { ApiError, api } from '../lib/api';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
+import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
+import type { ModelBlock, ModelView } from '../lib/types';
+
+const ROLE_TITLE: Record<Role, string> = { implementer: 'Implementer', reviewer: 'Reviewer' };
+
+function AgentRow({
+  role, choice, onChange, preview, check, models, serverBlock,
+}: {
+  role: Role;
+  choice: AgentChoice;
+  onChange: (c: AgentChoice) => void;
+  preview: EffectivePreview;
+  check: RoleCheck;
+  models: ModelView[];
+  serverBlock?: ModelBlock;
+}) {
+  const provider = preview.provider.value;
+  const suggestions = serverBlock ? serverBlock.suggestions : check.suggestions;
+  return (
+    <fieldset className="stack agent-row" data-testid={`task-agent-${role}`} data-blocked={check.blocked || !!serverBlock}>
+      <legend>{ROLE_TITLE[role]}</legend>
+      <div className="form-row">
+        <label>
+          <span>Provider</span>
+          <select data-testid={`task-agent-${role}-provider`} value={choice.provider} onChange={(e) => onChange(withChoiceProvider(choice, e.target.value))} disabled={role === 'implementer'}>
+            {role === 'implementer' ? (
+              <option value="">Claude (always)</option>
+            ) : (
+              <>
+                <option value="">Default ({PROVIDER_LABEL[provider as ProviderId] ?? provider})</option>
+                {(Object.keys(PROVIDER_LABEL) as ProviderId[]).map((p) => (
+                  <option key={p} value={p}>
+                    {PROVIDER_LABEL[p]}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+        </label>
+        <label className="grow">
+          <span>Model</span>
+          <input data-testid={`task-agent-${role}-model`} type="text" className="mono" list={`task-models-${role}`} spellCheck={false} value={choice.model} onChange={(e) => onChange({ ...choice, model: e.target.value })} placeholder={preview.model.value ?? 'SDK default'} />
+          <datalist id={`task-models-${role}`}>
+            {modelsFor(models, provider).map((m) => (
+              <option key={m.model} value={m.model}>
+                {STATUS_LABEL[m.status]}
+              </option>
+            ))}
+          </datalist>
+        </label>
+        <label>
+          <span>Effort</span>
+          <select data-testid={`task-agent-${role}-effort`} value={choice.effort} onChange={(e) => onChange({ ...choice, effort: e.target.value })}>
+            <option value="">{preview.effort.value ? `${preview.effort.value} (${SOURCE_LABEL[preview.effort.source]})` : 'SDK default'}</option>
+            {effortChoices(provider).map((x) => (
+              <option key={x} value={x}>
+                {x}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="row small" data-testid={`task-agent-${role}-effective`}>
+        {preview.model.value && (
+          <span className={`badge tone-${STATUS_TONE[check.status]}`} data-testid={`task-agent-${role}-status`} data-status={check.status}>
+            <span className={`status-dot dot-${STATUS_TONE[check.status]}`} aria-hidden="true" />
+            {STATUS_LABEL[check.status]}
+          </span>
+        )}
+        <span className="muted">Runs with: {describePreview(preview)}</span>
+      </div>
+      {(check.blocked || serverBlock) && (
+        <div className="alert alert-bad" role="alert" data-testid={`task-agent-${role}-error`}>
+          {serverBlock ? serverBlock.error : check.reason}
+          {suggestions.length > 0 && (
+            <div className="row" style={{ flexWrap: 'wrap', marginTop: 6 }}>
+              {suggestions.slice(0, 5).map((m) => (
+                <button key={m} type="button" className="btn small" data-testid={`task-agent-${role}-suggest-${m}`} onClick={() => onChange({ ...choice, model: m })}>
+                  Use {m}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </fieldset>
+  );
+}
 
 export function NewTaskPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
   const projects = useLoad(() => api.projects());
   const skills = useLoad(() => api.skills());
+  const settings = useLoad(() => api.settings());
+  const modelList = useLoad(() => api.models());
+  const meta = useMeta();
+  const [agents, setAgents] = useState<Record<Role, AgentChoice>>({ implementer: EMPTY_CHOICE, reviewer: EMPTY_CHOICE });
+  const [serverBlock, setServerBlock] = useState<ModelBlock>();
   const [projectId, setProjectId] = useState(params.get('project') ?? '');
   const [skill, setSkill] = useState('auto');
   const [approvePlan, setApprovePlan] = useState(false);
@@ -35,6 +129,7 @@ export function NewTaskPage() {
         setApprovePlan(v.approvePlan);
         setApprovePR(v.approvePR);
         setMaxIterations(v.maxIterations);
+        setAgents(v.agents ?? { implementer: EMPTY_CHOICE, reviewer: EMPTY_CHOICE });
         setFromNote(`Copied from task #${t.seq}. Change anything you like, then create the task.`);
       })
       .catch((err) => {
@@ -47,6 +142,13 @@ export function NewTaskPage() {
 
   const list = projects.data ?? [];
   const selected = projectId || list[0]?.id || '';
+  const preview = { settings: settings.data, metaReviewer: meta.data?.reviewer };
+  const previews: Record<Role, EffectivePreview> = { implementer: previewAgent('implementer', agents.implementer, preview), reviewer: previewAgent('reviewer', agents.reviewer, preview) };
+  const checks: Record<Role, RoleCheck> = { implementer: checkRole('implementer', agents.implementer, preview, modelList.data), reviewer: checkRole('reviewer', agents.reviewer, preview, modelList.data) };
+  const setAgent = (role: Role, c: AgentChoice) => {
+    setAgents((a) => ({ ...a, [role]: c }));
+    setServerBlock((b) => (b?.role === role ? undefined : b));
+  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -62,10 +164,15 @@ export function NewTaskPage() {
         approvePlan,
         approvePR,
         maxIterations: max,
+        implementer: choicePayload(agents.implementer),
+        reviewer: choicePayload(agents.reviewer),
       });
       nav(`/tasks/${task.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError && err.status === 422 && isModelBlock(err.body)) {
+        setServerBlock(err.body);
+        modelList.reload();
+      } else setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   }
@@ -120,6 +227,14 @@ export function NewTaskPage() {
           </div>
           {skill !== 'auto' && <p className="hint">{skills.data?.skills.find((s) => s.name === skill)?.description}</p>}
 
+          <fieldset className="stack" data-testid="task-agents">
+            <legend>Agents</legend>
+            <p className="hint">Empty fields follow Settings. The line under each agent shows what will actually run and where each value comes from.</p>
+            {(['implementer', 'reviewer'] as const).map((role) => (
+              <AgentRow key={role} role={role} choice={agents[role]} onChange={(c) => setAgent(role, c)} preview={previews[role]} check={checks[role]} models={modelList.data ?? []} serverBlock={serverBlock?.role === role ? serverBlock : undefined} />
+            ))}
+          </fieldset>
+
           <label>
             <span>Description</span>
             <textarea
@@ -152,7 +267,7 @@ export function NewTaskPage() {
 
           <ErrorNote error={error} />
           <div>
-            <button className="btn primary" type="submit" disabled={busy || !selected || !description.trim()} data-testid="task-submit">
+            <button className="btn primary" type="submit" disabled={!canSubmit({ hasProject: !!selected, description, busy }, checks) || !!serverBlock} data-testid="task-submit">
               Create task
             </button>
           </div>

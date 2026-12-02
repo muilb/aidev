@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkAllLabel, checkedText, modelsFor, sortModels, suggestReplacements, toggledEnabled, validateNewModel } from './models';
+import { canSubmit, checkAllLabel, checkedText, checkRole, choicePayload, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, sortModels, suggestReplacements, toggledEnabled, validateNewModel, withChoiceProvider } from './models';
 import type { ModelView } from './types';
 
 const row = (provider: 'claude' | 'codex', model: string, o: Partial<ModelView> = {}): ModelView => ({ provider, model, enabled: false, source: 'catalog', status: 'unchecked', checkedAt: null, ...o });
@@ -62,5 +62,83 @@ describe('models: labels', () => {
     expect(checkedText('2026-01-01T00:59:40Z', now)).toBe('just now');
     expect(checkedText('2026-01-01T00:55:00Z', now)).toBe('5 min ago');
     expect(checkedText('2026-01-01T00:00:00Z', now)).toBe('1 h ago');
+  });
+});
+
+describe('new session: effective agent preview (B-012)', () => {
+  const settings = {
+    defaultImplementer: { provider: 'claude' as const },
+    defaultReviewer: { provider: 'codex' as const, model: 'gpt-5-codex', effort: 'high' },
+    defaultImplementerSaved: false,
+    defaultReviewerSaved: true,
+  };
+  const input = { settings, metaReviewer: 'codex' };
+
+  it('task value > settings (when provider matches) > default', () => {
+    const p = previewAgent('reviewer', EMPTY_CHOICE, input);
+    expect(p.provider).toEqual({ value: 'codex', source: 'settings' });
+    expect(p.model).toEqual({ value: 'gpt-5-codex', source: 'settings' });
+    expect(p.effort).toEqual({ value: 'high', source: 'settings' });
+    const q = previewAgent('reviewer', { provider: 'claude', model: '', effort: '' }, input);
+    expect(q.provider.source).toBe('task');
+    expect(q.model).toEqual({ value: null, source: 'default' });
+    expect(previewAgent('reviewer', { provider: '', model: ' x ', effort: 'low' }, input).model).toEqual({ value: 'x', source: 'task' });
+  });
+
+  it('implementer is always claude; unsaved reviewer follows the server meta', () => {
+    expect(previewAgent('implementer', EMPTY_CHOICE, input).provider.value).toBe('claude');
+    const unsaved = { settings: { ...settings, defaultReviewerSaved: false }, metaReviewer: 'claude' };
+    expect(previewAgent('reviewer', EMPTY_CHOICE, unsaved).provider).toEqual({ value: 'claude', source: 'default' });
+    expect(previewAgent('reviewer', EMPTY_CHOICE, unsaved).model.value).toBeNull();
+  });
+
+  it('only sends what was set', () => {
+    expect(choicePayload(EMPTY_CHOICE)).toBeUndefined();
+    expect(choicePayload({ provider: 'codex', model: ' gpt-5.4 ', effort: '' })).toEqual({ provider: 'codex', model: 'gpt-5.4' });
+  });
+
+  it('keeps effort valid for the provider', () => {
+    expect(withChoiceProvider({ provider: 'codex', model: '', effort: 'ultra' }, 'claude').effort).toBe('');
+    expect(withChoiceProvider({ provider: 'claude', model: '', effort: 'high' }, 'codex').effort).toBe('high');
+  });
+});
+
+describe('new session: blocking unavailable models (B-012)', () => {
+  const settings = { defaultImplementer: { provider: 'claude' as const }, defaultReviewer: { provider: 'codex' as const }, defaultImplementerSaved: false, defaultReviewerSaved: false };
+  const input = { settings, metaReviewer: 'codex' };
+  const all = [row('codex', 'gpt-5.4', { enabled: true, status: 'unavailable' }), row('codex', 'gpt-5-codex', { enabled: true }), row('codex', 'other', { status: 'available' })];
+
+  it('blocks an unavailable reviewer model and suggests replacements', () => {
+    const c = checkRole('reviewer', { provider: '', model: 'gpt-5.4', effort: '' }, input, all);
+    expect(c.blocked).toBe(true);
+    expect(c.suggestions).toEqual(['other', 'gpt-5-codex']);
+    expect(c.reason).toMatch(/gpt-5.4 is not available/);
+  });
+
+  it('does not block unchecked, available or empty models', () => {
+    expect(checkRole('reviewer', { provider: '', model: 'gpt-5-codex', effort: '' }, input, all).blocked).toBe(false);
+    expect(checkRole('reviewer', { provider: '', model: 'unknown', effort: '' }, input, all).blocked).toBe(false);
+    expect(checkRole('reviewer', EMPTY_CHOICE, input, all).blocked).toBe(false);
+  });
+
+  it('a Settings default that is unavailable also blocks', () => {
+    const s = { ...input, settings: { ...settings, defaultReviewer: { provider: 'codex' as const, model: 'gpt-5.4' }, defaultReviewerSaved: true } };
+    expect(checkRole('reviewer', EMPTY_CHOICE, s, all).blocked).toBe(true);
+  });
+
+  it('submit needs a repository, a description and no blocked role', () => {
+    const ok = { blocked: false, suggestions: [], status: 'unchecked' as const };
+    const bad = { ...ok, blocked: true };
+    const f = { hasProject: true, description: 'x', busy: false };
+    expect(canSubmit(f, { implementer: ok, reviewer: ok })).toBe(true);
+    expect(canSubmit(f, { implementer: ok, reviewer: bad })).toBe(false);
+    expect(canSubmit({ ...f, description: ' ' }, { implementer: ok, reviewer: ok })).toBe(false);
+    expect(canSubmit({ ...f, busy: true }, { implementer: ok, reviewer: ok })).toBe(false);
+  });
+
+  it('recognises the 422 body', () => {
+    expect(isModelBlock({ error: 'e', role: 'reviewer', provider: 'codex', model: 'm', suggestions: [] })).toBe(true);
+    expect(isModelBlock({ error: 'e' })).toBe(false);
+    expect(isModelBlock(undefined)).toBe(false);
   });
 });

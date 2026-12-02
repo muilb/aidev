@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { aidevHome } from '../paths.js';
-import { AGENT_EFFORTS, AGENT_PROVIDER_IDS, type AgentConfig, type AgentProviderName, type AgentsIssue, type ResolvedAgent } from './types.js';
+import { AGENT_EFFORTS, AGENT_PROVIDER_IDS, READ_ONLY_AGENT_PROVIDERS, type AgentConfig, type AgentProviderName, type AgentsIssue, type ResolvedAgent } from './types.js';
 
 export class AgentsConfigError extends Error {
   constructor(readonly issues: AgentsIssue[]) {
@@ -32,8 +32,10 @@ const AgentSchema = z
     if (known && a.effort !== undefined && !AGENT_EFFORTS[a.provider as AgentProviderName].includes(a.effort)) {
       issue('effort', `effort "${a.effort}" is not valid for ${a.provider}: must be one of ${AGENT_EFFORTS[a.provider as AgentProviderName].join(', ')}`);
     }
-    // Q15: codex runs in a read-only sandbox, so only Claude may write.
-    if (a.access === 'write' && a.provider === 'codex') issue('access', 'codex cannot have access "write" (read-only sandbox; only claude can write)');
+    // Q15: codex runs in a read-only sandbox and copilot is read-only (B-069), so only Claude may write.
+    if (a.access === 'write' && (READ_ONLY_AGENT_PROVIDERS as readonly string[]).includes(a.provider)) {
+      issue('access', a.provider === 'codex' ? 'codex cannot have access "write" (read-only sandbox; only claude can write)' : `${a.provider} cannot have access "write" (read-only provider; only claude can write)`);
+    }
     if (a.allow_write !== undefined && a.access !== 'write') issue('allow_write', 'allow_write is only valid with access "write"');
   });
 

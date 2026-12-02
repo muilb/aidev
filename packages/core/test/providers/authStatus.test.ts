@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { codexCliScript, getAuthStatuses, getClaudeAuthStatus, getCodexAuthStatus } from '../../src/index.js';
+import { codexCliScript, findOnPath, getAuthStatuses, getClaudeAuthStatus, getCodexAuthStatus, getCopilotAuthStatus } from '../../src/index.js';
 
 const home = '/home/u';
 const files = (map: Record<string, string>) => ({
@@ -99,5 +99,48 @@ describe('Codex auth status', () => {
 
   it('locates the installed Codex CLI launcher', () => {
     expect(codexCliScript()).toMatch(/codex[\\/]bin[\\/]codex\.js$/);
+  });
+});
+
+describe('Copilot auth status (B-069)', () => {
+  const onPath = files({ [join('/usr/bin', 'copilot')]: '' });
+  const env = (extra: Record<string, string> = {}) => ({ PATH: '/usr/bin', ...extra });
+
+  it('CLI not found → missing', async () => {
+    const s = await getCopilotAuthStatus({ env: { PATH: '/nowhere' }, platform: 'linux', ...onPath });
+    expect(s).toMatchObject({ provider: 'copilot', status: 'missing' });
+    expect(s.detail).toMatch(/AIDEV_COPILOT_BIN/);
+  });
+
+  it('AIDEV_COPILOT_BIN path is checked as given', async () => {
+    const f = files({ '/opt/copilot': '' });
+    expect((await getCopilotAuthStatus({ env: { AIDEV_COPILOT_BIN: '/opt/copilot' }, platform: 'linux', ...f })).status).toBe('unknown');
+  });
+
+  it('token variable in CLI precedence order: presence only, never the value', async () => {
+    const s = await getCopilotAuthStatus({ env: env({ GITHUB_TOKEN: 'github_pat_secretvalue', COPILOT_GITHUB_TOKEN: 'gho_secretvalue' }), platform: 'linux', ...onPath });
+    expect(s).toMatchObject({ status: 'ok', apiKeyEnv: 'COPILOT_GITHUB_TOKEN' });
+    expect(JSON.stringify(s)).not.toContain('secretvalue');
+  });
+
+  it('classic PAT (ghp_) is not accepted by the CLI → missing', async () => {
+    const s = await getCopilotAuthStatus({ env: env({ GH_TOKEN: 'ghp_classicsecret' }), platform: 'linux', ...onPath });
+    expect(s).toMatchObject({ status: 'missing', apiKeyEnv: 'GH_TOKEN' });
+    expect(JSON.stringify(s)).not.toContain('classicsecret');
+  });
+
+  it('CLI found, no token: unknown (stored logins cannot be checked without a prompt)', async () => {
+    const s = await getCopilotAuthStatus({ env: env(), platform: 'linux', ...onPath });
+    expect(s.status).toBe('unknown');
+    expect(s.detail).toMatch(/copilot login/);
+  });
+
+  it('PATHEXT on Windows', () => {
+    expect(findOnPath('copilot', { Path: 'C:\\bin', PATHEXT: '.EXE;.CMD' }, 'win32', (p) => p === join('C:\\bin', 'copilot.CMD'))).toBe(true);
+  });
+
+  it('getAuthStatuses includes copilot', async () => {
+    const r = await getAuthStatuses({ env: { PATH: '/nowhere' }, homeDir: home, ...files({}), codexLoginStatus: async () => undefined });
+    expect(r.copilot.provider).toBe('copilot');
   });
 });

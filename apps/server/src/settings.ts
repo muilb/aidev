@@ -1,6 +1,6 @@
 import { AGENT_EFFORTS, implementerProviderError, type Db } from '@aidev/core';
 
-export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
+export const AGENT_PROVIDERS = ['claude', 'codex', 'copilot'] as const;
 export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
 
 /** Effort values the SDKs accept (D-96); a provider ignores anything else. */

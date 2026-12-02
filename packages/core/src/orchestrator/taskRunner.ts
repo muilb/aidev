@@ -130,6 +130,33 @@ interface RunContext {
   gatesDisposed?: boolean;
 }
 
+/** The round's committed diff (B-050): the full result for gates, the capped patch for prompts and the Decider. */
+interface RoundDiff {
+  diff: DiffResult;
+  patch: string;
+}
+
+/**
+ * A failed step (B-050). `next` is where the current behaviour goes: `implement` = a failed round (the findings
+ * go to the implementer; stuck / max_iterations are the coordinator's), `plan` = re-plan with `feedback`,
+ * `end` = the task ends with `end`. A step never moves on to another step by itself.
+ */
+export interface StepFail {
+  ok: false;
+  findings: Finding[];
+  next: 'implement' | 'plan' | 'end';
+  end?: { state: 'FAILED' | 'STOPPED'; reason: EndReason; detail?: string };
+  feedback?: string;
+  /** Review findings left open for the next VERIFYING_FINDINGS (D-25); undefined = unchanged. */
+  openReviewFindings?: Finding[];
+}
+
+/** Result of a step function (B-050): pass (with the step's output) or a typed failure. */
+export type StepResult<T extends object = object> = ({ ok: true } & T) | StepFail;
+
+/** State of a gate stage (D-121b). */
+const STAGE_STATE: Record<GateStage, TaskState> = { plan: 'G_PLAN', g1: 'G1', g2: 'G2', g3: 'G3', g4: 'G4' };
+
 interface PendingApproval {
   taskId: string;
   kind: ApprovalKind;
@@ -353,8 +380,21 @@ export class TaskRunner {
     }
   }
 
-  // ---------------------------------------------------------------- the loop
+  // ---------------------------------------------------------------- standard coordinator
 
+  /** The run context of the current run; the step functions read it instead of taking it as a parameter. */
+  private get rc(): RunContext {
+    if (!this.ctx) throw new Error('TaskRunner: no run context');
+    return this.ctx;
+  }
+
+  /** Throw the terminal end a failed step asks for. */
+  private endWith(f: StepFail): never {
+    const end = f.end ?? { state: 'FAILED', reason: 'internal_error', detail: `step failed with next=${f.next}` };
+    throw new TaskEnd(end.state, end.reason, end.detail);
+  }
+
+  /** Workspace, skill, gate session and iteration cap of a fresh run; then PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL] and the loop. */
   private async runTask(ctx: RunContext): Promise<void> {
     const { deps, config } = this;
     const { task } = ctx;
@@ -396,26 +436,20 @@ export class TaskRunner {
     const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
 
-    // ---- PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL]
+    // ---- PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL]; a rejected plan re-plans with the comment (not a round, D-24).
     let plan = '';
     let feedback: string | undefined;
     for (;;) {
-      if (ctx.state !== 'PLANNING') this.transition(ctx, 'PLANNING');
-      plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: source ? `${forkNote(source.seq, task.forkPoint!)}\n\n${task.description}` : task.description, skill: ctx.skill, feedback }))).finalText.trim();
-      deps.tasks.update(task.id, { plan });
-      this.transition(ctx, 'G_PLAN');
-      const planResults = await this.runGateStage(ctx, gates, 'plan', { plan });
-      if (planResults.some((r) => r.status === 'fail')) {
-        throw new TaskEnd('FAILED', 'plan_gate_failed', this.gateFindings(planResults).map((f) => f.message).join('; '));
-      }
-      if (!task.approvePlan) break;
-      this.transition(ctx, 'AWAITING_PLAN_APPROVAL');
-      const d = await this.waitForApproval(ctx, 'plan');
-      if (d.approved) break;
-      feedback = d.comment?.trim() || 'The plan was rejected. Propose a different plan.';
+      const planned = await this.stepPlan({ feedback, forkedFrom: source?.seq });
+      if (!planned.ok) this.endWith(planned);
+      plan = planned.plan;
+      const approval = await this.stepApproval('plan');
+      if (approval.ok) break;
+      if (approval.next !== 'plan') this.endWith(approval);
+      feedback = approval.feedback;
     }
 
-    await this.runLoop(ctx, gates, plan, maxIterations);
+    await this.runLoop(plan, maxIterations);
   }
 
   /**
@@ -486,18 +520,17 @@ export class TaskRunner {
     // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
     if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
     this.checkStopped(ctx);
-    await this.runLoop(ctx, gates, stored.plan ?? '', maxIterations, opts.from, opts.note);
+    await this.runLoop(stored.plan ?? '', maxIterations, opts.from, opts.note);
   }
 
   /**
-   * IMPLEMENTING → G1 → G2 → [VERIFYING_FINDINGS] → REVIEWING → G3 → G4, then the PR.
+   * The `standard` coordinator (B-050; B-051 replaces it with the flow interpreter): the steps in the fixed
+   * SPEC §4 order IMPLEMENTING → G1 → G2 → [VERIFYING_FINDINGS] → REVIEWING → G3 → G4, round counting,
+   * stuck / max_iterations (D-09, D-24), then [AWAITING_PR_APPROVAL] → PR_CREATED.
    * `resumeAt: 'REVIEWING'` (B-019): the first round skips implementing and G1/G2 and starts at the review.
    */
-  private async runLoop(ctx: RunContext, gates: GateSession, plan: string, maxIterations: number, resumeAt?: ResumeState, note?: string): Promise<void> {
-    const { deps } = this;
-    const { task } = ctx;
-    const handle = ctx.handle!;
-    const signal = ctx.stop.signal;
+  private async runLoop(plan: string, maxIterations: number, resumeAt?: ResumeState, note?: string): Promise<void> {
+    const ctx = this.rc;
     let findings: Finding[] = [];
     let previousFailKey: string | undefined;
     let openReviewFindings: Finding[] = [];
@@ -509,33 +542,25 @@ export class TaskRunner {
     // `stuck` gets a real attempt; D-09 applies again from the second round on.
     let enteredImplementing = resumeAt === 'IMPLEMENTING';
     if (enteredImplementing) {
-      const last = lastRoundFindings(deps.audit.list({ taskId: task.id }), ctx.iteration);
+      const last = lastRoundFindings(this.deps.audit.list({ taskId: ctx.task.id }), ctx.iteration);
       findings = last.findings;
       openReviewFindings = last.open;
     }
     for (;;) {
-      if (!reviewOnly) {
-        ctx.iteration++;
-        if (!enteredImplementing) this.transition(ctx, 'IMPLEMENTING');
-        enteredImplementing = false;
+      // Resumed at REVIEWING: no implement step this round; the committed diff is reviewed as is.
+      let round: StepResult<RoundDiff>;
+      if (reviewOnly) round = await this.roundDiff(true);
+      else {
         const guidance = note;
-        note = undefined; // first round after the resume only
-        await this.runAgent(
-          ctx,
-          'implementer',
-          'implement',
-          implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings, note: guidance }),
-        );
-        const { sha } = await this.collab(ctx, 'workspace_error', () =>
-          deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal }),
-        );
-        this.record({ type: 'commit', taskId: task.id, iteration: ctx.iteration, sha }, 'system');
+        note = undefined; // first implement round after the resume only
+        round = await this.stepImplement({ plan, findings, note: guidance, alreadyImplementing: enteredImplementing });
+        enteredImplementing = false;
       }
-
-      const outcome = await this.checkIteration(ctx, gates, plan, openReviewFindings, reviewOnly);
+      const outcome = round.ok ? await this.checkRound(plan, round, openReviewFindings, reviewOnly) : round;
       reviewOnly = false;
-      if (outcome.passed) break;
-      openReviewFindings = outcome.openReviewFindings;
+      if (outcome.ok) break;
+      if (outcome.next !== 'implement') this.endWith(outcome);
+      if (outcome.openReviewFindings) openReviewFindings = outcome.openReviewFindings;
 
       // D-09: same normalized finding set as the previous failed round → stuck.
       const key = findingSetKey(outcome.findings);
@@ -549,12 +574,165 @@ export class TaskRunner {
       findings = outcome.findings;
     }
 
-    // ---- [AWAITING_PR_APPROVAL] → PR_CREATED
-    if (task.approvePR) {
-      this.transition(ctx, 'AWAITING_PR_APPROVAL');
-      const d = await this.waitForApproval(ctx, 'pr');
-      if (!d.approved) throw new TaskEnd('STOPPED', 'pr_rejected', d.comment);
+    const approval = await this.stepApproval('pr');
+    if (!approval.ok) this.endWith(approval);
+    await this.stepPr({ plan });
+  }
+
+  /** Gates + review of one round in the fixed `standard` order; the first failing step ends the round. */
+  private async checkRound(plan: string, round: RoundDiff, openReviewFindings: Finding[], reviewOnly: boolean): Promise<StepResult> {
+    for (const stage of reviewOnly ? [] : (['g1', 'g2'] as const)) {
+      const gate = await this.stepGate(stage, { plan, diff: round.diff });
+      if (!gate.ok) return gate;
     }
+    const reviewed = await this.stepReview({ plan, patch: round.patch, openReviewFindings });
+    if (!reviewed.ok) return reviewed;
+    const g3 = await this.stepGate('g3', { review: reviewed.review, plan });
+    if (!g3.ok) return g3;
+    return this.stepGate('g4', { diff: round.diff, plan });
+  }
+
+  // ---------------------------------------------------------------- step functions (one per flow step kind, D-123)
+
+  /**
+   * `plan` step (+ its `plan` gate): PLANNING → planner turn → stored plan → G_PLAN. A failed G_PLAN asks to end
+   * the task FAILED `plan_gate_failed`; it never re-plans (D-22). `forkedFrom`: seq of the fork source (B-023).
+   */
+  private async stepPlan(input: { feedback?: string; forkedFrom?: number }): Promise<StepResult<{ plan: string }>> {
+    const ctx = this.rc;
+    const { task } = ctx;
+    if (ctx.state !== 'PLANNING') this.transition(ctx, 'PLANNING');
+    const description = input.forkedFrom !== undefined ? `${forkNote(input.forkedFrom, task.forkPoint!)}\n\n${task.description}` : task.description;
+    const plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: description, skill: ctx.skill, feedback: input.feedback }))).finalText.trim();
+    this.deps.tasks.update(task.id, { plan });
+    const gate = await this.stepGate('plan', { plan });
+    return gate.ok ? { ok: true, plan } : gate;
+  }
+
+  /**
+   * `approval` step: pauses only when the task enables approvePlan / approvePR, else passes at once.
+   * Rejected plan → `next: 'plan'` with the comment as feedback; rejected PR → end STOPPED `pr_rejected`.
+   */
+  private async stepApproval(point: ApprovalKind): Promise<StepResult> {
+    const ctx = this.rc;
+    if (!(point === 'plan' ? ctx.task.approvePlan : ctx.task.approvePR)) return { ok: true };
+    this.transition(ctx, point === 'plan' ? 'AWAITING_PLAN_APPROVAL' : 'AWAITING_PR_APPROVAL');
+    const d = await this.waitForApproval(ctx, point);
+    if (d.approved) return { ok: true };
+    if (point === 'plan') return { ok: false, findings: [], next: 'plan', feedback: d.comment?.trim() || 'The plan was rejected. Propose a different plan.' };
+    return { ok: false, findings: [], next: 'end', end: { state: 'STOPPED', reason: 'pr_rejected', detail: d.comment } };
+  }
+
+  /**
+   * `implement` step = one round (D-24, D-121a): iteration + 1, IMPLEMENTING (not recorded again when the resume
+   * already moved there, B-020), implementer turn with the previous round's findings (+ the resume note), commit,
+   * then the round's diff (`roundDiff`; an empty diff fails the round, D-84).
+   */
+  private async stepImplement(input: { plan: string; findings: Finding[]; note?: string; alreadyImplementing?: boolean }): Promise<StepResult<RoundDiff>> {
+    const ctx = this.rc;
+    const { deps } = this;
+    const { task } = ctx;
+    const handle = ctx.handle!;
+    ctx.iteration++;
+    if (!input.alreadyImplementing) this.transition(ctx, 'IMPLEMENTING');
+    await this.runAgent(
+      ctx,
+      'implementer',
+      'implement',
+      implementPrompt({ task: task.description, plan: input.plan, iteration: ctx.iteration, skill: ctx.skill, findings: input.findings, note: input.note }),
+    );
+    const { sha } = await this.collab(ctx, 'workspace_error', () =>
+      deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal: ctx.stop.signal }),
+    );
+    this.record({ type: 'commit', taskId: task.id, iteration: ctx.iteration, sha }, 'system');
+    return this.roundDiff(false);
+  }
+
+  /**
+   * The committed diff (baseRef..HEAD) of the round, recorded once. It is fixed for the rest of the round: gate
+   * artifacts are restored away and never committed (D-85), the reviewer is read-only. Empty → a failed round
+   * "no changes were made" (D-84); at a resume into REVIEWING (`reviewOnly`) the task ends instead, since
+   * REVIEWING → IMPLEMENTING is not a valid move.
+   */
+  private async roundDiff(reviewOnly: boolean): Promise<StepResult<RoundDiff>> {
+    const ctx = this.rc;
+    const diff: DiffResult = await this.collab(ctx, 'workspace_error', () => this.deps.workspace.diff(ctx.handle!, { signal: ctx.stop.signal }));
+    const capped = truncateText(diff.patch, this.config.maxPatchChars);
+    this.record(
+      { type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff: { ...diff, patch: capped.text }, truncated: capped.truncated },
+      'system',
+    );
+    if (diff.files.length === 0 && diff.patch.trim() === '') {
+      if (reviewOnly) throw new TaskEnd('FAILED', 'workspace_error', 'cannot resume into REVIEWING: the task branch has no changes');
+      return { ok: false, findings: [{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }], next: 'implement' };
+    }
+    return { ok: true, diff, patch: capped.text };
+  }
+
+  /**
+   * `gate` step of one stage: plan → G_PLAN, g1 → G1, g2 → G2, g3 (`verdict`) → G3, g4 (`diff-size`) → G4.
+   * env_error re-runs the stage (D-21, D-03; terminal when the retries run out). D-91: the worktree is restored
+   * once per round, after G2 or after a failed G1. Fail: the failed gates' findings (G3: the review's findings
+   * when it has any, which also stay open for VERIFYING_FINDINGS; G4 clears the open review findings); a failed
+   * G_PLAN ends the task (D-22), any other stage goes back to `implement`.
+   */
+  private async stepGate(stage: GateStage, input: Pick<GateStageInput, 'plan' | 'review' | 'diff'>): Promise<StepResult> {
+    const ctx = this.rc;
+    this.transition(ctx, STAGE_STATE[stage]);
+    const results = await this.runGateStage(ctx, ctx.gates!, stage, input);
+    const failed = results.some((r) => r.status === 'fail');
+    if (failed && stage === 'plan') {
+      const findings = this.gateFindings(results);
+      return { ok: false, findings, next: 'end', end: { state: 'FAILED', reason: 'plan_gate_failed', detail: findings.map((f) => f.message).join('; ') } };
+    }
+    if ((failed && stage === 'g1') || stage === 'g2') await this.restoreWorktree(ctx, stage);
+    if (!failed) return { ok: true };
+    if (stage === 'g3') {
+      const review = input.review!;
+      return { ok: false, findings: review.findings.length > 0 ? review.findings : this.gateFindings(results), next: 'implement', openReviewFindings: review.findings };
+    }
+    return { ok: false, findings: this.gateFindings(results), next: 'implement', ...(stage === 'g4' ? { openReviewFindings: [] } : {}) };
+  }
+
+  /**
+   * `review` step: first VERIFYING_FINDINGS when the previous review left open findings (D-25, SPEC §6.2; the
+   * unresolved ones fail the round and stay open, D-05), then REVIEWING: reviewer turn, unparsable JSON retried
+   * once then FAILED (SPEC §4), and a "fail" verdict without findings gets a synthetic major finding (D-36).
+   * Passing means "reviewed": the verdict itself is judged by the following G3 (`verdict`) gate.
+   */
+  private async stepReview(input: { plan: string; patch: string; openReviewFindings: Finding[] }): Promise<StepResult<{ review: ReviewResult }>> {
+    const ctx = this.rc;
+    if (input.openReviewFindings.length > 0) {
+      this.transition(ctx, 'VERIFYING_FINDINGS');
+      const unresolved: Finding[] = [];
+      for (const finding of input.openReviewFindings) {
+        const resolution = await this.checkFinding(ctx, finding, input.patch);
+        this.record(
+          { type: 'finding_check', taskId: ctx.task.id, iteration: ctx.iteration, finding, resolution },
+          resolution.source === 'jev' ? 'jev' : 'system',
+        );
+        if (!resolution.resolved) unresolved.push(finding);
+      }
+      this.checkStopped(ctx);
+      // D-05: returning to the implementer still counts as an iteration.
+      if (unresolved.length > 0) return { ok: false, findings: unresolved, next: 'implement', openReviewFindings: unresolved };
+    }
+
+    if (ctx.state !== 'REVIEWING') this.transition(ctx, 'REVIEWING');
+    const review = await this.runReview(ctx, input.plan, input.patch);
+    // D-36: a "fail" verdict without findings must not slip through the threshold-based G3.
+    if (review.verdict === 'fail' && review.findings.length === 0) {
+      review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
+    }
+    return { ok: true, review };
+  }
+
+  /** `pr` step: restore the worktree, last stop check (D-41), create the PR, PR_CREATED. Errors end FAILED `pr_error`. */
+  private async stepPr(input: { plan: string }): Promise<StepResult> {
+    const ctx = this.rc;
+    const { deps } = this;
+    const { task } = ctx;
+    const handle = ctx.handle!;
     await this.restoreWorktree(ctx, 'pr');
     // Last chance for stop(); once PR creation starts, stop() returns false (D-41).
     this.checkStopped(ctx);
@@ -564,92 +742,15 @@ export class TaskRunner {
         handle,
         {
           title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
-          body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
+          body: `${task.description}\n\n## Plan\n${input.plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
         },
-        { signal },
+        { signal: ctx.stop.signal },
       ),
     );
     deps.tasks.update(task.id, { prUrl: pr.url, prKind: pr.kind });
     this.record({ type: 'pr_created', taskId: task.id, pr }, 'system');
     this.transition(ctx, 'PR_CREATED');
-  }
-
-  /** Gates + review for one iteration. Returns the findings to send back to the implementer on failure. */
-  private async checkIteration(
-    ctx: RunContext,
-    gates: GateSession,
-    plan: string,
-    openReviewFindings: Finding[],
-    /** Resume at REVIEWING (B-019): G1/G2 already passed on this commit and the state is already REVIEWING. */
-    reviewOnly = false,
-  ): Promise<{ passed: true } | { passed: false; findings: Finding[]; openReviewFindings: Finding[] }> {
-    const { deps } = this;
-    const handle = ctx.handle!;
-    const fail = (findings: Finding[], open: Finding[] = openReviewFindings) => ({ passed: false as const, findings, openReviewFindings: open });
-
-    // The committed diff (baseRef..HEAD) is fixed for the rest of the round: gate artifacts are
-    // restored away and never committed (D-85), the reviewer is read-only.
-    const diff: DiffResult = await this.collab(ctx, 'workspace_error', () => deps.workspace.diff(handle, { signal: ctx.stop.signal }));
-    const capped = truncateText(diff.patch, this.config.maxPatchChars);
-    const cappedPatch = capped.text;
-    this.record(
-      { type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff: { ...diff, patch: capped.text }, truncated: capped.truncated },
-      'system',
-    );
-    const getDiff = async () => diff;
-    // D-84: nothing changed at all → a failed round (normal iteration/stuck rules); never review or PR an empty diff.
-    if (diff.files.length === 0 && diff.patch.trim() === '') {
-      // Resumed at REVIEWING (state REVIEWING → IMPLEMENTING is not a valid move): end cleanly instead.
-      if (reviewOnly) throw new TaskEnd('FAILED', 'workspace_error', 'cannot resume into REVIEWING: the task branch has no changes');
-      return fail([{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }]);
-    }
-
-    // D-91: quick gates may build artifacts that full gates need, so restore once after the round's
-    // gate sequence (after G1 if it failed, else after G2) — before any agent turn, review or PR.
-    for (const stage of reviewOnly ? [] : (['g1', 'g2'] as const)) {
-      this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
-      const results = await this.runGateStage(ctx, gates, stage, { plan, diff });
-      const failed = results.some((r) => r.status === 'fail');
-      if (failed || stage === 'g2') await this.restoreWorktree(ctx, stage);
-      if (failed) return fail(this.gateFindings(results));
-    }
-
-    // SPEC §6.2: before calling GPT again, check that previous review findings were addressed.
-    if (openReviewFindings.length > 0) {
-      this.transition(ctx, 'VERIFYING_FINDINGS');
-      await getDiff();
-      const unresolved: Finding[] = [];
-      for (const finding of openReviewFindings) {
-        const resolution = await this.checkFinding(ctx, finding, cappedPatch);
-        this.record(
-          { type: 'finding_check', taskId: ctx.task.id, iteration: ctx.iteration, finding, resolution },
-          resolution.source === 'jev' ? 'jev' : 'system',
-        );
-        if (!resolution.resolved) unresolved.push(finding);
-      }
-      this.checkStopped(ctx);
-      // D-05: returning to the implementer still counts as an iteration.
-      if (unresolved.length > 0) return fail(unresolved, unresolved);
-    }
-
-    if (ctx.state !== 'REVIEWING') this.transition(ctx, 'REVIEWING');
-    await getDiff();
-    const review = await this.runReview(ctx, plan, cappedPatch);
-    // D-36: a "fail" verdict without findings must not slip through the threshold-based G3.
-    if (review.verdict === 'fail' && review.findings.length === 0) {
-      review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
-    }
-    this.transition(ctx, 'G3');
-    const g3 = await this.runGateStage(ctx, gates, 'g3', { review, plan });
-    if (g3.some((r) => r.status === 'fail')) {
-      const reviewFindings = review.findings.length > 0 ? review.findings : this.gateFindings(g3);
-      return fail(reviewFindings, review.findings);
-    }
-
-    this.transition(ctx, 'G4');
-    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff(), plan });
-    if (g4.some((r) => r.status === 'fail')) return fail(this.gateFindings(g4), []);
-    return { passed: true };
+    return { ok: true };
   }
 
   /** REVIEWING: ask the reviewer; on unparsable JSON retry once, then FAILED (SPEC §4). */

@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './origin.js';
-import { createProviders, defaultReviewerProvider, parseFakeMode, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
+import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
 import type { SseConnection } from './sse.js';
@@ -93,6 +93,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     createProviders({
       fakeMode,
       fakeDelayMs: opts.fakeDelayMs ?? (env.AIDEV_FAKE_DELAY_MS && Number.isFinite(delayRaw) ? delayRaw : 300),
+      fakeUnavailableModels: parseFakeUnavailable(env.AIDEV_FAKE_UNAVAILABLE),
       settings,
       reviewer: reviewerKind,
     });

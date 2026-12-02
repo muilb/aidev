@@ -41,6 +41,9 @@ export interface FakeCall {
   sessionId?: string;
   model?: string;
   effort?: string;
+  /** `AgentRunInput.writeScopes` / `bash` as passed (B-035). */
+  writeScopes?: string[][];
+  bash?: boolean;
 }
 
 export type FakeScriptFn = (call: FakeCall) => FakeTurn | Promise<FakeTurn>;
@@ -114,6 +117,8 @@ export class FakeProvider implements AgentProvider {
       sessionId: input.sessionId,
       model: input.model,
       effort: input.effort,
+      ...(input.writeScopes ? { writeScopes: input.writeScopes } : {}),
+      ...(input.bash !== undefined ? { bash: input.bash } : {}),
     };
     this.calls.push(call);
 

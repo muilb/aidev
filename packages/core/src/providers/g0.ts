@@ -13,6 +13,9 @@
  *    recursively. Scripts that write files themselves are invisible here; the integrity gate
  *    and the `.aidev/**` checksum are the backstop (D-19).
  *  - MCP tools (`mcp__*`) are denied.
+ *  - Write scope (B-035, `writeScopes`): a write target that passed the checks above must also match a glob of
+ *    every scope list (`write_scope`). It only narrows: protected paths stay blocked inside the scope. `bash: false`
+ *    denies the shell tools outright.
  *
  * Everything except `createG0Hook` is pure (filesystem access only through the injectable
  * `fs`), so the rules are unit-testable without the SDK.
@@ -21,6 +24,7 @@ import { lstatSync, readlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as nodePath from 'node:path';
 import type { HookCallback, HookCallbackMatcher, HookJSONOutput, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
+import { matchesAny } from '../gates/glob.js';
 import { aidevHome } from '../paths.js';
 import { parseShell, SUB_MARK, type ShellSegment } from './shellLex.js';
 import type { AgentEvent } from './types.js';
@@ -33,7 +37,7 @@ const MAX_DEPTH = 4;
 
 // ------------------------------------------------------------------ types
 
-export type G0Rule = 'denylist' | 'outside_worktree' | 'protected_path';
+export type G0Rule = 'denylist' | 'outside_worktree' | 'protected_path' | 'write_scope';
 
 export type G0Decision =
   | { allowed: true }
@@ -109,6 +113,14 @@ export interface G0Options {
   fs?: G0Fs;
   /** Used to expand `~` / `$HOME`. Default `os.homedir()`. */
   homeDir?: string;
+  /**
+   * Write scope (B-035): every write target, as a worktree-relative `/` path, must match a glob (`gates/glob.ts`) of
+   * each list; otherwise `write_scope`. Unset = no scope; `[[]]` = nothing writable. Applied after the
+   * worktree / protected checks, so it never allows what they block.
+   */
+  writeScopes?: readonly (readonly string[])[];
+  /** false: shell tools (Bash / PowerShell / Monitor) are denied (`denylist`, ruleId `shell-disabled`). */
+  bash?: boolean;
 }
 
 // ------------------------------------------------------------------ defaults
@@ -313,6 +325,8 @@ const ALL_OPERANDS = new Set([
   ...DELETE_COMMANDS,
   'touch', 'mkdir', 'md', 'truncate', 'tee', 'new-item', 'ni', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content',
 ]);
+/** PowerShell cmdlets with named parameters whose values are not paths (`-Value`, `-Encoding`…). */
+const PS_PATH_CMDLETS = new Set(['new-item', 'ni', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content']);
 /** First operand is a mode/owner, the rest are written. */
 const MODE_FIRST = new Set(['chmod', 'chown', 'chgrp']);
 /** Only the destination is written. */
@@ -451,6 +465,8 @@ export class G0Guard {
   private readonly appReal: string | undefined;
   private readonly home: string;
   private readonly writableOutside: string[];
+  private readonly writeScopes: readonly (readonly string[])[] | undefined;
+  private readonly shellAllowed: boolean;
 
   constructor(options: G0Options) {
     const platform = options.platform ?? process.platform;
@@ -471,6 +487,8 @@ export class G0Guard {
     const app = options.appHome ?? aidevHome();
     this.appReal = this.resolveReal(this.path.resolve(app));
     this.home = options.homeDir ?? homedir();
+    this.writeScopes = options.writeScopes?.map((l) => (this.ci ? l.map((g) => g.toLowerCase()) : [...l]));
+    this.shellAllowed = options.bash !== false;
     this.writableOutside = (options.writableOutside ?? (this.win ? DEFAULT_WRITABLE_OUTSIDE_WIN : DEFAULT_WRITABLE_OUTSIDE_POSIX)).map((p) => this.norm(p));
   }
 
@@ -485,6 +503,7 @@ export class G0Guard {
     const readPath = pathField(FILE_READ_TOOLS, toolName, toolInput);
     if (readPath !== undefined) return this.checkAppHome(this.expandFileToolPath(readPath), base) ?? ALLOWED;
     if (SHELL_TOOLS.has(toolName)) {
+      if (!this.shellAllowed) return { allowed: false, rule: 'denylist', ruleId: 'shell-disabled', reason: `${toolName} is disabled for this run (skill tools.bash: false)` };
       const command = (toolInput as { command?: unknown } | null)?.command;
       if (typeof command === 'string') return this.checkShell(command, base, { backslashEscapes: toolName !== 'PowerShell' });
     }
@@ -583,10 +602,27 @@ export class G0Guard {
     }
     // Check both the real location and the path as written (inside the worktree).
     const lexical = this.resolveLexical(abs);
-    for (const r of [rel, lexical === undefined ? undefined : this.relativeInside(this.root, lexical)]) {
+    const rels = [rel, lexical === undefined ? undefined : this.relativeInside(this.root, lexical)];
+    for (const r of rels) {
       if (r === undefined || r === '') continue;
       const hit = this.protectedMatch(r);
       if (hit) return { allowed: false, rule: 'protected_path', path: target, reason: `protected file: ${hit.rel} (matches "${hit.pattern}")` };
+    }
+    return this.checkWriteScope(rels, target);
+  }
+
+  /** B-035: both the real and the lexical relative path must match a glob of every scope list. */
+  private checkWriteScope(rels: (string | undefined)[], target: string): G0Decision {
+    if (!this.writeScopes) return ALLOWED;
+    for (const r of rels) {
+      if (r === undefined) continue;
+      const posix = r.split(this.path.sep).join('/');
+      const p = this.ci ? posix.toLowerCase() : posix;
+      const miss = this.writeScopes.find((list) => p === '' || !matchesAny(list, p));
+      if (miss) {
+        const shown = miss.length ? miss.join(', ') : '(nothing)';
+        return { allowed: false, rule: 'write_scope', path: target, reason: `write outside the allowed paths of this run: ${posix || '.'} (allowed: ${shown})` };
+      }
     }
     return ALLOWED;
   }
@@ -656,7 +692,11 @@ export class G0Guard {
       }
       return out;
     }
-    if (ALL_OPERANDS.has(c.name)) {
+    if (PS_PATH_CMDLETS.has(c.name)) {
+      // `Set-Content -Path x -Value 1`: only the path parameter (or the first positional operand) is written.
+      const named = optionValues(c.args, [], ['-Path', '-path', '-LiteralPath', '-literalpath', '-FilePath', '-filepath']);
+      for (const a of named.length ? named : operands.slice(0, 1)) out.push({ raw: a, del: false });
+    } else if (ALL_OPERANDS.has(c.name)) {
       for (const a of operands) out.push({ raw: a, del: DELETE_COMMANDS.has(c.name) });
       for (const a of longEq) out.push({ raw: a.slice(a.indexOf('=') + 1), del: false });
     } else if (MODE_FIRST.has(c.name)) {

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { fakeScenario, gateFail, gatePass, type FakeTurn } from '../../src/index.js';
+import { fakeScenario, gateFail, gatePass, type FakeTurn, type Skill } from '../../src/index.js';
 import { createHarness, type Harness } from '../helpers.js';
 
 /** B-051: the TaskRunner runs the task's flow (`tasks.flow`, NULL = standard) through the interpreter. */
@@ -118,5 +118,62 @@ describe('TaskRunner runs the task flow (B-051)', () => {
     const fork = h.orchestrator.forkTask(src.id);
     await h.orchestrator.whenIdle();
     expect(h.tasks.get(fork.id)).toMatchObject({ flow: 'strict', forkedFrom: src.id });
+  });
+});
+
+/** B-035: the write scope of implement turns = skill `tools` + the flow step's `allow_write`. */
+describe('TaskRunner passes the write scope to implement turns (B-035)', () => {
+  const DOCS = STRICT.replace('name: strict', 'name: docs-only').replace('{ id: implement, kind: implement }', '{ id: implement, kind: implement, allow_write: ["docs/**"] }');
+  const skill = (tools: Skill['tools']): Skill => ({ name: 'write-docs', description: 'docs', implementPrompt: 'DOCS', reviewCriteria: 'ok', extraGates: [], tools });
+  const reviewPass: FakeTurn = { finalText: JSON.stringify({ verdict: 'pass', findings: [] }) };
+
+  function scoped(skills: Skill[]): Harness {
+    harness({ provider: { phases: { plan: PLAN, implement: impl(1) } }, reviewer: { phases: { review: reviewPass } }, skills });
+    writeFileSync(join(h.home, 'flows', 'docs-only.yaml'), DOCS);
+    return h;
+  }
+  const prompts = (x: Harness, taskId: string) =>
+    x.audit
+      .list({ taskId })
+      .filter((e) => e.type === 'agent_prompt')
+      .map((e) => e.payload as { phase: string; writeScopes?: string[][]; bash?: boolean });
+
+  it('skill writeAllow and step allow_write are both passed (checked one by one); bash: false; plan/review unaffected', async () => {
+    scoped([skill({ bash: false, writeAllow: ['docs/**', 'README.md'] })]);
+    const task = await h.run({ flow: 'docs-only', skill: 'write-docs' });
+    expect(task).toMatchObject({ state: 'PR_CREATED' });
+    const impls = h.implementer.calls.filter((c) => c.phase === 'implement');
+    expect(impls).toHaveLength(1);
+    expect(impls[0]).toMatchObject({ writeScopes: [['docs/**', 'README.md'], ['docs/**']], bash: false });
+    const plan = h.implementer.calls.find((c) => c.phase === 'plan')!;
+    expect(plan.writeScopes).toBeUndefined();
+    expect(plan.bash).toBeUndefined();
+    const review = h.reviewer.calls.find((c) => c.phase === 'review')!;
+    expect(review.writeScopes).toBeUndefined();
+    expect(review.bash).toBeUndefined();
+    // audited on the implement prompt only
+    expect(prompts(h, task.id).map((p) => [p.phase, p.writeScopes, p.bash])).toEqual([
+      ['plan', undefined, undefined],
+      ['implement', [['docs/**', 'README.md'], ['docs/**']], false],
+      ['review', undefined, undefined],
+    ]);
+  });
+
+  it('only one source → one list; neither → nothing is passed', async () => {
+    scoped([skill({ writeAllow: ['src/**'] })]);
+    await h.run({ skill: 'write-docs' });
+    expect(h.implementer.calls.find((c) => c.phase === 'implement')).toMatchObject({ writeScopes: [['src/**']] });
+    expect(h.implementer.calls.find((c) => c.phase === 'implement')!.bash).toBeUndefined();
+    h.close();
+
+    scoped([]);
+    await h.run({ flow: 'docs-only' });
+    expect(h.implementer.calls.find((c) => c.phase === 'implement')!.writeScopes).toEqual([['docs/**']]);
+    h.close();
+
+    scoped([]);
+    await h.run();
+    const call = h.implementer.calls.find((c) => c.phase === 'implement')!;
+    expect('writeScopes' in call || 'bash' in call).toBe(false);
   });
 });

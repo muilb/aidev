@@ -46,6 +46,10 @@ export interface Task {
   reviewerEffort: string | null;
   /** B-021: why the task cannot resume into each state (blocker code), null = allowed. */
   resumable?: { reviewing: string | null; implementing: string | null };
+  /** B-054: `override` (see `flowDef`), a flow name, or `standard`. */
+  flow?: string;
+  /** B-054: JSON of the full definition when `flow` is `override`. */
+  flowDef?: string | null;
   /** B-030: the stepper of the summary, cheap version (the failed step of a FAILED/STOPPED task is inferred). */
   steps?: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
   /** B-023: the task this one was forked from (id, `#seq`) and the commit its worktree started from; null = not a fork. */
@@ -102,6 +106,8 @@ export interface SkillInfo {
   whenToUse?: string;
   agents?: SkillAgentsWire;
   maxIterations?: number;
+  /** B-054: the flow the Decider falls back to for this skill. */
+  defaultFlow?: string;
   approvals?: { plan?: boolean; pr?: boolean };
   tools?: { bash?: boolean; writeAllow?: string[] };
   stats: SkillStatsWire;

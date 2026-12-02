@@ -1,7 +1,7 @@
-import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task } from '@aidev/core';
+import { loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
-import { guessLastActive, stepsFor, type SummaryStep } from './summary.js';
+import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
 import type { SettingsStore } from './settings.js';
 
 export type AgentSource = 'task' | 'skill' | 'settings' | 'env' | 'default';
@@ -77,6 +77,24 @@ export interface TaskView extends Task {
   steps: SummaryStep[];
 }
 
+/**
+ * B-055: stepper entries of the task's flow. `flowDef` is parsed; a named flow other than `standard` is loaded like at run time
+ * (built-in, global, then the committed copy in the worktree; a queued task reads the repo's working directory). `standard`
+ * and anything unreadable give undefined = the six fixed steps, so the list never fails and `standard` costs nothing extra.
+ */
+export async function taskStepKeys(task: Task, project: Project | undefined, env: NodeJS.ProcessEnv, allowFlowsWithoutReview: boolean): Promise<StepKey[] | undefined> {
+  try {
+    if (task.flowDef) {
+      const r = parseFlow(JSON.parse(task.flowDef), 'flowOverride', { allowFlowsWithoutReview });
+      return r.flow ? flowStepKeys(r.flow) : undefined;
+    }
+    if (!task.flow || task.flow === 'standard') return undefined;
+    return flowStepKeys(await loadFlow(task.flow, { env, repoPath: task.worktreePath ?? project?.path, allowFlowsWithoutReview }));
+  } catch {
+    return undefined;
+  }
+}
+
 export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined; skillOf?: (task: Task, project: Project | undefined) => Promise<Skill | undefined> }): Promise<TaskView> {
   const skill = await agentCtx.skillOf?.(task, project).catch(() => undefined);
   // B-025: several tasks can wait for an approval at the same time.
@@ -105,6 +123,6 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
-    steps: stepsFor(task.state, guessLastActive(task), task.approvePlan, task.iteration),
+    steps: stepsFor(task.state, guessLastActive(task), task.approvePlan, task.iteration, await taskStepKeys(task, project, agentCtx.env, agentCtx.settings.get().allowFlowsWithoutReview)),
   };
 }

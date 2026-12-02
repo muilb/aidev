@@ -234,6 +234,38 @@ describe('server (fake mode)', () => {
       expect(bad.statusCode).toBe(400);
       expect(bad.json().issues[0]).toMatchObject({ field: 'defaultFlow' });
     });
+
+    it('B-055: summary and task list steps follow the task flow (standard keeps the six)', async () => {
+      const projectId = await registerProject();
+      const quickShape = {
+        name: 'quickish',
+        description: 'implement, g1, review, verdict, pr',
+        steps: [
+          { id: 'implement', kind: 'implement' },
+          { id: 'g1', kind: 'gate', stage: 'g1', gates: ['quick', 'integrity'], on_fail: 'implement' },
+          { id: 'review', kind: 'review', on_fail: 'implement' },
+          { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+          { id: 'pr', kind: 'pr' },
+        ],
+      };
+      const keys = (steps: { key: string }[]) => steps.map((s) => s.key);
+      const std = await post('/api/tasks', { projectId, description: 'x' });
+      const stdId = std.json().task.id as string;
+      await done(stdId);
+      expect(keys((await getJson(`/api/tasks/${stdId}/summary`)).steps)).toEqual(['plan', 'approval', 'implement', 'gates', 'review', 'pr']);
+      // An override is parsed from the task itself.
+      const over = await post('/api/tasks', { projectId, description: 'x', flowOverride: quickShape });
+      expect(over.statusCode).toBe(201);
+      const overId = over.json().task.id as string;
+      expect(keys((await getJson(`/api/tasks/${overId}/summary`)).steps)).toEqual(['implement', 'gates', 'review', 'pr']);
+      expect(keys((await getJson(`/api/tasks/${overId}`)).task.steps)).toEqual(['implement', 'gates', 'review', 'pr']);
+      expect(keys((await getJson('/api/tasks')).tasks.find((t: any) => t.id === overId).steps)).toEqual(['implement', 'gates', 'review', 'pr']);
+      // A named flow is loaded from the project (queued/working-directory copy).
+      writeFlow('quickish', `name: quickish\ndescription: d\nsteps:\n${quickShape.steps.map((x) => `  - ${JSON.stringify(x)}`).join('\n')}\n`);
+      const named = await post('/api/tasks', { projectId, description: 'x', flow: 'quickish' });
+      expect(named.statusCode).toBe(201);
+      expect(keys((await getJson(`/api/tasks/${named.json().task.id}/summary`)).steps)).toEqual(['implement', 'gates', 'review', 'pr']);
+    });
   });
 
   it('B-032: GET /api/skills?projectId= merges the repo working-directory skills over the global ones', async () => {

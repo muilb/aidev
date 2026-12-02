@@ -3,10 +3,12 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
-import { relativePath, summarizeTurn } from './lib/timeline';
+import { compactItems, relativePath, summarizeTurn } from './lib/timeline';
+import { itemDomId } from './lib/stepper';
+import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
-const GATE_NAMES: Record<string, string> = {
+export const GATE_NAMES: Record<string, string> = {
   plan: 'G_PLAN · plan check',
   g1: 'G1 · quick checks and integrity',
   g2: 'G2 · full checks',
@@ -16,7 +18,7 @@ const GATE_NAMES: Record<string, string> = {
 
 const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing' };
 
-const statusIcon = (s: string) => (s === 'pass' ? '✅' : s === 'fail' ? '❌' : '⚠️');
+export const statusIcon = (s: string) => (s === 'pass' ? '✅' : s === 'fail' ? '❌' : '⚠️');
 
 export function HintLine({ message }: { message: string }) {
   const hint = errorHint(message);
@@ -28,7 +30,7 @@ export function HintLine({ message }: { message: string }) {
   );
 }
 
-function Findings({ findings }: { findings: FindingView[] }) {
+export function Findings({ findings }: { findings: FindingView[] }) {
   if (findings.length === 0) return <p className="muted small">No findings.</p>;
   return (
     <ul className="findings" data-testid="findings">
@@ -48,7 +50,7 @@ function Findings({ findings }: { findings: FindingView[] }) {
   );
 }
 
-function GateChips({ results }: { results: GateResultView[] }) {
+function GateChips({ results, onOpen }: { results: GateResultView[]; onOpen?: () => void }) {
   const firstBad = results.findIndex((r) => r.status !== 'pass' && r.findings.length > 0);
   const [selected, setSelected] = useState<number | null>(firstBad >= 0 ? firstBad : null);
   const sel = selected !== null ? results[selected] : undefined;
@@ -63,16 +65,16 @@ function GateChips({ results }: { results: GateResultView[] }) {
             data-testid="gate-result"
             data-gate={r.gate}
             data-status={r.status}
-            aria-expanded={selected === i}
+            aria-expanded={onOpen ? undefined : selected === i}
             title={r.summary}
-            onClick={() => setSelected(selected === i ? null : i)}
+            onClick={() => (onOpen ? onOpen() : setSelected(selected === i ? null : i))}
           >
             <span aria-label={r.status}>{statusIcon(r.status)}</span> {r.gate}
             {r.findings.length > 0 && <span className="gate-chip-count">{r.findings.length}</span>}
           </button>
         ))}
       </div>
-      {sel && (
+      {sel && !onOpen && (
         <div className="gate-detail">
           <div className="gate-head">
             <strong>{sel.gate}</strong>
@@ -139,7 +141,7 @@ function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
   }
 }
 
-function DiffView({ patch, defaultOpen }: { patch: string; defaultOpen: boolean }) {
+export function DiffView({ patch, defaultOpen }: { patch: string; defaultOpen: boolean }) {
   const files = parseDiff(patch);
   if (files.length === 0) return <p className="muted small">The diff is empty.</p>;
   return (
@@ -178,7 +180,10 @@ function Card({ kind, tone, title, meta, ts, children }: { kind: string; tone?: 
   );
 }
 
-function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineItem; latestDiffId?: number; reviewer?: string; worktree?: string }) {
+export type OnInspect = (tab: InspectorTab) => void;
+
+function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item: TimelineItem; latestDiffId?: number; reviewer?: string; worktree?: string; onInspect?: OnInspect }) {
+  const compact = !!onInspect;
   switch (item.kind) {
     case 'info':
       return (
@@ -198,6 +203,24 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
     case 'agent': {
       const who = agentName(item.role, item.providerId, reviewer);
       const sum = summarizeTurn(item, worktree);
+      if (compact && item.phase === 'review' && !sum.error) {
+        return (
+          <div className="tl-line" data-testid="timeline-item" data-kind="agent">
+            <strong>{who}</strong> <span className="muted">{PHASE_NAMES[item.phase] ?? item.phase}</span>
+            {!item.finished && <span className="pulse" aria-label="running" />}
+            <span className="chip">{item.providerId}</span>
+            {item.model && <span className="chip" data-testid="agent-model">{item.model}</span>}
+            <details className="turn-steps">
+              <summary className="small muted">Steps ({item.entries.length})</summary>
+              <div className="agent-output" data-testid="agent-output" data-role={item.role} data-phase={item.phase}>
+                {item.entries.map((e, i) => (
+                  <AgentEntryView key={i} e={e} worktree={worktree} />
+                ))}
+              </div>
+            </details>
+          </div>
+        );
+      }
       const tools = Object.entries(sum.toolCounts);
       const lastMessage = [...item.entries].reverse().find((e) => e.kind === 'message');
       const summaryText = sum.finalText || (lastMessage && lastMessage.kind === 'message' ? lastMessage.text : '');
@@ -262,7 +285,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
               {item.entries.length === 0 && <div className="muted small">Waiting for output…</div>}
             </div>
           </details>
-          {item.prompt && (
+          {item.prompt && !compact && (
             <details className="prompt">
               <summary className="small muted">Prompt</summary>
               <pre className="pre">{item.prompt}</pre>
@@ -272,6 +295,18 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
       );
     }
     case 'gate':
+      if (compact) {
+        return (
+          <div className={`tl-line tone-${item.status === 'pass' ? 'ok' : item.status === 'fail' ? 'bad' : 'wait'}`} data-testid="gate-stage" data-stage={item.stage} data-status={item.status}>
+            <strong className="gate-line-name">
+              <span aria-hidden>{statusIcon(item.status)}</span> {GATE_NAMES[item.stage] ?? item.stage}
+            </strong>
+            {item.attempt > 1 && <span className="muted small">attempt {item.attempt}</span>}
+            <GateChips results={item.results} onOpen={() => onInspect!('gates')} />
+            {item.results.length === 0 && <span className="muted small">no gates configured</span>}
+          </div>
+        );
+      }
       return (
         <Card
           kind="gate"
@@ -285,7 +320,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
           meta={item.attempt > 1 ? `attempt ${item.attempt} · ` : undefined}
         >
           <div data-testid="gate-stage" data-stage={item.stage} data-status={item.status}>
-            <GateChips results={item.results} />
+            <GateChips results={item.results}  />
             {item.results.length === 0 && <div className="muted small">No gates configured for this stage.</div>}
           </div>
         </Card>
@@ -311,6 +346,16 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
           </Card>
         );
       }
+      if (compact) {
+        return (
+          <div className="tl-line" data-testid="timeline-item" data-kind="diff">
+            <span className="chip">diff</span> {plural(item.files.length, 'file')} · {plural(item.linesChanged, 'line')}
+            <button type="button" className="btn small-btn" data-testid="open-diff" onClick={() => onInspect!('diff')}>
+              View diff
+            </button>
+          </div>
+        );
+      }
       return (
         <Card kind="diff" ts={item.ts} title="Diff" meta={`${plural(item.files.length, 'file')} · ${plural(item.linesChanged, 'line')} · `}>
           {item.truncated && <p className="alert alert-wait small">The diff was truncated because it is very large.</p>}
@@ -318,6 +363,29 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
         </Card>
       );
     case 'review':
+      if (compact) {
+        return (
+          <div className={`tl-line tone-${item.parseError || item.verdict !== 'pass' ? 'bad' : 'ok'}`} data-testid="timeline-item" data-kind="review">
+            <span data-testid="review-by">Review by {agentName('reviewer', item.providerId, reviewer)}</span>{' '}
+            {item.parseError ? (
+              <span data-testid="review-verdict" data-verdict="error">
+                ❌ could not be parsed
+              </span>
+            ) : (
+              <span data-testid="review-verdict" data-verdict={item.verdict}>
+                {item.verdict === 'pass' ? '✅ pass' : '❌ fail'}
+              </span>
+            )}{' '}
+            <span className="muted small">
+              {item.attempt > 1 ? `attempt ${item.attempt} · ` : ''}
+              {plural(item.findings.length, 'finding')}
+            </span>
+            <button type="button" className="btn small-btn" data-testid="open-review" onClick={() => onInspect!('review')}>
+              Open review
+            </button>
+          </div>
+        );
+      }
       return (
         <Card
           kind="review"
@@ -396,7 +464,24 @@ function ItemView({ item, latestDiffId, reviewer, worktree }: { item: TimelineIt
   }
 }
 
-export function Timeline({ model, reviewer }: { model: TimelineModel; reviewer?: string }) {
+function NotesGroup({ items, reviewer, worktree }: { items: TimelineItem[]; reviewer?: string; worktree?: string }) {
+  return (
+    <details className="tl-notes" data-testid="timeline-notes">
+      <summary className="small muted">{plural(items.length, 'event')}</summary>
+      <div className="tl-notes-body">
+        {items.map((item) => (
+          <ItemView key={`${item.kind}-${item.id}`} item={item} reviewer={reviewer} worktree={worktree} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * `onInspect` switches to the compact transcript: diff, gate and review details live in the inspector (B-017) and the
+ * transcript only links to them. Without it (the inspector's Logs tab) every detail is rendered inline.
+ */
+export function Timeline({ model, reviewer, onInspect }: { model: TimelineModel; reviewer?: string; onInspect?: OnInspect }) {
   let latestDiffId: number | undefined;
   for (const s of model.sections) for (const i of s.items) if (i.kind === 'diff') latestDiffId = i.id;
   if (model.sections.length === 0) return <div className="empty">Waiting for events…</div>;
@@ -405,9 +490,24 @@ export function Timeline({ model, reviewer }: { model: TimelineModel; reviewer?:
       {model.sections.map((s) => (
         <section key={s.iteration} className="tl-section" data-testid="iteration-section" data-iteration={s.iteration}>
           <h3>{iterationTitle(s.iteration)}</h3>
-          {s.items.map((item) => (
-            <ItemView key={`${item.kind}-${item.id}`} item={item} latestDiffId={latestDiffId} reviewer={reviewer} worktree={model.worktree} />
-          ))}
+          {onInspect
+            ? (() => {
+                const segs = compactItems(s.items);
+                const notes = segs.flatMap((seg) => (seg.kind === 'notes' ? seg.items : []));
+                return (
+                  <>
+                    {notes.length > 0 && <NotesGroup items={notes} reviewer={reviewer} worktree={model.worktree} />}
+                    {segs.map((seg) =>
+                      seg.kind === 'item' ? (
+                        <div key={`${seg.item.kind}-${seg.item.id}`} id={itemDomId(seg.item.id)}>
+                          <ItemView item={seg.item} latestDiffId={latestDiffId} reviewer={reviewer} worktree={model.worktree} onInspect={onInspect} />
+                        </div>
+                      ) : null,
+                    )}
+                  </>
+                );
+              })()
+            : s.items.map((item) => <ItemView key={`${item.kind}-${item.id}`} item={item} latestDiffId={latestDiffId} reviewer={reviewer} worktree={model.worktree} />)}
         </section>
       ))}
     </div>

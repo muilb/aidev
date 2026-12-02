@@ -1,13 +1,10 @@
-import { implementerProviderError, type Db } from '@aidev/core';
+import { AGENT_EFFORTS, implementerProviderError, type Db } from '@aidev/core';
 
 export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
 export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
 
 /** Effort values the SDKs accept (D-96); a provider ignores anything else. */
-export const EFFORTS: Record<AgentProviderId, readonly string[]> = {
-  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
-  codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
-};
+export const EFFORTS: Record<AgentProviderId, readonly string[]> = AGENT_EFFORTS;
 
 /** Default agent for a role. Absent `model`/`effort` = do not pass (the SDK picks). */
 export interface AgentDefault {

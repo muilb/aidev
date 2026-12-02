@@ -325,6 +325,32 @@ describe('server (fake mode)', () => {
     expect((await post(url('g'))).json()).toMatchObject({ status: 'failed' });
   });
 
+  it('B-065: GET /api/agents = settings defaults ∪ project agents.yaml; invalid file → 422 with issues', async () => {
+    const projectId = await registerProject();
+    expect((await app.inject({ method: 'GET', url: '/api/agents?projectId=nope' })).statusCode).toBe(404);
+    const base = await getJson('/api/agents');
+    expect(base.agents.map((a: any) => [a.name, a.provider, a.access, a.source])).toEqual([
+      ['implementer', 'claude', 'write', 'default'],
+      ['reviewer', ctx.reviewer === 'fake' ? 'codex' : ctx.reviewer, 'read', 'default'],
+    ]);
+    expect((await getJson(`/api/agents?projectId=${projectId}`)).agents).toHaveLength(2);
+
+    mkdirSync(join(repo, '.aidev'), { recursive: true });
+    writeFileSync(join(repo, '.aidev/agents.yaml'), 'agents:\n  tester: { provider: claude, access: write, allow_write: ["tests/**"] }\n  reviewer: { provider: claude, model: opus, access: read }\n');
+    const withFile = await getJson(`/api/agents?projectId=${projectId}`);
+    const by = Object.fromEntries(withFile.agents.map((a: any) => [a.name, a]));
+    expect(Object.keys(by).sort()).toEqual(['implementer', 'reviewer', 'tester']);
+    expect(by.tester).toMatchObject({ source: 'project', allow_write: ['tests/**'] });
+    expect(by.reviewer).toMatchObject({ source: 'project', provider: 'claude', model: 'opus' });
+    expect((await getJson('/api/agents')).agents).toHaveLength(2); // no projectId → file ignored
+
+    writeFileSync(join(repo, '.aidev/agents.yaml'), 'agents:\n  a: { provider: gemini, access: read }\n  b: { provider: codex, access: write }\n');
+    const bad = await app.inject({ method: 'GET', url: `/api/agents?projectId=${projectId}` });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().issues.map((i: any) => i.path).sort()).toEqual(['agents.a.provider', 'agents.b.access']);
+    expect(bad.json().error).toContain('agents.yaml');
+  });
+
   it('B-047b: GET /api/projects/:id/gates lists gates.yaml (kind, stage, fixtures, hash); 404 / empty / 422', async () => {
     const projectId = await registerProject();
     const url = `/api/projects/${projectId}/gates`;

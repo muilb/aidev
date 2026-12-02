@@ -1,10 +1,11 @@
-import { GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, loadAgents, GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
 import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
+import { defaultAgents } from './agents.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
 import { listModels, type ModelRef } from './models.js';
 import { defaultReviewerProvider } from './providers.js';
@@ -354,6 +355,19 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { projectId } = req.query;
     if (projectId && !projects.get(projectId)) throw new HttpError(404, 'project not found');
     return queryGateStats(db, { projectId: projectId || undefined, minRuns: intParam(req.query.minRuns, DEFAULT_NEVER_FAILED_MIN_RUNS, 1, 100000) });
+  });
+
+  /** B-065 (Q9b, read-only): roster = Settings defaults ∪ ~/.aidev/agents.yaml ∪ <repo>/.aidev/agents.yaml, the latter read from the working directory (D-102). Invalid file → 422 with per-field issues. */
+  app.get<{ Querystring: { projectId?: string } }>('/api/agents', async (req, reply) => {
+    const { projectId } = req.query;
+    const project = projectId ? projects.get(projectId) : undefined;
+    if (projectId && !project) throw new HttpError(404, 'project not found');
+    try {
+      return { agents: await loadAgents({ env: ctx.env, repoPath: project?.path, defaults: defaultAgents(settings) }) };
+    } catch (e) {
+      if (e instanceof AgentsConfigError) return reply.code(422).send({ error: e.message, issues: e.issues });
+      throw e;
+    }
   });
 
   /** B-047b: gates defined in gates.yaml (working directory); no file → empty list, invalid file → 422. */

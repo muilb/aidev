@@ -406,7 +406,9 @@ details[open] > summary::before { content: '▼'; }
   .recent li { flex: none; max-width: 70%; }
   .recent li a { border: 1px solid var(--border); padding: 4px 10px; }
   .side-title { display: none; }
+  .shortcuts-hint { order: 6; flex: 1 1 100%; padding: 0; }
 }
+.shortcuts-hint { padding: 0 10px; line-height: 1.4; }
 .sidebar > * { min-width: 0; }
 @media (max-width: 720px) {
   .sidebar { max-width: 100vw; box-sizing: border-box; }

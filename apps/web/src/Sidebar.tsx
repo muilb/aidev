@@ -5,6 +5,7 @@ import { api } from './lib/api';
 import { stateLabel } from './lib/format';
 import { afterPermission, detectNeedsTransitions, loadNotifyEnabled, notificationContent, saveNotifyEnabled, toggleOutcome, type NeedsSnapshot, type NotifyPermission, type StorageLike } from './lib/notify';
 import { applySlotsEvent, needsYou, recentSessions, sessionDotTone, sessionTitle, slotsFull, slotsText, type Slots } from './lib/sessions';
+import { SHORTCUT_HINT } from './lib/shortcuts';
 
 /** `nav-new-task` is the "New session" button (B-029: route and testids kept). */
 const NAV = [
@@ -147,6 +148,9 @@ export function Sidebar() {
             );
           })}
         </ul>
+      </div>
+      <div className="muted small shortcuts-hint" data-testid="shortcuts-hint">
+        {SHORTCUT_HINT}
       </div>
     </aside>
   );

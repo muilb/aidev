@@ -8,7 +8,7 @@ import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
 import { buildStepper, totalTokens } from '../lib/stepper';
-import { currentModel, type InspectorTab } from '../lib/timeline';
+import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
 import { ResumePanel } from '../ResumePanel';
 import { ErrorCard, Timeline } from '../Timeline';
@@ -243,7 +243,7 @@ export function TaskDetailPage() {
       {(t.state === 'FAILED' || t.state === 'STOPPED') && (
         <div className={`alert ${t.state === 'FAILED' ? 'alert-bad' : 'alert-wait'}`} data-testid="end-reason">
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
-          {t.endDetail ? ` (${t.endDetail})` : ''}
+          {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
           <ResumePanel task={t} onResumed={task.reload} />
         </div>

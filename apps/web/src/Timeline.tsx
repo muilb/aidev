@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
-import { compactItems, relativePath, resumedTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
+import { compactItems, relativePath, relativeText, resumedTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
 import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
@@ -50,14 +50,14 @@ export function ErrorCard({ message, endReason, taskId }: { message: string; end
   );
 }
 
-export function Findings({ findings }: { findings: FindingView[] }) {
+export function Findings({ findings, worktree }: { findings: FindingView[]; worktree?: string }) {
   if (findings.length === 0) return <p className="muted small">No findings.</p>;
   return (
     <ul className="findings" data-testid="findings">
       {findings.map((f, i) => (
         <li key={i} data-testid="finding" data-severity={f.severity}>
           <span className={`sev sev-${f.severity}`}>{f.severity}</span>
-          <span className="finding-msg">{f.message}</span>
+          <span className="finding-msg">{relativeText(f.message, worktree)}</span>
           {(f.file || f.line > 0) && (
             <span className="mono muted small">
               {f.file}
@@ -70,7 +70,7 @@ export function Findings({ findings }: { findings: FindingView[] }) {
   );
 }
 
-function GateChips({ results, onOpen }: { results: GateResultView[]; onOpen?: () => void }) {
+function GateChips({ results, onOpen, worktree }: { results: GateResultView[]; onOpen?: () => void; worktree?: string }) {
   const firstBad = results.findIndex((r) => r.status !== 'pass' && r.findings.length > 0);
   const [selected, setSelected] = useState<number | null>(firstBad >= 0 ? firstBad : null);
   const sel = selected !== null ? results[selected] : undefined;
@@ -86,7 +86,7 @@ function GateChips({ results, onOpen }: { results: GateResultView[]; onOpen?: ()
             data-gate={r.gate}
             data-status={r.status}
             aria-expanded={onOpen ? undefined : selected === i}
-            title={r.summary}
+            title={relativeText(r.summary, worktree)}
             onClick={() => (onOpen ? onOpen() : setSelected(selected === i ? null : i))}
           >
             <span aria-label={r.status}>{statusIcon(r.status)}</span> {r.gate}
@@ -98,10 +98,10 @@ function GateChips({ results, onOpen }: { results: GateResultView[]; onOpen?: ()
         <div className="gate-detail">
           <div className="gate-head">
             <strong>{sel.gate}</strong>
-            <span className="muted">{sel.summary}</span>
+            <span className="muted">{relativeText(sel.summary, worktree)}</span>
             {sel.durationMs !== undefined && <span className="muted small">{formatDuration(sel.durationMs)}</span>}
           </div>
-          {sel.findings.length > 0 && <Findings findings={sel.findings} />}
+          {sel.findings.length > 0 && <Findings findings={sel.findings} worktree={worktree} />}
         </div>
       )}
     </>
@@ -109,8 +109,7 @@ function GateChips({ results, onOpen }: { results: GateResultView[]; onOpen?: ()
 }
 
 function relToolInput(input: unknown, worktree?: string): string {
-  const text = summarizeToolInput(input);
-  return worktree ? text.split(worktree + '/').join('') : text;
+  return relativeText(summarizeToolInput(input), worktree);
 }
 
 function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
@@ -118,14 +117,14 @@ function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
     case 'message':
       return (
         <div className="entry entry-message" data-testid="agent-message">
-          {e.text}
+          {relativeText(e.text, worktree)}
         </div>
       );
     case 'tool_call':
       return e.blocked ? (
         <div className="entry entry-blocked" data-testid="tool-call-blocked">
-          <span className="chip chip-bad">blocked</span> <strong>{e.name}</strong> <span className="mono">{summarizeToolInput(e.input)}</span>
-          <div className="small">{e.reason}</div>
+          <span className="chip chip-bad">blocked</span> <strong>{e.name}</strong> <span className="mono">{relToolInput(e.input, worktree)}</span>
+          <div className="small">{e.reason && relativeText(e.reason, worktree)}</div>
         </div>
       ) : (
         <div className="entry entry-tool" data-testid="tool-call">
@@ -147,7 +146,7 @@ function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
     case 'error':
       return (
         <div className="entry entry-error" data-testid="agent-error">
-          <span className="chip chip-bad">error</span> {e.message}
+          <span className="chip chip-bad">error</span> {relativeText(e.message, worktree)}
           <HintLine message={e.message} />
         </div>
       );
@@ -155,7 +154,7 @@ function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
       return e.finalText ? (
         <details className="entry" data-testid="agent-final">
           <summary className="small muted">Final output</summary>
-          <pre className="pre">{e.finalText}</pre>
+          <pre className="pre">{relativeText(e.finalText, worktree)}</pre>
         </details>
       ) : null;
   }
@@ -209,7 +208,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
       return (
         <div className="tl-note muted small" data-testid="timeline-item" data-kind="info">
           {inlineCode(item.title)}
-          {item.detail && <span className="mono"> · {item.detail.length > 120 ? `${item.detail.slice(0, 119)}…` : item.detail}</span>}
+          {item.detail && <span className="mono"> · {(() => { const d = relativeText(item.detail, worktree); return d.length > 120 ? `${d.slice(0, 119)}…` : d; })()}</span>}
         </div>
       );
     case 'state':
@@ -217,7 +216,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
         <div className="tl-note muted small" data-testid="timeline-item" data-kind="state" data-to={item.to}>
           {stateLabel(item.from)} → <strong>{outcomeLabel(item.to, item.pr)}</strong>
           {item.reason && <> · {reasonLabel(item.reason)}</>}
-          {item.detail && <> ({item.detail})</>}
+          {item.detail && <> ({relativeText(item.detail, worktree)})</>}
         </div>
       );
     case 'agent': {
@@ -282,10 +281,10 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
                 )}
               </div>
             )}
-            {summaryText && <p className="turn-text small">{truncate(summaryText.replace(/\s+/g, ' ').trim(), 280)}</p>}
+            {summaryText && <p className="turn-text small">{truncate(relativeText(summaryText.replace(/\s+/g, ' ').trim(), worktree), 280)}</p>}
             {sum.error && (
               <p className="small turn-error">
-                <span className="chip chip-bad">error</span> {truncate(sum.error, 280)}
+                <span className="chip chip-bad">error</span> {truncate(relativeText(sum.error, worktree), 280)}
               </p>
             )}
             {sum.filesChanged.length > 0 && (
@@ -322,7 +321,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
               <span aria-hidden>{statusIcon(item.status)}</span> {GATE_NAMES[item.stage] ?? item.stage}
             </strong>
             {item.attempt > 1 && <span className="muted small">attempt {item.attempt}</span>}
-            <GateChips results={item.results} onOpen={() => onInspect!('gates')} />
+            <GateChips results={item.results} onOpen={() => onInspect!('gates')} worktree={worktree} />
             {item.results.length === 0 && <span className="muted small">no gates configured</span>}
           </div>
         );
@@ -340,7 +339,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           meta={item.attempt > 1 ? `attempt ${item.attempt} · ` : undefined}
         >
           <div data-testid="gate-stage" data-stage={item.stage} data-status={item.status}>
-            <GateChips results={item.results}  />
+            <GateChips results={item.results} worktree={worktree} />
             {item.results.length === 0 && <div className="muted small">No gates configured for this stage.</div>}
           </div>
         </Card>
@@ -427,7 +426,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           }
           meta={item.attempt > 1 ? `attempt ${item.attempt} · ` : undefined}
         >
-          {item.parseError ? <p className="small">{item.parseError}</p> : <Findings findings={item.findings} />}
+          {item.parseError ? <p className="small">{relativeText(item.parseError, worktree)}</p> : <Findings findings={item.findings} worktree={worktree} />}
         </Card>
       );
     case 'finding_check':
@@ -496,7 +495,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           {item.reason && (
             <p className="small">
               {reasonLabel(item.reason)}
-              {item.detail ? `: ${item.detail}` : ''}
+              {item.detail ? `: ${relativeText(item.detail, worktree)}` : ''}
             </p>
           )}
         </Card>

@@ -3,16 +3,19 @@ import { ErrorNote } from './components';
 import { useLoad } from './hooks';
 import { PROVIDER_LABEL, type ProviderId } from './lib/agentDefaults';
 import { api, ApiError } from './lib/api';
+import { budgetBar, suggestBudgetCap } from './lib/budget';
+import { formatTokens } from './lib/format';
 import { effortChoices, EMPTY_CHOICE, modelsFor, STATUS_LABEL, withChoiceProvider, type AgentChoice } from './lib/models';
 import { buildResumeBody, checkResumeReviewer, DISCARD_WARNING, FROM_LABEL, MAX_NOTE_CHARS, noteStatus, resumeActions, resumeErrorView, type ResumeErrorView, type ResumeFrom } from './lib/resume';
 import type { Task } from './lib/types';
 
 /** B-022: resume buttons and form on the error card of a FAILED/STOPPED task. All logic is in lib/resume.ts. */
-export function ResumePanel({ task, onResumed }: { task: Task; onResumed: () => void }) {
+export function ResumePanel({ task, onResumed, tokensUsed = 0 }: { task: Task; onResumed: () => void; tokensUsed?: number }) {
   const models = useLoad(() => api.models(), []);
   const [from, setFrom] = useState<ResumeFrom>();
   const [note, setNote] = useState('');
   const [maxIterations, setMaxIterations] = useState('');
+  const [budgetCap, setBudgetCap] = useState('');
   const [reviewerOpen, setReviewerOpen] = useState(false);
   const [reviewer, setReviewer] = useState<AgentChoice>(EMPTY_CHOICE);
   const [busy, setBusy] = useState(false);
@@ -28,17 +31,20 @@ export function ResumePanel({ task, onResumed }: { task: Task; onResumed: () => 
   const check = checkResumeReviewer(reviewer, { provider: effective.provider, model: effective.model }, models.data);
   const ns = noteStatus(note);
   const blocked = reviewerOpen && check.blocked;
+  const bar = budgetBar(tokensUsed, task.effectiveBudgetCap);
+  const budgetUsedUp = task.endReason === 'budget' || !!bar?.exhausted;
 
   function open(next: ResumeFrom) {
     setFrom(next);
     setError(undefined);
     setFormError(undefined);
     if (task.endReason === 'model_unavailable') setReviewerOpen(true);
+    if (budgetUsedUp && !budgetCap) setBudgetCap(String(suggestBudgetCap(tokensUsed)));
   }
 
   async function submit() {
     if (!from || busy) return;
-    const built = buildResumeBody({ from, note, maxIterations, reviewerOpen, reviewer, iteration: task.iteration });
+    const built = buildResumeBody({ from, note, maxIterations, budgetCap, tokensUsed, reviewerOpen, reviewer, iteration: task.iteration });
     if (!built.body) return setFormError(built.error);
     setFormError(undefined);
     setError(undefined);
@@ -106,6 +112,15 @@ export function ResumePanel({ task, onResumed }: { task: Task; onResumed: () => 
             <span>Max iterations (optional)</span>
             <input data-testid="resume-max-iterations" type="text" inputMode="numeric" value={maxIterations} onChange={(e) => setMaxIterations(e.target.value)} placeholder={`empty = keep ${task.effectiveMaxIterations} (one more round if used up)`} />
           </label>
+          {(bar || budgetUsedUp) && (
+            <label>
+              <span>New token budget{budgetUsedUp ? ' (required: the budget is used up)' : ' (optional)'}</span>
+              <input data-testid="resume-budget-cap" type="text" inputMode="numeric" value={budgetCap} onChange={(e) => setBudgetCap(e.target.value)} placeholder={bar ? `empty = keep ${formatTokens(bar.cap)}` : 'e.g. 500k'} />
+              <span className="small muted" data-testid="resume-budget-used">
+                {bar ? `Used ${bar.text}.` : `Used ${formatTokens(tokensUsed)} tokens.`} The new budget must be above what was used.
+              </span>
+            </label>
+          )}
           <label className="row small">
             <input data-testid="resume-reviewer-toggle" type="checkbox" checked={reviewerOpen} onChange={(e) => setReviewerOpen(e.target.checked)} /> Override the reviewer for this run
           </label>

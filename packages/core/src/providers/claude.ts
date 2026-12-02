@@ -8,8 +8,15 @@
  *    denied. `bypassPermissions` is not used (it also disables Claude Code's own checks and is
  *    refused when running as root).
  *  - G0 is a `PreToolUse` hook (fail closed: `onFailure: 'block'`).
- *  - Plan and review phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
+ *  - Plan, review and coordinate (B-064) phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
  *    Review prompts also ask for structured output with the SPEC §4 schema (`outputFormat`).
+ *  - Skill/flow scope (B-035): `input.writeScopes` goes to G0 (`write_scope`); `input.bash === false` removes the
+ *    shell tools (as in the plan phase) and G0 denies them too. Both together with an empty scope (`[[]]`, an `access: read`
+ *    agent, B-066) give the plan phase's read-only tool set.
+ *  - Fast feedback (B-048): with `input.onEdit`, a `PostToolUse` hook on Write/Edit/MultiEdit/NotebookEdit runs it
+ *    for the written file and returns a short, redacted summary of the failing gates as
+ *    `hookSpecificOutput.additionalContext` (sdk.d.ts `PostToolUseHookSpecificOutput`). It never blocks the tool;
+ *    any error in it is swallowed (`onFailure: 'continue'`).
  *  - MCP: `strictMcpConfig: true` with no servers, and G0 denies `mcp__*` tools.
  *  - Settings: user + project (not `local`). They cannot widen the run: `tools` caps the
  *    available tools, MCP config is ignored, G0 still runs (D-64).
@@ -18,12 +25,22 @@
  *    GitHub tokens are removed from the subprocess environment (D-65).
  */
 import { isAbsolute, relative } from 'node:path';
-import { query, type Options, type PermissionMode, type Query, type SDKMessage, type SettingSource } from '@anthropic-ai/claude-agent-sdk';
-import { errorText, formatAgentError, OutputTail, type AgentErrorKind } from './errors.js';
+import {
+  query,
+  type HookCallbackMatcher,
+  type HookJSONOutput,
+  type Options,
+  type PermissionMode,
+  type PostToolUseHookInput,
+  type Query,
+  type SDKMessage,
+  type SettingSource,
+} from '@anthropic-ai/claude-agent-sdk';
+import { errorText, formatAgentError, OutputTail, redactSecrets, type AgentErrorKind } from './errors.js';
 import { blockedToolCallEvent, createG0Guard, fileWriteToolPath, g0HookMatchers, type G0BlockedCall, type G0Options } from './g0.js';
 import { parsePhaseMarker } from './phase.js';
 import { REVIEW_OUTPUT_SCHEMA } from './reviewSchema.js';
-import type { AgentEvent, AgentProvider, AgentRunInput } from './types.js';
+import type { AgentEvent, AgentProvider, AgentRunInput, EditFeedback } from './types.js';
 
 /** Built-in tools the implementer may use without asking. */
 export const CLAUDE_DEFAULT_TOOLS: readonly string[] = [
@@ -45,7 +62,7 @@ export const CLAUDE_WRITE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdi
 export const CLAUDE_PLAN_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep', 'TodoWrite'];
 
 /** Shell tools; also disallowed in the plan phase so stray build artifacts cannot fail G_PLAN (D-89). */
-export const CLAUDE_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell'];
+export const CLAUDE_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell', 'Monitor'];
 
 /** Values of the SDK's `EffortLevel` (sdk.d.ts). Anything else is ignored, not forwarded. */
 export const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -123,6 +140,62 @@ function toRelative(cwd: string, p: string): string {
   return (r && !r.startsWith('..') && !isAbsolute(r) ? r : p).replace(/\\/g, '/');
 }
 
+/** Max length of the fast-feedback text given to the model (B-048). */
+export const EDIT_FEEDBACK_MAX_CHARS = 2000;
+/** Findings listed per gate in the fast-feedback text; the rest are counted. */
+const EDIT_FEEDBACK_FINDINGS_PER_GATE = 5;
+
+/**
+ * The fast-feedback text for the model (B-048): only failing / errored gates, a few findings each, redacted and
+ * capped at EDIT_FEEDBACK_MAX_CHARS. undefined when there is nothing to report (all pass or skipped).
+ */
+export function formatEditFeedback(file: string, results: readonly EditFeedback[]): string | undefined {
+  const bad = results.filter((r) => r.status === 'fail' || r.status === 'env_error');
+  if (bad.length === 0) return undefined;
+  const oneLine = (t: string, max: number) => {
+    const s = t.replace(/\s+/g, ' ').trim();
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  };
+  const lines = [`aidev fast feedback after editing ${file} (informational, not blocking; the G1/G2 gates still decide):`];
+  for (const r of bad) {
+    const n = r.findings.length;
+    lines.push(`- gate ${r.gate}: ${r.status}${n ? ` (${n} finding${n === 1 ? '' : 's'})` : ''}${r.summary ? ` — ${oneLine(r.summary, 200)}` : ''}`);
+    for (const f of r.findings.slice(0, EDIT_FEEDBACK_FINDINGS_PER_GATE)) {
+      lines.push(`  - ${f.file}${f.line ? `:${f.line}` : ''} [${f.severity}] ${oneLine(f.message, 300)}`);
+    }
+    if (n > EDIT_FEEDBACK_FINDINGS_PER_GATE) lines.push(`  - … ${n - EDIT_FEEDBACK_FINDINGS_PER_GATE} more`);
+  }
+  const text = redactSecrets(lines.join('\n'));
+  return text.length > EDIT_FEEDBACK_MAX_CHARS ? `${text.slice(0, EDIT_FEEDBACK_MAX_CHARS - 1)}…` : text;
+}
+
+/** Seconds the SDK waits for the fast-feedback hook (the gates themselves stop after 5 s). */
+const EDIT_HOOK_TIMEOUT_SEC = 15;
+
+/**
+ * `options.hooks.PostToolUse` entry for fast feedback (B-048). The hook never throws and never blocks:
+ * a failing callback or a write outside the worktree gives `{}`.
+ */
+export function editFeedbackHookMatchers(cwd: string, onEdit: NonNullable<AgentRunInput['onEdit']>, runSignal: AbortSignal): HookCallbackMatcher[] {
+  const hook = async (input: unknown, _toolUseID: string | undefined, options: { signal: AbortSignal }): Promise<HookJSONOutput> => {
+    try {
+      const post = input as PostToolUseHookInput;
+      if (post.hook_event_name !== 'PostToolUse' || !CLAUDE_WRITE_TOOLS.includes(post.tool_name)) return {};
+      const p = fileWriteToolPath(post.tool_name, post.tool_input);
+      if (!p) return {};
+      const file = toRelative(cwd, p.trim());
+      if (isAbsolute(file) || file.startsWith('../')) return {};
+      const signal = AbortSignal.any([runSignal, ...(options?.signal ? [options.signal] : [])]);
+      const text = formatEditFeedback(file, await onEdit(file, signal));
+      if (!text || signal.aborted) return {};
+      return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } };
+    } catch {
+      return {};
+    }
+  };
+  return [{ matcher: CLAUDE_WRITE_TOOLS.join('|'), hooks: [hook], timeout: EDIT_HOOK_TIMEOUT_SEC, onFailure: 'continue' }];
+}
+
 export class ClaudeProvider implements AgentProvider {
   readonly id = 'claude' as const;
 
@@ -133,9 +206,17 @@ export class ClaudeProvider implements AgentProvider {
     const o = this.options;
     const phase = parsePhaseMarker(input.prompt)?.phase;
     const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
-    const readOnly = phase === 'plan' || phase === 'review';
-    const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : configured;
-    const guard = createG0Guard({ ...o.g0, worktree: input.cwd });
+    const noShell = input.bash === false;
+    // B-066: nothing writable (`writeScopes` with an empty list) and no shell = a read-only agent: the plan-phase tool set.
+    const readOnly = phase === 'plan' || phase === 'review' || phase === 'coordinate' || (noShell && (input.writeScopes ?? []).some((l) => l.length === 0));
+    const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : noShell ? configured.filter((t) => !CLAUDE_SHELL_TOOLS.includes(t)) : configured;
+    const disallowed = readOnly ? [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] : noShell ? [...CLAUDE_SHELL_TOOLS] : undefined;
+    const guard = createG0Guard({
+      ...o.g0,
+      worktree: input.cwd,
+      ...(input.writeScopes ? { writeScopes: input.writeScopes } : {}),
+      ...(noShell ? { bash: false } : {}),
+    });
     return {
       ...o.extraOptions,
       cwd: input.cwd,
@@ -144,7 +225,7 @@ export class ClaudeProvider implements AgentProvider {
       permissionPrompts: 'none',
       tools,
       allowedTools: tools,
-      ...(readOnly ? { disallowedTools: [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] } : {}),
+      ...(disallowed ? { disallowedTools: disallowed } : {}),
       ...(phase === 'review' && o.useOutputSchema !== false ? { outputFormat: { type: 'json_schema' as const, schema: REVIEW_OUTPUT_SCHEMA } } : {}),
       mcpServers: {},
       strictMcpConfig: true,
@@ -152,6 +233,9 @@ export class ClaudeProvider implements AgentProvider {
       hooks: {
         ...o.extraOptions?.hooks,
         PreToolUse: [...g0HookMatchers(guard, ctl.onBlocked), ...(o.extraOptions?.hooks?.PreToolUse ?? [])],
+        ...(input.onEdit && !readOnly
+          ? { PostToolUse: [...editFeedbackHookMatchers(input.cwd, input.onEdit, ctl.abortController.signal), ...(o.extraOptions?.hooks?.PostToolUse ?? [])] }
+          : {}),
       },
       stderr: ctl.stderr,
       env: { ...scrubEnv({ ...process.env, ...o.env }, CLAUDE_ENV_DROP), CLAUDE_AGENT_SDK_CLIENT_APP: 'aidev' },

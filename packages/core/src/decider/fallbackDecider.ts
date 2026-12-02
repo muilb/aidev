@@ -1,5 +1,5 @@
 import type { Finding } from '../types.js';
-import type { Decider, FindingResolution, SkillChoice, SkillOption } from './types.js';
+import type { Decider, FindingResolution, FindingSameness, FlowChoice, FlowOption, SkillChoice, SkillOption } from './types.js';
 
 const BUG_RE = /\bfix\w*|\w*bug\w*|\bcrash\w*|\bregression\w*|\bbroken\b|\bexception\w*|\bfail\w*/i;
 
@@ -16,7 +16,16 @@ export class FallbackDecider implements Decider {
     return { skill: skill ?? options[0]?.name ?? '', source: 'fallback' };
   }
 
+  async chooseFlow(input: { taskDescription: string; options: FlowOption[]; defaultFlow?: string }): Promise<FlowChoice> {
+    return { flow: input.defaultFlow ?? 'standard', source: 'fallback' };
+  }
+
   async isFindingResolved(_input: { taskDescription: string; finding: Finding; diff: string }): Promise<FindingResolution> {
     return { resolved: true, source: 'fallback' };
+  }
+
+  /** B-068: without Jev two differently worded findings stay two (nothing is hidden). */
+  async isSameFinding(_input: { taskDescription: string; a: Finding; b: Finding }): Promise<FindingSameness> {
+    return { same: false, source: 'fallback' };
   }
 }

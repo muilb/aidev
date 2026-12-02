@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   END_REASONS,
   FakeProvider,
   GatesConfigError,
+  InMemorySkillRegistry,
   MAX_RESUME_NOTE_CHARS,
+  Orchestrator,
   ResumeError,
   UnsupportedProviderError,
   implementerProviderError,
@@ -1223,5 +1225,402 @@ describe('Orchestrator — fork (B-023)', () => {
     h.orchestrator.stop(g.id);
     await h.orchestrator.whenIdle();
     expect(() => h.orchestrator.forkTask('missing')).toThrowError(expect.objectContaining({ code: 'not_found' }));
+  });
+});
+
+describe('Orchestrator — parallel (B-025)', () => {
+  type Phase = 'plan' | 'implement' | 'review';
+  /**
+   * FakeProvider script whose turns depend on the task (found from the worktree cwd = <root>/<taskId>):
+   * `per.get(taskId)?.[phase]` (array consumed per call, last repeats), else PLAN / IMPL / PASS.
+   */
+  function perTask(per: Map<string, Partial<Record<Phase, FakeTurn[]>>>, delayMs = 2) {
+    const counts = new Map<string, number>();
+    return {
+      delayMs,
+      script: (c: { cwd: string; phase?: string }): FakeTurn => {
+        const phase = (c.phase ?? 'plan') as Phase;
+        const id = [...per.keys()].find((k) => c.cwd.endsWith(k));
+        const list = id ? per.get(id)?.[phase] : undefined;
+        if (!list?.length) return { plan: PLAN, implement: IMPL, review: PASS }[phase];
+        const key = `${id}:${phase}`;
+        const n = counts.get(key) ?? 0;
+        counts.set(key, n + 1);
+        return list[Math.min(n, list.length - 1)]!;
+      },
+    };
+  }
+  const waitFor = (pred: (e: OrchestratorEvent) => boolean, count = 1) =>
+    new Promise<void>((res) => {
+      let seen = 0;
+      const off = h.orchestrator.subscribe((e) => {
+        if (pred(e) && ++seen >= count) {
+          off();
+          res();
+        }
+      });
+    });
+  const idx = (pred: (e: OrchestratorEvent) => boolean) => h.events.findIndex(pred);
+  const second = () => h.projects.create({ name: 'other', path: join(h.home, 'repo2') });
+
+  it('maxParallel 2: two tasks run at the same time, a third waits for a free slot; the audit chain verifies', async () => {
+    h = createHarness({ provider: { delayMs: 3, phases: { plan: PLAN, implement: IMPL, review: PASS } }, config: { maxParallel: 2 } });
+    const p2 = second();
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: p2.id, description: 'b' });
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'c' });
+    expect(h.orchestrator.runningTaskIds()).toEqual([a.id, b.id]);
+    expect(h.orchestrator.runningTaskId()).toBe(a.id);
+    expect(h.orchestrator.queuedTaskIds()).toEqual([c.id]);
+    await h.orchestrator.whenIdle();
+    for (const t of [a, b, c]) expect(h.tasks.get(t.id)!.state).toBe('PR_CREATED');
+    const start = (id: string) => idx((e) => e.type === 'task_state' && e.taskId === id && e.to === 'PLANNING');
+    const end = (id: string) => idx((e) => e.type === 'task_finished' && e.taskId === id);
+    // a and b overlap; c starts only after one of them finished.
+    expect(start(b.id)).toBeLessThan(end(a.id));
+    expect(start(a.id)).toBeLessThan(end(b.id));
+    expect(start(c.id)).toBeGreaterThan(Math.min(end(a.id), end(b.id)));
+    expect(h.audit.verify().ok).toBe(true);
+    expect(h.orchestrator.runningTaskIds()).toEqual([]);
+  });
+
+  it('stop one running task: it ends STOPPED, the other runs on to PR_CREATED', async () => {
+    const per = new Map<string, Partial<Record<Phase, FakeTurn[]>>>();
+    h = createHarness({ provider: perTask(per), config: { maxParallel: 2 } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b' });
+    per.set(a.id, { implement: [{ hang: true }] });
+    await waitFor((e) => e.type === 'agent_prompt' && e.taskId === a.id && e.phase === 'implement');
+    expect(h.orchestrator.runningTaskIds()).toContain(b.id);
+    expect(h.orchestrator.stop(a.id)).toBe(true);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(a.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(h.tasks.get(b.id)).toMatchObject({ state: 'PR_CREATED', endReason: null });
+    expect(ofType(h.events, 'task_finished').map((e) => [e.taskId, e.state]).sort()).toEqual([[a.id, 'STOPPED'], [b.id, 'PR_CREATED']].sort());
+  });
+
+  it('two tasks waiting for approval at the same time: both are listed and both can be approved', async () => {
+    h = createHarness({ provider: { delayMs: 1, phases: { plan: PLAN, implement: IMPL, review: PASS } }, config: { maxParallel: 2 } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a', approvePlan: true });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b', approvePR: true });
+    await Promise.all([waitFor((e) => e.type === 'awaiting_approval' && e.taskId === a.id), waitFor((e) => e.type === 'awaiting_approval' && e.taskId === b.id)]);
+    const pending = h.orchestrator.pendingApprovals();
+    expect([...pending].sort((x, y) => x.kind.localeCompare(y.kind))).toEqual([
+      { taskId: a.id, kind: 'plan' },
+      { taskId: b.id, kind: 'pr' },
+    ]);
+    expect(h.orchestrator.pendingApproval()).toEqual(pending[0]);
+    expect(() => h.orchestrator.approvePR(a.id)).toThrow(/not waiting/);
+    h.orchestrator.approvePR(b.id);
+    h.orchestrator.approvePlan(a.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
+    expect(h.tasks.get(b.id)!.state).toBe('PR_CREATED');
+    expect(h.orchestrator.pendingApprovals()).toEqual([]);
+  });
+
+  it('shutdown(): aborts every running task without a terminal state; a new orchestrator recovers them (D-86, D-07)', async () => {
+    h = createHarness({ provider: { phases: { plan: { hang: true } } }, config: { maxParallel: 2 } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b' });
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'c' });
+    await waitFor((e) => e.type === 'agent_prompt', 2);
+    await h.orchestrator.shutdown();
+    expect(h.tasks.get(a.id)!.state).toBe('PLANNING');
+    expect(h.tasks.get(b.id)!.state).toBe('PLANNING');
+    expect(h.tasks.get(c.id)!.state).toBe('CREATED');
+    expect(ofType(h.events, 'task_finished')).toHaveLength(0);
+    expect(h.gates.disposed).toBe(2);
+    expect(h.orchestrator.runningTaskIds()).toEqual([]);
+
+    const next = new Orchestrator(
+      {
+        tasks: h.tasks,
+        projects: h.projects,
+        audit: h.audit,
+        implementer: new FakeProvider({ phases: { plan: PLAN, implement: IMPL, review: PASS } }),
+        reviewer: new FakeProvider({ phases: { review: PASS } }),
+        gates: h.gates,
+        workspace: h.workspace,
+        decider: h.decider,
+        skills: new InMemorySkillRegistry([]),
+      },
+      { maxParallel: 2 },
+    );
+    expect(next.recover()).toEqual({ interrupted: [a.id, b.id], queued: [c.id] });
+    await next.whenIdle();
+    expect(h.tasks.get(a.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    expect(h.tasks.get(b.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    expect(h.tasks.get(c.id)!.state).toBe('PR_CREATED');
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('shutdown() waits for the task in its PR step (D-92) while aborting the other one', async () => {
+    const per = new Map<string, Partial<Record<Phase, FakeTurn[]>>>();
+    h = createHarness({ provider: perTask(per, 0), workspace: { prDelayMs: 50 }, config: { maxParallel: 2 } });
+    const original = h.workspace.createPullRequest.bind(h.workspace);
+    let shutdown: Promise<void> | undefined;
+    h.workspace.createPullRequest = (handle, input, opts) => {
+      shutdown = h.orchestrator.shutdown();
+      return original(handle, input, opts);
+    };
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b' });
+    per.set(b.id, { plan: [{ hang: true }] });
+    await waitFor((e) => e.type === 'task_finished' && e.taskId === a.id);
+    await shutdown;
+    expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
+    expect(h.tasks.get(b.id)!.state).toBe('PLANNING');
+    expect(ofType(h.events, 'task_finished').map((e) => e.taskId)).toEqual([a.id]);
+    expect(h.orchestrator.runningTaskIds()).toEqual([]);
+  });
+
+  it('resume while another task is running: the resumed run takes the free slot and finishes', async () => {
+    const per = new Map<string, Partial<Record<Phase, FakeTurn[]>>>();
+    h = createHarness({ provider: perTask(per), gates: { stages: { g1: [[gatePass('integrity'), gatePass('lint')]] } }, config: { maxParallel: 2 } });
+    const init = h.gates.init.bind(h.gates);
+    h.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":"start"}' });
+    const t1 = h.orchestrator.createTask({ projectId: h.project.id, description: 'first' });
+    per.set(t1.id, { review: [{ error: 'model: codex: no access to model `x`' }, PASS] });
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t1.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+
+    const t2 = h.orchestrator.createTask({ projectId: second().id, description: 'second' });
+    per.set(t2.id, { implement: [{ hang: true }] });
+    await waitFor((e) => e.type === 'agent_prompt' && e.taskId === t2.id && e.phase === 'implement');
+    await h.orchestrator.resume(t1.id, { from: 'REVIEWING' });
+    expect(h.orchestrator.runningTaskIds()).toEqual([t2.id, t1.id]);
+    expect(h.orchestrator.resumeCheck(t1.id, 'REVIEWING')).toBe('not_resumable_state');
+    await waitFor((e) => e.type === 'task_finished' && e.taskId === t1.id);
+    expect(h.tasks.get(t1.id)).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+    await new Promise((r) => setTimeout(r, 5)); // the runner leaves the map right after task_finished
+    expect(h.orchestrator.runningTaskIds()).toEqual([t2.id]);
+    expect(h.tasks.get(t2.id)!.state).toBe('IMPLEMENTING');
+    h.orchestrator.stop(t2.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t2.id)!.state).toBe('STOPPED');
+    expect(h.audit.verify().ok).toBe(true);
+  });
+});
+
+describe('Orchestrator — scheduler limits (B-026)', () => {
+  const finished = (id: string) =>
+    new Promise<void>((res) => {
+      const off = h.orchestrator.subscribe((e) => {
+        if (e.type === 'task_finished' && e.taskId === id) {
+          off();
+          res();
+        }
+      });
+    });
+  const project = (name: string) => h.projects.create({ name, path: join(h.home, name) });
+  /** Highest number of agent turns open at once (agent_prompt … done/error), from the emitted events. */
+  function peakTurns(): number {
+    let open = 0;
+    let peak = 0;
+    for (const e of h.events) {
+      if (e.type === 'agent_prompt') peak = Math.max(peak, ++open);
+      if (e.type === 'agent_event' && (e.event.type === 'done' || e.event.type === 'error')) open--;
+    }
+    return peak;
+  }
+
+  it('maxPerProject 1: with A1, A2 (project A) and B1 queued and maxParallel 2, A1 and B1 run, A2 waits; slots_changed follows', async () => {
+    h = createHarness({ provider: { delayMs: 2, phases: { plan: PLAN, implement: IMPL, review: PASS } }, config: { maxParallel: 2 } });
+    const slots: unknown[] = [];
+    h.orchestrator.subscribeSlots((e) => slots.push(e));
+    const pb = project('b');
+    const a1 = h.orchestrator.createTask({ projectId: h.project.id, description: 'a1' });
+    const a2 = h.orchestrator.createTask({ projectId: h.project.id, description: 'a2' });
+    const b1 = h.orchestrator.createTask({ projectId: pb.id, description: 'b1' });
+    expect(h.orchestrator.runningTaskIds()).toEqual([a1.id, b1.id]);
+    expect(h.orchestrator.queuedTaskIds()).toEqual([a2.id]);
+    expect(h.orchestrator.slots()).toEqual({ running: 2, max: 2, queued: 1 });
+    await h.orchestrator.whenIdle();
+    for (const t of [a1, a2, b1]) expect(h.tasks.get(t.id)!.state).toBe('PR_CREATED');
+    const i = (pred: (e: OrchestratorEvent) => boolean) => h.events.findIndex(pred);
+    expect(i((e) => e.type === 'task_state' && e.taskId === a2.id && e.to === 'PLANNING')).toBeGreaterThan(i((e) => e.type === 'task_finished' && e.taskId === a1.id));
+    expect(slots[0]).toEqual({ type: 'slots_changed', running: 1, max: 2, queued: 0 });
+    expect(slots).toContainEqual({ type: 'slots_changed', running: 2, max: 2, queued: 1 });
+    expect(slots.at(-1)).toEqual({ type: 'slots_changed', running: 0, max: 2, queued: 0 });
+    // Consecutive duplicates are not emitted; slots_changed never reaches the audit or `subscribe`.
+    expect(slots.every((s, n) => n === 0 || JSON.stringify(s) !== JSON.stringify(slots[n - 1]))).toBe(true);
+    expect(h.events.some((e) => (e.type as string) === 'slots_changed')).toBe(false);
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('a queued task of a free project starts before an older task of a busy project; setLimits raises the limits at runtime', async () => {
+    h = createHarness({ provider: { phases: { plan: { hang: true } } }, config: { maxParallel: 3 } });
+    const pb = project('b');
+    const a1 = h.orchestrator.createTask({ projectId: h.project.id, description: 'a1' });
+    const a2 = h.orchestrator.createTask({ projectId: h.project.id, description: 'a2' });
+    const b1 = h.orchestrator.createTask({ projectId: pb.id, description: 'b1' });
+    expect(h.orchestrator.runningTaskIds()).toEqual([a1.id, b1.id]);
+    h.orchestrator.setLimits({ maxPerProject: 2 });
+    expect(h.orchestrator.runningTaskIds()).toEqual([a1.id, b1.id, a2.id]);
+    const a3 = h.orchestrator.createTask({ projectId: h.project.id, description: 'a3' });
+    expect(h.orchestrator.queuedTaskIds()).toEqual([a3.id]);
+    h.orchestrator.setLimits({ maxParallel: 4, maxPerProject: 3 });
+    expect(h.orchestrator.slots()).toEqual({ running: 4, max: 4, queued: 0 });
+    expect(() => h.orchestrator.setLimits({ maxParallel: 0 })).toThrow(/maxParallel/);
+    await h.orchestrator.shutdown();
+  });
+
+  it('providerConcurrency {claude: 1}: two tasks never have two Claude turns open at once (control: unlimited overlaps)', async () => {
+    const run = async (config: object) => {
+      h = createHarness({ provider: { id: 'claude', delayMs: 3, phases: { plan: PLAN, implement: IMPL, review: PASS } }, config: { maxParallel: 2, ...config } });
+      const pb = project('b');
+      const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+      const b = h.orchestrator.createTask({ projectId: pb.id, description: 'b' });
+      await h.orchestrator.whenIdle();
+      expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
+      expect(h.tasks.get(b.id)!.state).toBe('PR_CREATED');
+      const peak = peakTurns();
+      h.close();
+      return peak;
+    };
+    expect(await run({})).toBe(2);
+    expect(await run({ providerConcurrency: { claude: 1 } })).toBe(1);
+    // Another vendor is not limited by the claude entry.
+    expect(await run({ providerConcurrency: { codex: 1 } })).toBe(2);
+    h = createHarness();
+  });
+
+  it('time spent waiting for a provider slot does not count toward the agent turn timeout (D-18)', async () => {
+    // Every turn takes ~100 ms (< 190 ms timeout, ~90 ms margin for a loaded test machine); the second task waits ~100 ms
+    // for the slot before each turn, so wait + turn (~200 ms) would exceed the timeout if the wait were counted.
+    h = createHarness({
+      provider: {
+        id: 'claude',
+        phases: {
+          plan: { finalText: '1. do it', delayMs: 100 },
+          implement: { files: { 'src/a.ts': 'export const a = 1;\n' }, finalText: 'done', delayMs: 50 },
+          review: { finalText: reviewJson('pass'), delayMs: 100 },
+        },
+      },
+      config: { maxParallel: 2, agentTimeoutMs: 190, providerConcurrency: { claude: 1 } },
+    });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: project('b').id, description: 'b' });
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(a.id)).toMatchObject({ state: 'PR_CREATED', endReason: null });
+    expect(h.tasks.get(b.id)).toMatchObject({ state: 'PR_CREATED', endReason: null });
+    expect(peakTurns()).toBe(1);
+  });
+
+  it('stop() while waiting for a provider slot ends the task STOPPED at once; shutdown() leaves a waiting task as it is', async () => {
+    h = createHarness({ provider: { id: 'claude', phases: { plan: { hang: true } } }, config: { maxParallel: 3, providerConcurrency: { claude: 1 } } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: project('b').id, description: 'b' });
+    const c = h.orchestrator.createTask({ projectId: project('c').id, description: 'c' });
+    // Wait until a holds the slot and b/c are queued on it (a fixed 20ms wait was flaky once task start does more I/O).
+    for (let i = 0; i < 200 && !(ofType(h.events, 'agent_prompt').length && [a, b, c].every((t) => h.tasks.get(t.id)!.state === 'PLANNING')); i++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 20));
+    // Exactly one task holds the Claude slot (whichever reached runAgent first); the other two wait without a prompt.
+    const prompts = ofType(h.events, 'agent_prompt').map((e) => e.taskId);
+    expect(prompts).toHaveLength(1);
+    const holder = prompts[0]!;
+    const [waiter, other] = [a.id, b.id, c.id].filter((id) => id !== holder) as [string, string];
+    expect(h.tasks.get(waiter)!.state).toBe('PLANNING');
+    const done = finished(waiter);
+    expect(h.orchestrator.stop(waiter)).toBe(true);
+    await done;
+    expect(h.tasks.get(waiter)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    await new Promise((r) => setTimeout(r, 5)); // the runner leaves the map right after task_finished
+    expect([...h.orchestrator.runningTaskIds()].sort()).toEqual([holder, other].sort());
+    await h.orchestrator.shutdown();
+    expect(h.tasks.get(holder)!.state).toBe('PLANNING');
+    expect(h.tasks.get(other)!.state).toBe('PLANNING');
+    expect(ofType(h.events, 'task_finished').map((e) => e.taskId)).toEqual([waiter]);
+    expect(ofType(h.events, 'agent_prompt').map((e) => e.taskId)).toEqual([holder]);
+  });
+});
+
+describe('Orchestrator — skill defaults (B-031)', () => {
+  const base = { description: 'd', implementPrompt: '', reviewCriteria: '', extraGates: [] };
+
+  it('skill agents.<role> model/effort are used; a task value wins field by field', async () => {
+    const skills: Skill[] = [{ name: 's', ...base, agents: { implementer: { model: 'sk-im', effort: 'high' }, reviewer: { model: 'sk-rm', effort: 'low' } } } as Skill];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } }, skills });
+    const first = await h.run({ skill: 's' });
+    expect(h.implementer.calls.map((c) => [c.model, c.effort])).toEqual([['sk-im', 'high'], ['sk-im', 'high']]);
+    expect(h.reviewer.calls.map((c) => [c.model, c.effort])).toEqual([['sk-rm', 'low']]);
+    const prompts = h.audit.list({ taskId: first.id }).filter((e) => e.type === 'agent_prompt');
+    expect(prompts.map((e) => (e.payload as { model?: string }).model)).toEqual(['sk-im', 'sk-im', 'sk-rm']);
+    // The task's own model wins; the effort it leaves unset still comes from the skill.
+    await h.run({ skill: 's', reviewerModel: 'task-rm' });
+    expect(h.reviewer.calls.at(-1)).toMatchObject({ model: 'task-rm', effort: 'low' });
+  });
+
+  it('a skill model written for another provider is not passed to the one that runs', async () => {
+    const skills: Skill[] = [{ name: 's', ...base, agents: { reviewer: { provider: 'claude', model: 'claude-only' } } } as Skill];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } }, skills });
+    await h.run({ skill: 's' }); // the harness reviewer is codex: skill.provider != provider.id
+    expect(h.reviewer.calls.map((c) => c.model)).toEqual([undefined]);
+  });
+
+  it('skill maxIterations sits between the task and gates.yaml loop.max_iterations', async () => {
+    let n = 0;
+    const skills: Skill[] = [{ name: 's', ...base, maxIterations: 3 } as Skill];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      skills,
+      gates: { stages: { g1: () => [gateFail('lint', [{ message: `kind ${String.fromCharCode(97 + n++)}` }])] }, loop: { maxIterations: 2 } },
+    });
+    expect(await h.run({ skill: 's' })).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3 });
+    expect(await h.run({ skill: 's', maxIterations: 4 })).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 4 });
+  });
+
+  it('Decider options use whenToUse when the skill has it', async () => {
+    const seen: string[] = [];
+    const skills: Skill[] = [
+      { name: 'a', ...base, description: 'plain', whenToUse: 'use for docs' } as Skill,
+      { name: 'b', ...base, description: 'plain b' } as Skill,
+    ];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      skills,
+      decider: { chooseSkill: (options: { name: string; description: string }[]) => (seen.push(...options.map((o) => o.description)), 'a') },
+    });
+    await h.run();
+    expect(seen).toEqual(['use for docs', 'plain b']);
+  });
+
+  it('Auto never offers a draft skill to the Decider, but a draft can still be chosen explicitly (B-037)', async () => {
+    const seen: string[] = [];
+    const skills: Skill[] = [
+      { name: 'wip', ...base, kind: 'draft' } as Skill,
+      { name: 'ready', ...base } as Skill,
+    ];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      skills,
+      decider: { chooseSkill: (options: { name: string; description: string }[]) => (seen.push(...options.map((o) => o.name)), 'wip') },
+    });
+    // The Decider answers a draft anyway: it is not an option, so the first non-draft skill is used.
+    expect(await h.run()).toMatchObject({ state: 'PR_CREATED', resolvedSkill: 'ready' });
+    expect(seen).toEqual(['ready']);
+    expect(await h.run({ skill: 'wip' })).toMatchObject({ state: 'PR_CREATED', resolvedSkill: 'wip' });
+  });
+
+  it('Auto with only draft skills runs without a skill (B-037)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills: [{ name: 'wip', ...base, kind: 'draft' } as Skill] });
+    expect(await h.run()).toMatchObject({ state: 'PR_CREATED', resolvedSkill: null });
+  });
+
+  it('asks the registry for project skills in the task worktree (committed copy), not the repo path (B-032)', async () => {
+    const skills: Skill[] = [{ name: 's', ...base } as Skill];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, skills });
+    const get = vi.spyOn(InMemorySkillRegistry.prototype, 'get');
+    const list = vi.spyOn(InMemorySkillRegistry.prototype, 'list');
+    try {
+      const t = await h.run({ skill: 's' });
+      expect(get.mock.calls[0]).toEqual(['s', t.worktreePath]);
+      await h.run();
+      expect(list.mock.calls[0]![0]).toBe(h.tasks.list()[1]!.worktreePath);
+    } finally {
+      get.mockRestore();
+      list.mockRestore();
+    }
   });
 });

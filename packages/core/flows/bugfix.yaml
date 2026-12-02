@@ -1,0 +1,100 @@
+# Built-in flow `bugfix` (B-053): reproduce the bug with a failing test, then fix it.
+#
+#   IMPLEMENTING (repro) → G1 must-fail → IMPLEMENTING (fix) → G1 checks → G2 full
+#   → REVIEWING → G3 → G4 → [AWAITING_PR_APPROVAL] → PR_CREATED
+#
+# - `repro` writes only tests (prompt + `allow_write` below, enforced by G0 for Claude and by the `repro-scope`
+#   gate for every agent). `must-fail` then runs the test command and requires it to FAIL: a reproduction that
+#   passes goes back to `repro` (on_fail) with the command output as the finding.
+# - `fix` changes the code; `checks` requires the same tests to PASS, plus quick gates and integrity (test count and
+#   skip markers against the baseline of the task start: the tests `repro` adds only raise the count). `full` runs at g2.
+# - Rounds (D-121a): every entry into `repro` or `fix` is one round; `max_iterations` counts for the whole task, and
+#   "stuck" (D-09) compares the findings of two failed rounds that went back to the same step (`repro` or `fix`).
+#   Everything `standard.yaml` lists as step-kind behaviour (D-84, D-21, D-91, D-25, D-36) applies here too.
+#
+# {{changed_tests}} in this flow = the test files the `repro` step wrote (the files of its round's diff, accumulated over
+# repro rounds; context field `repro_files`, B-053), not every changed test of the task. {{changed_files}} is the whole task diff.
+#
+# Agents (B-066): `repro` runs as `@tester`, `fix` as `@builder`. Both exist in every roster (built-in: Claude, write access,
+# the default implementer's model); define them in `agents.yaml` to give them a model, a prompt or an `allow_write`.
+# Repro lock: after each passing `repro` step the repro files are hashed (audit `repro_files_locked`, read back on resume);
+# a `fix` turn that changes one of them fails (`step_guard_failed`, its changes discarded) and goes back to `fix`.
+#
+# LIMITS — edit before relying on it in a project:
+# - The test command is a guess: `node --test {{changed_tests}}` (Node's built-in runner, no dependencies). Other stacks
+#   need their own runner, e.g. `pnpm vitest run {{changed_tests}}`, `pytest {{changed_tests}}`, `go test ./...`. Put the
+#   adapted copy in `<repo>/.aidev/flows/bugfix.yaml` (wins over this file) or `~/.aidev/flows/`; change `run` in BOTH
+#   gates (must-fail and repro-passes) and the `allow_write` globs if the project keeps tests elsewhere.
+# - `repro-scope` (and `allow_write`) only allow common test locations: test/, tests/, __tests__/, spec/, *.test.*,
+#   *.spec.*, test_*.py, *_test.py|go|rb, *Test(s).java|kt|cs. A reproduction that needs a helper elsewhere fails
+#   the scope gate; widen the list in a project copy.
+name: bugfix
+description: Reproduce the bug with a failing test, fix it, check, model review, then PR
+steps:
+  - id: repro
+    kind: repro
+    agent: tester
+    allow_write: &test_globs
+      - '**/test/**'
+      - '**/tests/**'
+      - '**/__tests__/**'
+      - '**/spec/**'
+      - '**/*.test.*'
+      - '**/*.spec.*'
+      - '**/test_*.py'
+      - '**/*_test.py'
+      - '**/*_test.go'
+      - '**/*_test.rb'
+      - '**/*_spec.rb'
+      - '**/*Test.java'
+      - '**/*Tests.java'
+      - '**/*Test.kt'
+      - '**/*Tests.cs'
+  - id: must-fail
+    kind: gate
+    stage: g1
+    gates:
+      - name: repro-scope
+        use: builtin/scope
+        with:
+          allow_write: *test_globs
+      - name: must-fail
+        use: builtin/expect-fail
+        with:
+          run: node --test {{changed_tests}}
+    on_fail: repro
+  - id: fix
+    kind: fix
+    agent: builder
+  - id: checks
+    kind: gate
+    stage: g1
+    gates:
+      - name: repro-passes
+        use: builtin/expect-pass
+        with:
+          run: node --test {{changed_tests}}
+      - quick
+      - integrity
+    on_fail: fix
+  - id: checks-full
+    kind: gate
+    stage: g2
+    gates: [full]
+    on_fail: fix
+  - id: review
+    kind: review
+    on_fail: fix
+  - id: verdict
+    kind: gate
+    gates: [verdict]
+    on_fail: fix
+  - id: diff-size
+    kind: gate
+    gates: [diff-size]
+    on_fail: fix
+  - id: approve-pr
+    kind: approval
+    point: pr
+  - id: pr
+    kind: pr

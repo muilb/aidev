@@ -9,12 +9,13 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { copilotCommand } from './copilot.js';
 
 export type AuthState = 'ok' | 'missing' | 'unknown';
 
 export interface AuthStatus {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   status: AuthState;
   /** Human-readable, never contains a secret. */
   detail: string;
@@ -130,9 +131,45 @@ export async function getCodexAuthStatus(deps: AuthCheckDeps = {}): Promise<Auth
   };
 }
 
-export async function getAuthStatuses(deps: AuthCheckDeps = {}): Promise<{ claude: AuthStatus; codex: AuthStatus }> {
-  const [claude, codex] = await Promise.all([getClaudeAuthStatus(deps), getCodexAuthStatus(deps)]);
-  return { claude, codex };
+/** Whether `command` resolves to a file: a path as given, otherwise on PATH (with PATHEXT on Windows). */
+export function findOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, exists: (p: string) => boolean): boolean {
+  if (isAbsolute(command) || /[\\/]/.test(command)) return exists(command);
+  const exts = platform === 'win32' ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+  const dirs = (env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : delimiter).filter(Boolean);
+  return dirs.some((d) => exts.some((e) => exists(join(d, command + e))));
+}
+
+/**
+ * Copilot CLI (B-069). @github/copilot 1.0.118 has no login-status command: `copilot login` keeps its
+ * token in the system credential store, and the CLI otherwise reads COPILOT_GITHUB_TOKEN, GH_TOKEN,
+ * GITHUB_TOKEN (in that order) or a GitHub CLI login. Classic PATs (`ghp_`) are rejected by the CLI.
+ * So: CLI missing → missing; a token variable → ok (classic PAT → missing); else unknown.
+ */
+export async function getCopilotAuthStatus(deps: AuthCheckDeps = {}): Promise<AuthStatus> {
+  const env = deps.env ?? process.env;
+  const platform = deps.platform ?? process.platform;
+  const exists = deps.exists ?? existsSync;
+  const { command } = copilotCommand(env);
+  if (!findOnPath(command, env, platform, exists)) {
+    return { provider: 'copilot', status: 'missing', detail: `Copilot CLI not found ("${command}"). Install @github/copilot or set AIDEV_COPILOT_BIN.` };
+  }
+  for (const name of ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']) {
+    if (!present(env, name)) continue;
+    if (env[name]!.trim().startsWith('ghp_')) {
+      return { provider: 'copilot', status: 'missing', apiKeyEnv: name, detail: `${name} holds a classic personal access token, which Copilot CLI does not accept (value not shown). Use a fine-grained token with "Copilot Requests" or run \`copilot login\`.` };
+    }
+    return { provider: 'copilot', status: 'ok', apiKeyEnv: name, detail: `${name} is set (value not shown)` };
+  }
+  return {
+    provider: 'copilot',
+    status: 'unknown',
+    detail: 'Copilot CLI found; a `copilot login` / `gh auth login` session cannot be checked without running a prompt. Run `copilot login` if Copilot turns fail with auth:.',
+  };
+}
+
+export async function getAuthStatuses(deps: AuthCheckDeps = {}): Promise<{ claude: AuthStatus; codex: AuthStatus; copilot: AuthStatus }> {
+  const [claude, codex, copilot] = await Promise.all([getClaudeAuthStatus(deps), getCodexAuthStatus(deps), getCopilotAuthStatus(deps)]);
+  return { claude, codex, copilot };
 }
 
 /**

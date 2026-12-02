@@ -61,13 +61,16 @@ const REASONS: Record<string, string> = {
   review_parse_error: 'The review could not be parsed',
   gate_env_error: 'A gate could not run because of the environment (missing tool, bad command) after retries',
   plan_gate_failed: 'The plan did not pass its gate (it was empty, or files changed during planning)',
+  step_failed: 'A step of the flow failed and the flow ends the task there (on_fail: fail)',
   interrupted: 'The server was stopped or restarted while the task was running; start the task again',
-  config_error: 'Invalid .aidev/gates.yaml or skill file: fix it, commit it, and start a new task',
+  config_error: 'Invalid .aidev/gates.yaml, skill or flow file (or an unknown flow): fix it, commit it, and start a new task',
   workspace_error: 'A git operation in the task worktree failed (create, commit, restore, or the branch moved)',
   pr_error: 'Pushing the branch or creating the pull request failed; the branch is kept in the worktree',
   internal_error: 'Internal error',
   user_stop: 'Stopped by the user',
   pr_rejected: 'The PR was rejected',
+  budget: 'The token budget was used up; the work so far is kept. Raise the budget to continue',
+  coordinator_done: 'The coordinator used its turns (or every session of the epic ended); its open proposals can still be approved or rejected',
 };
 
 export const KNOWN_REASONS = Object.keys(REASONS);

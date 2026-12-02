@@ -26,6 +26,11 @@ export interface Finding {
   /** Where the finding came from, e.g. a gate name or 'review'. Filled by the orchestrator. */
   source?: string;
   /**
+   * B-068: every reviewer that reported this finding (a review step with several agents, after duplicates were merged);
+   * `source` is the first of them.
+   */
+  sources?: string[];
+  /**
    * Stuck detection (D-09) normally strips digits from the message. When true, digits are kept —
    * used for findings synthesised from an unstructured gate summary such as "5 tests failed".
    */
@@ -75,6 +80,8 @@ export const END_REASONS = [
   'review_parse_error',
   'gate_env_error',
   'plan_gate_failed',
+  /** A flow gate/review step with `on_fail: fail` failed (B-051); never reached by the `standard` flow. */
+  'step_failed',
   'interrupted',
   /** Invalid `.aidev/gates.yaml` or skill (D-87). */
   'config_error',
@@ -86,11 +93,15 @@ export const END_REASONS = [
   'internal_error',
   'user_stop',
   'pr_rejected',
+  /** The token budget (`budgetCap`) is used up; checked between agent turns, resumable with a higher cap (B-072). */
+  'budget',
+  /** B-064: a coordinator task used its last turn (`coordinatorMaxTurns`); its proposals stay for the user to decide. */
+  'coordinator_done',
 ] as const;
 export type EndReason = (typeof END_REASONS)[number];
 
 /** Audit actors (SPEC §9). */
-export type Actor = 'claude' | 'codex' | 'jev' | 'gate' | 'user' | 'system';
+export type Actor = 'claude' | 'codex' | 'copilot' | 'jev' | 'gate' | 'user' | 'system';
 
 /** Injectable clock so tests are deterministic. */
 export interface Clock {

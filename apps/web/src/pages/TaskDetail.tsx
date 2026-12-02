@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { depLabel } from '../lib/board';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
 import { Inspector } from '../Inspector';
+import { stepsFromFlowDef } from '../lib/swimlane';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
+import { budgetBar, roleTokens } from '../lib/budget';
 import { buildStepper, totalTokens } from '../lib/stepper';
-import { currentModel, type InspectorTab } from '../lib/timeline';
+import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
 import { ResumePanel } from '../ResumePanel';
 import { ErrorCard, Timeline } from '../Timeline';
@@ -82,8 +85,19 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
           </>
         )}
       </div>
-      {!isPlan && <p className="hint">Rejecting stops the task and keeps the branch and worktree.</p>}
+      {!isPlan && <p className="hint">Rejecting stops the session and keeps the branch and worktree.</p>}
     </div>
+  );
+}
+
+/** B-072: the token cap as a bar (`<progress>`) with "used / cap". */
+function BudgetMeter({ used, cap }: { used: number; cap: number | null | undefined }) {
+  const bar = budgetBar(used, cap);
+  if (!bar) return null;
+  return (
+    <span data-testid="task-budget" data-exhausted={bar.exhausted} data-near={bar.near}>
+      <span className="muted">Budget</span> <progress value={bar.pct} max={100} style={{ width: 80, verticalAlign: 'middle' }} /> <span className={bar.exhausted ? 'danger' : bar.near ? 'warn' : undefined}>{bar.text}</span>
+    </span>
   );
 }
 
@@ -94,6 +108,16 @@ export function TaskDetailPage() {
   const meta = useMeta();
   const summary = useLoad(() => api.summary(id), [id]);
   const [tab, setTab] = useState<InspectorTab>('diff');
+  // B-071: the Flow tab reads the audit history and the flow definition (override JSON, or the named flow).
+  const history = useLoad(() => api.history(id), [id]);
+  const reloadHistory = history.reload;
+  useEffect(() => {
+    if (tab !== 'flow') return;
+    const t = setTimeout(reloadHistory, 400);
+    return () => clearTimeout(t);
+  }, [model.lastId, tab, reloadHistory]);
+  const flowName = task.data?.flowDef ? undefined : (task.data?.flow ?? 'standard');
+  const flowDetail = useLoad(() => (flowName ? api.flowDetail(flowName, task.data?.projectId) : Promise.resolve(undefined)), [flowName, task.data?.projectId]);
   const [stopError, setStopError] = useState<string>();
   const [stopping, setStopping] = useState(false);
   const atBottom = useRef(true);
@@ -149,7 +173,7 @@ export function TaskDetailPage() {
     return (
       <section className="page">
         <ErrorNote error={task.error} />
-        <Link to="/">Back to tasks</Link>
+        <Link to="/">Back to sessions</Link>
       </section>
     );
   }
@@ -161,7 +185,7 @@ export function TaskDetailPage() {
       <div className="page-head">
         <div className="grow">
           <div className="crumbs">
-            <Link to="/">Tasks</Link> / <span className="muted">#{t.seq}</span>
+            <Link to="/">Sessions</Link> / <span className="muted">#{t.seq}</span>
           </div>
           <h1 className="task-title" data-testid="task-description-text">
             {t.description.split('\n')[0]}
@@ -203,8 +227,15 @@ export function TaskDetailPage() {
         {totalTokens(summary.data) > 0 && (
           <span data-testid="task-tokens">
             <span className="muted">Tokens</span> {formatTokens(totalTokens(summary.data))}
+            {roleTokens(summary.data?.tokens.byRole).map((r) => (
+              <span key={r.role} className="muted" data-testid={`task-tokens-${r.role}`}>
+                {' '}
+                · {r.role} {formatTokens(r.tokens)}
+              </span>
+            ))}
           </span>
         )}
+        {budgetBar(totalTokens(summary.data), t.effectiveBudgetCap) && <BudgetMeter used={totalTokens(summary.data)} cap={t.effectiveBudgetCap} />}
         <span>
           <span className="muted">Approvals</span> {[t.approvePlan && 'plan', t.approvePR && 'PR'].filter(Boolean).join(' + ') || 'automatic'}
         </span>
@@ -242,9 +273,9 @@ export function TaskDetailPage() {
       {(t.state === 'FAILED' || t.state === 'STOPPED') && (
         <div className={`alert ${t.state === 'FAILED' ? 'alert-bad' : 'alert-wait'}`} data-testid="end-reason">
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
-          {t.endDetail ? ` (${t.endDetail})` : ''}
+          {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
-          <ResumePanel task={t} onResumed={task.reload} />
+          <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />
         </div>
       )}
       {model.warnings.length > 0 && (
@@ -254,14 +285,20 @@ export function TaskDetailPage() {
           ))}
         </div>
       )}
-      {t.queued && <div className="alert alert-wait">Queued: another task is running. Tasks run one at a time.</div>}
+      {depLabel(t) && (
+        <div className="alert alert-wait" data-testid="task-dep-note">
+          {depLabel(t)}
+          {t.paused ? ': this session is paused at a step boundary and continues when they reach a PR.' : '.'}
+        </div>
+      )}
+      {t.queued && <div className="alert alert-wait">Queued: all parallel slots are busy. This session starts when one frees up.</div>}
 
       <Approvals task={t} onDone={task.reload} />
 
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />
         </div>
-        <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} />
+        <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} taskId={t.id} flowSteps={stepsFromFlowDef(t.flowDef) ?? flowDetail.data?.flow.steps} flowEvents={history.data} />
       </div>
       {showJump && live && (
         <div className="jump-bar">

@@ -78,7 +78,7 @@ Mặc định = đề xuất trong BACKLOG mục 6. Người dùng chỉ cần t
 | Wave 4 | Q11 CLI `aidev gate test` | Chỉ API + `pnpm gate:test`, không thêm `bin` |
 | Wave 5 | Q6 kiểm tra model | Chỉ khi bấm, tuần tự, check được từng model |
 | Wave 6 | Q10 Python cho gate | Gate có sẵn bằng **TypeScript in-process**; Python chỉ cho gate người dùng, `PYTHONPATH` trỏ vào package |
-| Wave 6/10 | Q12a–f flow | Cần chốt trước B-049; `review-only` để sau; flow bỏ review chỉ khi người dùng bật rõ |
+| Wave 6/10 | Q12a–f flow | **Đã chốt: D-121** |
 | Wave 7 | Q2, Q8 song song | Thay D-06; `maxParallel=2`, `maxPerProject=1` |
 | Wave 8 | Q9a/b/c skill | Giữ D-34; UI chỉ ghi global, project chỉ đọc; form gửi giá trị đã gộp (không migration) |
 | Wave 11 | Q23 PostToolUse | Đọc type SDK 0.3.333 trước; không có thì tách B-048 |

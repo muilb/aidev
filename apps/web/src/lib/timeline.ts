@@ -9,6 +9,16 @@ export interface FindingView {
   severity: string;
   message: string;
   source?: string;
+  /** B-068: every reviewer that reported it (review step with several agents). */
+  sources?: string[];
+}
+
+/** B-067: one reviewer's vote in a merged review. */
+export interface ReviewVoteView {
+  agent: string;
+  providerId?: string;
+  verdict: 'pass' | 'fail' | 'error';
+  error?: string;
 }
 
 export interface GateResultView {
@@ -38,8 +48,26 @@ export type TimelineItem =
   | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
+  /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
+  | (Base & { kind: 'guard'; step: string; agent?: string; guard: string; findings: FindingView[] })
+  /** B-070: the files the `repro` step wrote are now locked against the `fix` step (D-149). */
+  | (Base & { kind: 'repro_locked'; files: string[] })
   | (Base & { kind: 'diff'; files: string[]; linesChanged: number; truncated: boolean; patch: string })
-  | (Base & { kind: 'review'; attempt: number; providerId?: string; verdict?: 'pass' | 'fail'; findings: FindingView[]; parseError?: string })
+  | (Base & {
+      kind: 'review';
+      attempt: number;
+      providerId?: string;
+      verdict?: 'pass' | 'fail';
+      findings: FindingView[];
+      parseError?: string;
+      /** B-067: the roster agent that reviewed (one vote of a merged review, or a step `agent`). */
+      agent?: string;
+      /** B-067: set on the merged result of several reviewers (`review_merged`). */
+      merge?: string;
+      votes?: ReviewVoteView[];
+      /** B-067: the step failed because of reviewer errors. */
+      error?: string;
+    })
   | (Base & { kind: 'finding_check'; finding: FindingView; resolved: boolean; reason?: string })
   | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
   | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
@@ -145,6 +173,8 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(typeof d.cwd === 'string' ? { ...m, worktree: d.cwd } : m, it, { ...base, kind: 'info', title: `Worktree ready on ${d.branch}`, detail: d.cwd });
     case 'skill_selected':
       return addItem(m, it, { ...base, kind: 'info', title: d.skill ? `Skill: ${d.skill}${d.auto ? ' (auto)' : ''}` : 'No skill' });
+    case 'flow_selected':
+      return addItem(m, it, { ...base, kind: 'info', title: `Flow: ${d.flow} (decider)` });
     case 'agent_prompt':
       return addItem(m, it, {
         ...base,
@@ -184,6 +214,10 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       });
     case 'workspace_restored':
       return addItem(m, it, { ...base, kind: 'restored', stage: d.stage, discarded: (d.discarded ?? []) as string[] });
+    case 'step_guard_failed':
+      return addItem(m, it, { ...base, kind: 'guard', step: String(d.step ?? ''), ...(typeof d.agent === 'string' ? { agent: d.agent } : {}), guard: String(d.guard ?? ''), findings: findings(d.findings) });
+    case 'repro_files_locked':
+      return addItem(m, it, { ...base, kind: 'repro_locked', files: Array.isArray(d.files) ? (d.files as unknown[]).map(String) : [] });
     case 'decider_error':
       return addItem(m, it, { ...base, kind: 'info', title: `Decider error (${d.call}), fallback used`, detail: d.error });
     case 'finding_check':
@@ -197,6 +231,18 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         verdict: d.review?.verdict,
         findings: findings(d.review?.findings),
         parseError: d.parseError,
+        ...(typeof d.agent === 'string' ? { agent: d.agent } : {}),
+      });
+    case 'review_merged':
+      return addItem(m, it, {
+        ...base,
+        kind: 'review',
+        attempt: 1,
+        verdict: d.verdict,
+        findings: findings(d.findings),
+        merge: typeof d.merge === 'string' ? d.merge : 'all-pass',
+        votes: Array.isArray(d.verdicts) ? (d.verdicts as ReviewVoteView[]) : [],
+        ...(typeof d.error === 'string' ? { error: d.error } : {}),
       });
     case 'awaiting_approval':
       return addItem(m, it, { ...base, kind: 'approval_wait', approval: d.kind });
@@ -232,6 +278,13 @@ export function applyEvents(model: TimelineModel, events: WireEvent[]): Timeline
   return events.reduce(applyEvent, model);
 }
 
+/** Why a guard failed, in words (D-149). */
+export const GUARD_LABEL: Record<string, string> = {
+  read_only: 'a read-only agent changed files',
+  agent_scope: 'the agent wrote outside its allow_write',
+  repro_lock: 'the fix changed the locked reproduction files',
+};
+
 /** All diff items, newest last. */
 export function latestDiff(model: TimelineModel): Extract<TimelineItem, { kind: 'diff' }> | undefined {
   for (let i = model.sections.length - 1; i >= 0; i--) {
@@ -263,6 +316,19 @@ export function relativePath(path: string, worktree?: string): string {
   if (root === '') return path;
   if (path === root) return '.';
   return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+}
+
+/**
+ * Free text (messages, details, tool inputs) with every `<worktree>/` prefix removed; the bare worktree path becomes `.`.
+ * Without a worktree the text is returned unchanged (B-073).
+ */
+export function relativeText(text: string, worktree?: string): string {
+  if (!worktree) return text;
+  const root = worktree.replace(/\/+$/, '');
+  if (root === '') return text;
+  // Match the worktree only as a whole path: `<root>/...` or `<root>` followed by a non-name character.
+  const re = new RegExp(`${root.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}(/|(?![\\w-]|\\.[\\w-]))`, 'g');
+  return text.replace(re, (_m, sep: string) => (sep === '/' ? '' : '.'));
 }
 
 export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, worktree?: string): TurnSummary {
@@ -303,8 +369,8 @@ export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, wo
 
 /* ---- Inspector data (B-017) ---- */
 
-export type InspectorTab = 'diff' | 'plan' | 'gates' | 'review' | 'logs';
-export const INSPECTOR_TABS: InspectorTab[] = ['diff', 'plan', 'gates', 'review', 'logs'];
+export type InspectorTab = 'diff' | 'plan' | 'gates' | 'review' | 'flow' | 'logs';
+export const INSPECTOR_TABS: InspectorTab[] = ['diff', 'plan', 'gates', 'review', 'flow', 'logs'];
 
 type GateItem = Extract<TimelineItem, { kind: 'gate' }>;
 type ReviewItem = Extract<TimelineItem, { kind: 'review' }>;
@@ -317,6 +383,23 @@ export function gateRounds(model: TimelineModel): { iteration: number; stages: G
     if (stages.length > 0) out.push({ iteration: s.iteration, stages });
   }
   return out;
+}
+
+/**
+ * B-067: the title of a review item. A merged review: `Merged review (majority): rev-a ✅, rev-b ❌, rev-c ⚠️ error`; one reviewer
+ * of a step with agents (or a step `agent`): `Review by rev-a (Codex)`; otherwise `Review by <who>` as before.
+ */
+export function reviewTitle(item: Pick<ReviewItem, 'agent' | 'merge' | 'votes'>, who: string): string {
+  if (item.merge !== undefined) {
+    const votes = (item.votes ?? []).map((v) => `${v.agent} ${v.verdict === 'pass' ? '✅' : v.verdict === 'fail' ? '❌' : '⚠️ error'}`);
+    return `Merged review (${item.merge})${votes.length ? `: ${votes.join(', ')}` : ''}`;
+  }
+  return item.agent ? `Review by ${item.agent} (${who})` : `Review by ${who}`;
+}
+
+/** B-068: the reviewers that reported a finding (`from rev-a, rev-b`), when known. */
+export function findingSources(f: Pick<FindingView, 'sources'>): string | undefined {
+  return f.sources && f.sources.length > 0 ? `from ${f.sources.join(', ')}` : undefined;
 }
 
 /** Reviews grouped by iteration, newest first. */
@@ -350,6 +433,7 @@ export function inspectorBadges(model: TimelineModel, plan: string | null): Reco
     plan: plan ? 1 : undefined,
     gates: gates > 0 ? gates : undefined,
     review: reviews.length > 0 ? reviews[0]!.review.findings.length : undefined,
+    flow: undefined,
     logs: undefined,
   };
 }
@@ -369,7 +453,7 @@ export function currentModel(model: TimelineModel): string | undefined {
 
 export type CompactSegment = { kind: 'item'; item: TimelineItem } | { kind: 'notes'; id: number; items: TimelineItem[] };
 
-const NOTE_KINDS = new Set<TimelineItem['kind']>(['info', 'state', 'restored', 'finding_check']);
+const NOTE_KINDS = new Set<TimelineItem['kind']>(['info', 'state', 'restored', 'repro_locked', 'finding_check']);
 
 /** Fold runs of low-signal notes (state changes, info lines) into one collapsible segment. */
 export function compactItems(items: TimelineItem[]): CompactSegment[] {

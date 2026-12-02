@@ -81,6 +81,67 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tasks ADD COLUMN forked_from TEXT;
   ALTER TABLE tasks ADD COLUMN fork_point TEXT;
   `,
+  // 6: flow engine (B-051): name of the flow the task runs; NULL = `standard`.
+  `
+  ALTER TABLE tasks ADD COLUMN flow TEXT;
+  `,
+  // 7: flow override (B-054): JSON of a full flow definition given at task creation (D-131); NULL = none.
+  `
+  ALTER TABLE tasks ADD COLUMN flow_def TEXT;
+  `,
+  // 8: cross-session events (B-057): one row per thing that concerns several tasks at once (kind
+  // `overlap` now; decisions B-058, handoffs B-060 later). task_ids = JSON array of task ids, sorted;
+  // payload = JSON (kind-specific); status open | resolved | dismissed; decision = JSON or NULL.
+  `
+  CREATE TABLE cross_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    task_ids    TEXT NOT NULL,
+    payload     TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open',
+    decision    TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+  );
+  CREATE INDEX cross_events_kind_status ON cross_events(kind, status, id);
+  CREATE INDEX cross_events_status ON cross_events(status, id);
+  `,
+  // 9: task dependencies (B-058): `task_id` does not start (or, once running, pauses at its next step boundary)
+  // until `depends_on` is PR_CREATED. kind `after` = only order; `stack` = also start the worktree from
+  // the last commit of `depends_on`'s branch.
+  `
+  CREATE TABLE task_deps (
+    task_id     TEXT NOT NULL,
+    depends_on  TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('after', 'stack')),
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (task_id, depends_on)
+  );
+  CREATE INDEX task_deps_depends_on ON task_deps(depends_on);
+  `,
+  // 10: coordinator (B-063): a task can have a parent (a coordinator task's children) and a kind
+  // (`session` = an ordinary task, `coordinator` = proposes work, never writes). `proposals` = what a
+  // coordinator suggests; nothing runs until the user approves (status open -> approved | rejected | failed).
+  `
+  ALTER TABLE tasks ADD COLUMN parent_task_id TEXT;
+  ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'session';
+  CREATE INDEX tasks_parent ON tasks(parent_task_id);
+  CREATE TABLE proposals (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    coordinator_task_id TEXT NOT NULL,
+    kind                TEXT NOT NULL CHECK (kind IN ('split', 'depends_on', 'stack', 'handoff', 'brief')),
+    payload             TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'rejected', 'failed')),
+    decision            TEXT,
+    created_at          TEXT NOT NULL,
+    decided_at          TEXT
+  );
+  CREATE INDEX proposals_task ON proposals(coordinator_task_id, id);
+  `,
+  // 11: token budget (B-072): per-task cap on input + output tokens over all runs; NULL = the skill's, then the settings'.
+  `
+  ALTER TABLE tasks ADD COLUMN budget_cap INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

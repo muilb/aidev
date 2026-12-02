@@ -95,7 +95,7 @@ Bất kỳ state nào ─────> STOPPED (Stop, hoặc Reject PR)
 - Một vòng = một lần IMPLEMENTING. Số vòng tối đa: giá trị của task, nếu không có thì `loop.max_iterations` trong `gates.yaml`, nếu không có thì mặc định trong Settings (ban đầu 5) (D-23, D-24).
 - **Vòng không thay đổi gì** (diff đã commit so với điểm bắt đầu rỗng) được tính là một vòng fail với finding `no changes were made`; gate và review bị bỏ qua, và aidev không bao giờ review hay tạo PR với diff rỗng (D-84).
 - Loop bị coi là kẹt (`stuck`) khi hai vòng fail liên tiếp có cùng tập findings (D-09).
-- Mỗi lúc chỉ chạy một task; task tạo thêm được xếp hàng FIFO (D-06).
+- Nhiều session chạy song song (D-124): tối đa `maxParallel` (mặc định 2) cùng lúc và tối đa `maxPerProject` (mặc định 1) mỗi project, đổi trong Settings; `providerConcurrency` giới hạn số lượt agent đồng thời theo vendor. Slot trống đi tới session đầu tiên trong hàng đợi có project còn chỗ. Gate `full` của cùng một project không chạy chồng nhau (D-122).
 - Mặc định chạy tự động hoàn toàn. Duyệt Plan và duyệt PR là tùy chọn theo từng task.
 
 ---
@@ -383,6 +383,8 @@ loop:
 | `gates.verdict.max_critical`, `max_major` | nguyên ≥ 0 | Mặc định 0 |
 | `gates.pre_pr.max_diff_lines` | nguyên ≥ 0 | Không có key = không giới hạn |
 | `loop.max_iterations` | nguyên > 0 | Giá trị của task ghi đè (D-23) |
+
+Mỗi gate còn nhận (B-044): `lock: <tên>` (khóa theo project giữa các session; gate `full` mặc định `project`, gate `quick` không khóa), `parallel: true` (các gate `parallel` liền nhau chạy đồng thời, kết quả giữ thứ tự khai báo) và `cache_inputs: [glob]`. Khóa cache = nội dung các file khớp glob + định nghĩa gate + `scriptHash` + `base_ref` và `changed_files` của ngữ cảnh; chỉ kết quả `pass` được cache (kết quả lấy lại có `cached: true`). `plan` và `review` **không** nằm trong khóa: gate đọc hai trường này từ `AIDEV_CONTEXT` không được khai `cache_inputs`.
 
 ### Hợp đồng của gate
 

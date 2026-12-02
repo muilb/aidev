@@ -185,3 +185,63 @@ describe('FallbackDecider stems', () => {
     expect((await d.chooseSkill({ taskDescription: 'improve error messages', options })).skill).toBe('implement-feature');
   });
 });
+
+describe('chooseFlow (B-054)', () => {
+  const flows = [
+    { name: 'standard', description: 'full' },
+    { name: 'quick', description: 'no plan' },
+  ];
+  it('FallbackDecider: the skill default, else standard', async () => {
+    const d = new FallbackDecider();
+    expect(await d.chooseFlow({ taskDescription: 't', options: flows })).toEqual({ flow: 'standard', source: 'fallback' });
+    expect(await d.chooseFlow({ taskDescription: 't', options: flows, defaultFlow: 'quick' })).toEqual({ flow: 'quick', source: 'fallback' });
+  });
+
+  const jev = (reply: unknown, opts: { ok?: boolean } = {}) => {
+    const m = mockFetch(reply, opts);
+    return { m, d: new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: m.fn, random: () => 0 }) };
+  };
+  it('JevDecider: a confident answer maps back to the flow (choice, like skills)', async () => {
+    const expected = shuffle(flows, () => 0);
+    const { m, d } = jev({ answer: 'opt2', confidence: 0.9 });
+    expect(await d.chooseFlow({ taskDescription: 'tiny typo', options: flows })).toEqual({ flow: expected[1]!.name, confidence: 0.9, source: 'jev' });
+    expect(m.calls[0]!.body.type).toBe('choice');
+    expect(m.calls[0]!.body.options.map((o: any) => o.text.split(':')[0])).toEqual(expected.map((o) => o.name));
+  });
+  it('JevDecider: below 0.8, an error or an unknown answer gives the default', async () => {
+    expect(await jev({ answer: 'opt1', confidence: 0.79 }).d.chooseFlow({ taskDescription: 't', options: flows, defaultFlow: 'quick' })).toEqual({ flow: 'quick', source: 'fallback' });
+    expect(await jev({ answer: 'opt1', confidence: 0.99 }, { ok: false }).d.chooseFlow({ taskDescription: 't', options: flows })).toEqual({ flow: 'standard', source: 'fallback' });
+    expect((await jev({ answer: 'zzz', confidence: 0.99 }).d.chooseFlow({ taskDescription: 't', options: flows })).source).toBe('fallback');
+  });
+  it('JevDecider: fewer than two flows is not worth a call', async () => {
+    const { m, d } = jev({ answer: 'opt1', confidence: 0.99 });
+    expect(await d.chooseFlow({ taskDescription: 't', options: [flows[0]!] })).toEqual({ flow: 'standard', source: 'fallback' });
+    expect(m.calls).toHaveLength(0);
+  });
+});
+
+describe('isSameFinding (B-068)', () => {
+  const a = { file: 'a.ts', line: 3, severity: 'major' as const, message: 'possible null dereference of user', source: 'rev-a' };
+  const b = { file: 'a.ts', line: 4, severity: 'critical' as const, message: 'user may be undefined here', source: 'rev-b' };
+
+  it('FallbackDecider keeps both', async () => {
+    expect(await new FallbackDecider().isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: false, source: 'fallback' });
+  });
+
+  it('Jev yes/no with confidence; both findings in the question', async () => {
+    const yes = mockFetch({ answer: 'yes', confidence: 0.9 });
+    expect(await new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: yes.fn }).isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: true, confidence: 0.9, source: 'jev' });
+    expect(yes.calls[0]!.body.type).toBe('yes_no');
+    expect(yes.calls[0]!.body.question).toContain('possible null dereference of user');
+    expect(yes.calls[0]!.body.question).toContain('user may be undefined here');
+    const no = mockFetch({ answer: 'no', confidence: 0.95 });
+    expect(await new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: no.fn }).isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: false, confidence: 0.95, source: 'jev' });
+  });
+
+  it('Jev below 0.8, an error or a malformed answer -> fallback (keep both)', async () => {
+    for (const [reply, opts] of [[{ answer: 'yes', confidence: 0.79 }, {}], [{ answer: 'yes', confidence: 0.9 }, { ok: false }], [{}, {}], [{ answer: 'yes', confidence: 0.9 }, { throws: true }]] as const) {
+      const m = mockFetch(reply, opts);
+      expect(await new JevDecider({ apiKey: 'k', url: 'https://h/p', fetch: m.fn }).isSameFinding({ taskDescription: 't', a, b })).toEqual({ same: false, source: 'fallback' });
+    }
+  });
+});

@@ -41,24 +41,59 @@ export function planPrompt(input: { task: string; skill?: Skill; feedback?: stri
     .join('\n\n');
 }
 
+/**
+ * What `repro` and `fix` steps are for (B-053). The step's own `prompt` (flow YAML) comes before this and may add the
+ * project's test conventions. `repro` must fail for the right reason; `fix` must leave the reproducing tests alone.
+ */
+function kindInstructions(kind: 'repro' | 'fix', reproFiles: readonly string[]): string {
+  if (kind === 'repro') {
+    return [
+      '## Reproduce the bug',
+      'Write an automated test that reproduces the bug described in the task. Only add or edit test files; do not change product code in this step.',
+      'The test must FAIL right now, for the reason the bug exists (not because of a typo, a missing import or a broken setup), and it should pass once the bug is fixed.',
+      'Do not weaken, skip or delete existing tests and do not edit .aidev/**.',
+    ].join('\n');
+  }
+  return [
+    '## Fix the bug',
+    reproFiles.length > 0
+      ? `A test that reproduces the bug already exists (${reproFiles.join(', ')}). Change the product code so that it passes and the rest of the suite still passes.`
+      : 'A test that reproduces the bug already exists in the working directory. Change the product code so that it passes and the rest of the suite still passes.',
+    'Do not modify, move, skip, weaken or delete the reproducing test(s), and do not edit .aidev/**.',
+  ].join('\n');
+}
+
 export function implementPrompt(input: {
   task: string;
-  plan: string;
+  /** Undefined: the flow has no plan step (B-052), so the prompt has no plan section. */
+  plan: string | undefined;
   iteration: number;
   skill?: Skill;
   findings: readonly Finding[];
   /** Free-text guidance from the user, given with a resume (B-020); first round after the resume only. */
   note?: string;
+  /** The flow step's own instructions (`prompt`, B-052). */
+  stepPrompt?: string;
+  /** `repro` / `fix` step of the `bugfix` flow (B-053); unset = an ordinary `implement` step. */
+  kind?: 'repro' | 'fix';
+  /** Test files the `repro` step(s) wrote; named in the `fix` prompt. */
+  reproFiles?: readonly string[];
 }): string {
   const fixing = input.findings.length > 0;
+  const hasPlan = input.plan !== undefined;
+  const stepInstructions = input.kind ? kindInstructions(input.kind, input.reproFiles ?? []) : '';
   return [
     phaseMarker('implement', input.iteration),
     input.skill?.implementPrompt ?? '',
     `## Task\n${input.task}`,
-    `## Plan\n${input.plan}`,
+    hasPlan ? `## Plan\n${input.plan}` : '',
+    input.stepPrompt?.trim() ? `## Step instructions\n${input.stepPrompt.trim()}` : '',
+    stepInstructions,
     fixing
       ? `## Fix these findings (round ${input.iteration})\n${formatFindings(input.findings)}\n\nAddress every finding. Do not weaken, skip or delete tests and do not edit .aidev/**.`
-      : 'Implement the plan in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.',
+      : stepInstructions
+        ? ''
+        : `${hasPlan ? 'Implement the plan' : 'Implement the task'} in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.`,
     input.note ? `## User guidance\nThe user added this guidance when resuming the task. Follow it together with the instructions above.\n${input.note}` : '',
     input.skill?.outputFormat ? `## Output format\n${input.skill.outputFormat}` : '',
   ]
@@ -66,12 +101,13 @@ export function implementPrompt(input: {
     .join('\n\n');
 }
 
-export function reviewPrompt(input: { task: string; plan: string; iteration: number; diff: string; skill?: Skill }): string {
+/** `plan` undefined: the flow has no plan step (B-052); the diff is reviewed against the task only. */
+export function reviewPrompt(input: { task: string; plan: string | undefined; iteration: number; diff: string; skill?: Skill }): string {
   return [
     phaseMarker('review', input.iteration),
-    'You are a strict code reviewer. Review the diff below against the task and plan.',
+    `You are a strict code reviewer. Review the diff below against the task${input.plan !== undefined ? ' and plan' : ''}.`,
     `## Task\n${input.task}`,
-    `## Plan\n${input.plan}`,
+    input.plan !== undefined ? `## Plan\n${input.plan}` : '',
     input.skill?.reviewCriteria ? `## Review criteria\n${input.skill.reviewCriteria}` : '',
     (() => {
       const fence = fenceFor(input.diff);
@@ -89,4 +125,56 @@ export function reviewRetryPrompt(input: { iteration: number; error: string }): 
     `Your previous reply could not be parsed (${input.error}).`,
     `Reply again with ONLY a JSON object matching this schema, no prose and no code fences:\n${REVIEW_JSON_SCHEMA}`,
   ].join('\n\n');
+}
+
+/** B-064: the reply a coordinator turn must give (each `payload` as checked by `parseProposalPayload`). */
+export const COORDINATE_JSON_SCHEMA =
+  '{"proposals":[{"kind":"split|depends_on|stack|brief","payload":{},"rationale":"why (optional)"}]}\n' +
+  'payload by kind:\n' +
+  '- split: {"tasks":[{"key":"a","description":"…","skill":"(optional)","flow":"(optional)","dependsOn":["other key of this split"]}]} (1–10 parts)\n' +
+  '- depends_on: {"taskId":"<session id>","dependsOn":"<session id>"} (the first waits for the second)\n' +
+  '- stack: {"taskId":"<session id that has not started>","on":"<session id>"}\n' +
+  '- brief: {"text":"a note for the user"}';
+
+/**
+ * B-064: one coordinator turn. `children` / `proposals` are short summaries (never transcripts), one line each.
+ * The coordinator only reads; everything it suggests waits for the user.
+ */
+export function coordinatePrompt(input: { epic: string; turn: number; maxTurns: number; children: string[]; proposals: string[] }): string {
+  return [
+    phaseMarker('coordinate', input.turn),
+    'You coordinate an epic that is split into sessions (each session is one task run by another agent). ' +
+      'You may read the repository, but you must NOT modify any file or run any command. ' +
+      'You never execute anything yourself: every proposal you make is shown to the user, who approves or rejects it.',
+    `## Epic\n${input.epic}`,
+    `## Turn\n${input.turn} of at most ${input.maxTurns}.`,
+    `## Sessions of this epic\n${input.children.length ? input.children.join('\n') : '(none yet: propose a split of the epic)'}`,
+    `## Proposals so far\n${input.proposals.length ? input.proposals.join('\n') : '(none)'}`,
+    'Do not repeat a proposal that is still open. Reply {"proposals":[]} when nothing needs to change.',
+    `Reply with ONLY a JSON object matching this schema, no prose:\n${COORDINATE_JSON_SCHEMA}`,
+  ].join('\n\n');
+}
+
+export function coordinateRetryPrompt(input: { turn: number; error: string }): string {
+  return [
+    phaseMarker('coordinate', input.turn),
+    `Your previous reply was not valid (${input.error}).`,
+    `Reply again with ONLY a JSON object matching this schema, no prose and no code fences:\n${COORDINATE_JSON_SCHEMA}`,
+  ].join('\n\n');
+}
+
+/** B-060: approved handoff findings of other sessions, applied once to the next implement prompt of a task. */
+export interface HandoffSection {
+  fromSeq: number | null;
+  findings: readonly Finding[];
+}
+
+/** Adds the "Findings from session #N" sections to an implement prompt (before nothing else: appended at the end). */
+export function withHandoffs(prompt: string, handoffs: readonly HandoffSection[]): string {
+  if (handoffs.length === 0) return prompt;
+  const sections = handoffs.map(
+    (h) =>
+      `## Findings from session #${h.fromSeq ?? '?'}\nThe reviewer of another session of this project (session #${h.fromSeq ?? '?'}) reported these findings in files you also changed. The user approved passing them to you. Address those that apply to your change.\n${formatFindings(h.findings)}`,
+  );
+  return [prompt, ...sections].join('\n\n');
 }

@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HookCallback, HookJSONOutput, Options, PreToolUseHookInput, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeProvider, isBlockedToolCall, phaseMarker, REVIEW_OUTPUT_SCHEMA, type AgentEvent } from '../../src/index.js';
+import type { HookCallback, HookJSONOutput, Options, PostToolUseHookInput, PreToolUseHookInput, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { ClaudeProvider, EDIT_FEEDBACK_MAX_CHARS, formatEditFeedback, isBlockedToolCall, phaseMarker, REVIEW_OUTPUT_SCHEMA, type AgentEvent, type AgentRunInput, type EditFeedback } from '../../src/index.js';
 import * as fx from './claudeFixtures.js';
 
 type Script = (options: Options) => AsyncGenerator<SDKMessage, void>;
@@ -220,6 +220,63 @@ describe('ClaudeProvider options', () => {
     await run({ prompt: `${phaseMarker('implement', 1)}\nDo it` });
     expect(sdk.calls[1]!.options.tools).toContain('Bash');
     expect(sdk.calls[1]!.options.disallowedTools).toBeUndefined();
+  });
+
+  it('coordinate phase (B-064): the plan tool set, no shell, no write tools, no edit hook', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', '{"proposals":[]}');
+    };
+    await collect(new ClaudeProvider().run({ cwd: wt, prompt: `${phaseMarker('coordinate', 2)}\nCoordinate`, signal: new AbortController().signal, onEdit: async () => [] }));
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.allowedTools).toEqual(o.tools);
+    expect(o.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'NotebookEdit', 'Bash', 'PowerShell']));
+    expect(o.hooks?.PostToolUse).toBeUndefined();
+    expect(o.outputFormat).toBeUndefined();
+  });
+
+  it('bash: false removes the shell tools from the implement turn (B-035)', async () => {
+    sdk.script = async function* (o) {
+      const r = await callPreToolUse(o, 'Bash', { command: 'ls' }, 'b1');
+      yield fx.assistant('s', [{ type: 'text', text: String(decision(r)) }]);
+      yield fx.success('s', 'done');
+    };
+    const events = await collect(
+      new ClaudeProvider({ tools: ['Read', 'Write', 'Edit', 'Bash', 'PowerShell'] }).run({ cwd: wt, prompt: `${phaseMarker('implement', 1)}\nDo it`, signal: new AbortController().signal, bash: false }),
+    );
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Write', 'Edit']);
+    expect(o.allowedTools).toEqual(o.tools);
+    expect(o.disallowedTools).toEqual(['Bash', 'PowerShell', 'Monitor']);
+    // G0 denies them too (defense in depth)
+    expect(events).toContainEqual({ type: 'message', text: 'deny' });
+    expect(events.filter(isBlockedToolCall)[0]).toMatchObject({ input: { rule: 'denylist', ruleId: 'shell-disabled' } });
+  });
+
+  it('writeScopes reach G0: writes outside are denied with rule write_scope (B-035)', async () => {
+    const decisions: Record<string, string | undefined> = {};
+    sdk.script = async function* (o) {
+      const calls: [string, string, unknown][] = [
+        ['w1', 'Write', { file_path: 'src/a.ts', content: 'x' }],
+        ['w2', 'Write', { file_path: 'docs/a.md', content: 'x' }],
+        ['w3', 'Write', { file_path: '.aidev/x', content: 'x' }],
+        ['w4', 'Bash', { command: 'echo x > src/a.ts' }],
+      ];
+      yield fx.assistant('s', calls.map(([id, name, input]) => ({ type: 'tool_use' as const, id, name, input: input as Record<string, unknown> })));
+      for (const [id, name, input] of calls) {
+        const r = await callPreToolUse(o, name, input, id);
+        decisions[id] = decision(r);
+        yield fx.toolResult('s', id, decision(r) === 'deny', 'x');
+      }
+      yield fx.success('s', 'done');
+    };
+    const events = await collect(
+      new ClaudeProvider().run({ cwd: wt, prompt: `${phaseMarker('implement', 1)}\nDo it`, signal: new AbortController().signal, writeScopes: [['docs/**', '.aidev/**']] }),
+    );
+    expect(decisions).toEqual({ w1: 'deny', w2: undefined, w3: 'deny', w4: 'deny' });
+    expect(events.filter(isBlockedToolCall).map((e) => (e.input as { rule: string }).rule)).toEqual(['write_scope', 'protected_path', 'write_scope']);
+    expect(events.filter((e) => e.type === 'file_change')).toEqual([{ type: 'file_change', path: 'docs/a.md' }]);
+    expect(sdk.calls[0]!.options.disallowedTools).toBeUndefined();
   });
 
   it('review phase: read-only tools, structured output, fresh session, G0 attached', async () => {
@@ -481,5 +538,116 @@ describe('ClaudeProvider errors', () => {
       yield fx.assistant('s', [{ type: 'text', text: 'hi' }]);
     };
     expect((await run()).at(-1)).toEqual({ type: 'error', message: 'claude: session ended without a result' });
+  });
+});
+
+describe('ClaudeProvider fast feedback (B-048)', () => {
+  /** Call the PostToolUse hooks the way the CLI does after a tool succeeded; returns the last non-empty output. */
+  async function callPostToolUse(options: Options, tool_name: string, tool_input: unknown, id: string): Promise<HookJSONOutput> {
+    let out: HookJSONOutput = {};
+    for (const m of options.hooks?.PostToolUse ?? []) {
+      if (m.matcher !== undefined && !new RegExp(`^(?:${m.matcher})$`).test(tool_name)) continue;
+      for (const h of m.hooks as HookCallback[]) {
+        const input: PostToolUseHookInput = {
+          hook_event_name: 'PostToolUse',
+          session_id: 'sess-1',
+          transcript_path: '/tmp/t.jsonl',
+          cwd: options.cwd!,
+          tool_name,
+          tool_input,
+          tool_response: { ok: true },
+          tool_use_id: id,
+        };
+        const r = await h(input, id, { signal: new AbortController().signal });
+        if (Object.keys(r).length) out = r;
+      }
+    }
+    return out;
+  }
+  const hookContext = (o: HookJSONOutput) => (o as { hookSpecificOutput?: { hookEventName?: string; additionalContext?: string } }).hookSpecificOutput;
+
+  function runWith(onEdit: AgentRunInput['onEdit'], prompt = `${phaseMarker('implement', 1)}\nDo it`) {
+    return collect(new ClaudeProvider().run({ cwd: wt, prompt, signal: new AbortController().signal, onEdit }));
+  }
+
+  it('after Edit a.ts the hook calls onEdit and gives the finding to the model as additionalContext', async () => {
+    const calls: string[] = [];
+    const onEdit = async (file: string): Promise<EditFeedback[]> => {
+      calls.push(file);
+      return [
+        {
+          gate: 'tsc',
+          status: 'fail',
+          summary: '1 type error',
+          findings: [{ file: 'a.ts', line: 3, severity: 'major', message: "Type 'string' is not assignable to type 'number'. key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }],
+        },
+        { gate: 'fmt', status: 'pass', summary: 'ok', findings: [] },
+      ];
+    };
+    let hookOut: HookJSONOutput = {};
+    let readOut: HookJSONOutput = { continue: true };
+    sdk.script = async function* (o) {
+      yield fx.init('s', o.cwd!);
+      yield fx.assistant('s', [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: join(wt, 'a.ts'), old_string: 'a', new_string: 'b' } }]);
+      hookOut = await callPostToolUse(o, 'Edit', { file_path: join(wt, 'a.ts'), old_string: 'a', new_string: 'b' }, 't1');
+      readOut = await callPostToolUse(o, 'Read', { file_path: join(wt, 'a.ts') }, 't2');
+      yield fx.toolResult('s', 't1');
+      yield fx.success('s', 'ok');
+    };
+    const events = await runWith(onEdit);
+    expect(events.at(-1)).toEqual({ type: 'done', sessionId: 's', finalText: 'ok' });
+    expect(calls).toEqual(['a.ts']);
+    const o = sdk.calls[0]!.options;
+    expect(o.hooks?.PostToolUse).toHaveLength(1);
+    expect(o.hooks!.PostToolUse![0]!.onFailure).toBe('continue');
+    const out = hookContext(hookOut);
+    expect(out?.hookEventName).toBe('PostToolUse');
+    expect(out?.additionalContext).toContain('a.ts:3');
+    expect(out?.additionalContext).toContain("Type 'string' is not assignable");
+    expect(out?.additionalContext).toContain('gate tsc: fail');
+    expect(out?.additionalContext).not.toContain('gate fmt');
+    expect(out?.additionalContext).not.toContain('AAAAAAAAAAAAAAAAAAAA');
+    expect(readOut).toEqual({});
+  });
+
+  it('a failing onEdit does not fail the turn and adds nothing; an all-pass result adds nothing', async () => {
+    let failOut: HookJSONOutput = { continue: true };
+    let passOut: HookJSONOutput = { continue: true };
+    sdk.script = async function* (o) {
+      yield fx.init('s', o.cwd!);
+      failOut = await callPostToolUse(o, 'Write', { file_path: 'src/x.ts', content: 'x' }, 't1');
+      passOut = await callPostToolUse(o, 'MultiEdit', { file_path: 'src/y.ts', edits: [] }, 't2');
+      yield fx.success('s', 'ok');
+    };
+    let n = 0;
+    const events = await runWith(async () => {
+      if (n++ === 0) throw new Error('boom');
+      return [{ gate: 'lint', status: 'pass', summary: 'ok', findings: [] }];
+    });
+    expect(events.at(-1)).toEqual({ type: 'done', sessionId: 's', finalText: 'ok' });
+    expect(failOut).toEqual({});
+    expect(passOut).toEqual({});
+    expect(n).toBe(2);
+  });
+
+  it('no PostToolUse hook without onEdit or in a read-only phase', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', 'ok');
+    };
+    await run();
+    await runWith(async () => [], `${phaseMarker('plan', 0)}\nPlan`);
+    expect(sdk.calls[0]!.options.hooks?.PostToolUse).toBeUndefined();
+    expect(sdk.calls[1]!.options.hooks?.PostToolUse).toBeUndefined();
+  });
+
+  it('formatEditFeedback: only failing gates, capped at ~2 KB', () => {
+    expect(formatEditFeedback('a.ts', [{ gate: 'g', status: 'timeout', summary: 'skipped', findings: [] }])).toBeUndefined();
+    const many = Array.from({ length: 50 }, (_, i) => ({ file: 'a.ts', line: i + 1, severity: 'minor' as const, message: 'x'.repeat(500) }));
+    const text = formatEditFeedback('a.ts', [
+      { gate: 'a', status: 'fail', summary: 's', findings: many },
+      { gate: 'b', status: 'env_error', summary: 'y'.repeat(5000), findings: many },
+    ])!;
+    expect(text.length).toBeLessThanOrEqual(EDIT_FEEDBACK_MAX_CHARS);
+    expect(text).toContain('gate a: fail (50 findings)');
   });
 });

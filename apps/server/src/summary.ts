@@ -1,4 +1,5 @@
 /** Task summary derived purely from the audit events of one task (B-015). */
+import { gateStepStage, type FlowDefinition } from '@aidev/core';
 
 export interface SummaryEvent {
   type: string;
@@ -35,7 +36,45 @@ export interface TaskSummary {
   diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
 }
 
-const STEP_KEYS: StepKey[] = ['plan', 'approval', 'implement', 'gates', 'review', 'pr'];
+export const STEP_KEYS: StepKey[] = ['plan', 'approval', 'implement', 'gates', 'review', 'pr'];
+
+/**
+ * B-055: the stepper entries of a flow. Each flow step maps to one of the six display keys (plan gate -> plan, g1/g2 -> gates,
+ * verdict/diff-size -> review, PR approval -> pr) and a key appears once, at its first position. `standard` gives exactly
+ * the six fixed entries (D-121b).
+ */
+export function flowStepKeys(flow: Pick<FlowDefinition, 'steps'>): StepKey[] {
+  const keys: StepKey[] = [];
+  for (const s of flow.steps) {
+    let key: StepKey;
+    switch (s.kind) {
+      case 'plan':
+        key = 'plan';
+        break;
+      case 'approval':
+        key = s.point === 'plan' ? 'approval' : 'pr';
+        break;
+      case 'implement':
+        key = 'implement';
+        break;
+      case 'gate': {
+        const stage = gateStepStage(s);
+        key = stage === 'plan' ? 'plan' : stage === 'g1' || stage === 'g2' ? 'gates' : 'review';
+        break;
+      }
+      case 'review':
+        key = 'review';
+        break;
+      case 'pr':
+        key = 'pr';
+        break;
+      default:
+        continue;
+    }
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
 const TERMINAL = new Set(['PR_CREATED', 'STOPPED', 'FAILED']);
 
 /** Which step a (non-terminal) state belongs to. */
@@ -64,7 +103,48 @@ function countPatch(patch: string): { additions: number; deletions: number } {
   return { additions, deletions };
 }
 
-export function buildSummary(events: SummaryEvent[]): TaskSummary {
+/**
+ * Stepper from the state alone: everything before the current position is done, everything after is pending.
+ * `lastActive` is the last non-terminal state (only used when `state` is terminal: it is the step that failed).
+ */
+export function stepsFor(state: string, lastActive: string, approvePlan: boolean, iteration: number, stepKeys: StepKey[] = STEP_KEYS): SummaryStep[] {
+  const terminal = TERMINAL.has(state);
+  let pos: number;
+  if (state === 'PR_CREATED') pos = stepKeys.length;
+  else {
+    const key = STATE_STEP[terminal ? lastActive : state];
+    pos = key ? stepKeys.indexOf(key) : -1;
+  }
+  return stepKeys.map((key, i) => {
+    let status: StepStatus;
+    if (i < pos) status = 'done';
+    else if (i > pos) status = 'pending';
+    else if (terminal) status = 'failed'; // the step the task ended in (FAILED or STOPPED)
+    else status = key === 'approval' || state === 'AWAITING_PR_APPROVAL' ? 'waiting' : 'running';
+    if (key === 'approval' && !approvePlan) status = 'skipped';
+    const hasIter = key === 'implement' || key === 'gates' || key === 'review';
+    return { key, status, iteration: hasIter && status !== 'pending' && iteration > 0 ? iteration : null };
+  });
+}
+
+/**
+ * B-030: best guess of `lastActive` for a FAILED/STOPPED task without reading its audit log (the list must stay cheap).
+ * Exact for every non-terminal state; for terminal ones it is inferred from the plan, the round counter and `endReason`.
+ * `stepKeys`: the stepper of the task's flow (`flowStepKeys`); default the six fixed steps of `standard`.
+ */
+export function guessLastActive(t: { state: string; plan: string | null; iteration: number; endReason: string | null }, stepKeys: StepKey[] = STEP_KEYS): string {
+  if (!TERMINAL.has(t.state)) return t.state;
+  if (t.endReason === 'pr_error' || t.endReason === 'pr_rejected') return 'AWAITING_PR_APPROVAL';
+  // No plan yet means PLANNING only for a flow that has a plan step (B-052: quick/docs go straight to IMPLEMENTING).
+  if (t.plan === null && stepKeys.includes('plan')) return 'PLANNING';
+  if (t.iteration === 0) return 'IMPLEMENTING';
+  if (t.endReason === 'gate_env_error') return 'G1';
+  if (t.endReason === 'max_iterations' || t.endReason === 'stuck' || t.endReason === 'review_parse_error' || t.endReason === 'model_unavailable') return 'REVIEWING';
+  return 'IMPLEMENTING';
+}
+
+/** `stepKeys`: the stepper of the task's flow (`flowStepKeys`); default the six fixed steps of `standard`. */
+export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_KEYS): TaskSummary {
   let approvePlan = true;
   let state = 'CREATED';
   let lastActive = 'CREATED';
@@ -132,24 +212,7 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
     }
   }
 
-  // ---- steps: everything before the current position is done, everything after is pending.
-  const terminal = TERMINAL.has(state);
-  let pos: number;
-  if (state === 'PR_CREATED') pos = STEP_KEYS.length;
-  else {
-    const key = STATE_STEP[terminal ? lastActive : state];
-    pos = key ? STEP_KEYS.indexOf(key) : -1;
-  }
-  const steps: SummaryStep[] = STEP_KEYS.map((key, i) => {
-    let status: StepStatus;
-    if (i < pos) status = 'done';
-    else if (i > pos) status = 'pending';
-    else if (terminal) status = 'failed'; // the step the task ended in (FAILED or STOPPED)
-    else status = key === 'approval' || state === 'AWAITING_PR_APPROVAL' ? 'waiting' : 'running';
-    if (key === 'approval' && !approvePlan) status = 'skipped';
-    const hasIter = key === 'implement' || key === 'gates' || key === 'review';
-    return { key, status, iteration: hasIter && status !== 'pending' && iteration > 0 ? iteration : null };
-  });
+  const steps = stepsFor(state, lastActive, approvePlan, iteration, stepKeys);
 
   // ---- tokens
   const sum = (role: Role): Tokens =>
@@ -164,4 +227,15 @@ export function buildSummary(events: SummaryEvent[]): TaskSummary {
   };
 
   return { state, iterations: finishedIterations ?? iteration, steps, tokens: { byTurn, byRole, total }, diff };
+}
+
+/**
+ * B-064: one-line summary of a child session for its coordinator's prompt, from the same audit-derived summary as `/summary`
+ * (stepper of the fixed six steps, tokens, last diff); never a transcript.
+ */
+export function childStepSummary(audit: { list(filter: { taskId: string; limit?: number }): SummaryEvent[] }, task: { id: string }): string {
+  const s = buildSummary(audit.list({ taskId: task.id, limit: 1_000_000 }));
+  const steps = s.steps.map((st) => `${st.key}:${st.status}`).join(',');
+  const tokens = s.tokens.total.inputTokens + s.tokens.total.outputTokens;
+  return `steps=${steps} tokens=${tokens}${s.diff ? ` diff=${s.diff.files}files/${s.diff.linesChanged}lines` : ''}`;
 }

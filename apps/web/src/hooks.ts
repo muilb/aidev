@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { api } from './lib/api';
+import { isBoardEvent } from './lib/board';
 import { shouldReconnectStream } from './lib/streamReconnect';
 import { applyEvents, emptyTimeline, type TimelineModel } from './lib/timeline';
 import type { WireEvent } from './lib/types';
@@ -43,8 +44,44 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []): Loadable
   return { data, error, loading, reload };
 }
 
-/** Calls `onChange` (debounced) whenever the server reports a task list change. */
-export function useTaskListEvents(onChange: () => void): void {
+/**
+ * Calls `onChange` (debounced) whenever the server reports a task list change.
+ * `slots_changed` (D-124, no taskId) goes to `onSlots` when given (the sidebar updates its box without reloading anything);
+ * without `onSlots` it counts as a list change like before.
+ */
+export function useTaskListEvents(onChange: () => void, onSlots?: (ev: unknown) => void): void {
+  const cb = useRef(onChange);
+  cb.current = onChange;
+  const slotsCb = useRef(onSlots);
+  slotsCb.current = onSlots;
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/events');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    es.onmessage = (m) => {
+      let ev: { type: string };
+      try {
+        ev = JSON.parse(m.data) as { type: string };
+      } catch {
+        return;
+      }
+      if (ev.type === 'hello') return;
+      if (ev.type === 'slots_changed' && slotsCb.current) {
+        slotsCb.current(ev);
+        return;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => cb.current(), 150);
+    };
+    return () => {
+      clearTimeout(timer);
+      es.close();
+    };
+  }, []);
+}
+
+/** Calls `onChange` (debounced) when the global stream reports something the Live board shows (B-062). */
+export function useBoardEvents(onChange: () => void): void {
   const cb = useRef(onChange);
   cb.current = onChange;
   useEffect(() => {
@@ -52,11 +89,13 @@ export function useTaskListEvents(onChange: () => void): void {
     const es = new EventSource('/api/events');
     let timer: ReturnType<typeof setTimeout> | undefined;
     es.onmessage = (m) => {
+      let ev: { type?: string };
       try {
-        if ((JSON.parse(m.data) as { type: string }).type === 'hello') return;
+        ev = JSON.parse(m.data) as { type?: string };
       } catch {
         return;
       }
+      if (!isBoardEvent(ev)) return;
       clearTimeout(timer);
       timer = setTimeout(() => cb.current(), 150);
     };

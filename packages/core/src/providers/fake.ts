@@ -41,6 +41,9 @@ export interface FakeCall {
   sessionId?: string;
   model?: string;
   effort?: string;
+  /** `AgentRunInput.writeScopes` / `bash` as passed (B-035). */
+  writeScopes?: string[][];
+  bash?: boolean;
 }
 
 export type FakeScriptFn = (call: FakeCall) => FakeTurn | Promise<FakeTurn>;
@@ -51,7 +54,7 @@ export interface FakeProviderOptions {
    * Turns per phase. An array is consumed one turn per call; the last turn repeats once exhausted.
    * Used when the prompt has a phase marker for which a script exists.
    */
-  phases?: Partial<Record<AgentPhase, FakeTurn | FakeTurn[]>>;
+  phases?: Partial<Record<AgentPhase, FakeTurn | FakeTurn[] | FakeScriptFn>>;
   /**
    * Fallback (array: per call, last repeats) or full control (function: called for every call,
    * takes precedence over `phases`).
@@ -114,6 +117,8 @@ export class FakeProvider implements AgentProvider {
       sessionId: input.sessionId,
       model: input.model,
       effort: input.effort,
+      ...(input.writeScopes ? { writeScopes: input.writeScopes } : {}),
+      ...(input.bash !== undefined ? { bash: input.bash } : {}),
     };
     this.calls.push(call);
 
@@ -182,6 +187,7 @@ export class FakeProvider implements AgentProvider {
     if (typeof script === 'function') return script(call);
     if (call.phase && phases?.[call.phase] !== undefined) {
       const p = phases[call.phase]!;
+      if (typeof p === 'function') return p(call);
       return (Array.isArray(p) ? pick(p, call.phaseIndex) : p) ?? {};
     }
     if (Array.isArray(script)) return pick(script, call.index) ?? {};
@@ -200,6 +206,40 @@ export function reviewJson(
   });
 }
 
+/** B-064: an epic containing this marker makes the fake coordinator reply with invalid proposals (and again on the retry). */
+export const FAKE_INVALID_PROPOSALS = '[fake:invalid-proposals]';
+
+/** Build a coordinator reply (`{proposals: [...]}`, B-064). */
+export function coordinateJson(proposals: { kind: string; payload: unknown; rationale?: string }[]): string {
+  return JSON.stringify({ proposals });
+}
+
+/**
+ * B-064: the fake coordinator. Turn 1 proposes two `split`s (an API part with a UI part after it; a docs part); later turns
+ * propose nothing. With FAKE_INVALID_PROPOSALS in the epic every reply (the retry too) is invalid. Writes nothing.
+ */
+export function fakeCoordinator(): FakeScriptFn {
+  let invalid = false;
+  return (call) => {
+    if (call.prompt.includes(FAKE_INVALID_PROPOSALS)) invalid = true;
+    const usage = { inputTokens: 200, outputTokens: 60 };
+    if (invalid) return { usage, finalText: coordinateJson([{ kind: 'split', payload: { tasks: [{ key: 'a', description: 'x', dependsOn: ['missing'] }] } }]) };
+    if ((call.iteration ?? 1) > 1) return { usage, finalText: coordinateJson([]) };
+    return {
+      events: [{ type: 'message', text: 'Reading the repository and the epic…' }],
+      usage,
+      finalText: coordinateJson([
+        {
+          kind: 'split',
+          payload: { tasks: [{ key: 'api', description: 'Add the API endpoint of the epic' }, { key: 'ui', description: 'Add the UI for the new endpoint', dependsOn: ['api'] }] },
+          rationale: 'The UI needs the endpoint first.',
+        },
+        { kind: 'split', payload: { tasks: [{ key: 'docs', description: 'Document the new feature' }] }, rationale: 'Docs can go in parallel.' },
+      ]),
+    };
+  };
+}
+
 export interface FakeScenarioOptions {
   /** Per-event delay so a UI can watch the stream (ms). Default 0. */
   delayMs?: number;
@@ -207,12 +247,71 @@ export interface FakeScenarioOptions {
   writeFiles?: boolean;
 }
 
+export type FakeScenarioName = 'pass' | 'fix-then-pass' | 'bugfix' | 'bugfix-retry';
+
+/** Test written by the `bugfix` scenarios (CommonJS so it runs under `node --test` whatever the repo's module type). */
+const BUGFIX_TEST_FILE = 'test/greeting.test.cjs';
+const bugfixTest = (failing: boolean): string =>
+  failing
+    ? [
+        "const test = require('node:test');",
+        "const assert = require('node:assert');",
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "test('src/greeting.txt says hello', () => {",
+        "  assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'src', 'greeting.txt'), 'utf8'), 'hello\\n');",
+        '});',
+        '',
+      ].join('\n')
+    : ["const test = require('node:test');", "test('placeholder that does not reproduce anything', () => {});", ''].join('\n');
+
+/** `bugfix` flow turns (B-053): repro writes a failing test (`retry`: a passing one first), fix writes the file it checks. */
+function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProviderOptions {
+  const writeFiles = opts.writeFiles ?? true;
+  let repro = 0;
+  const coordinate = fakeCoordinator();
+  const script: FakeScriptFn = (call): FakeTurn | Promise<FakeTurn> => {
+    if (call.phase === 'coordinate') return coordinate(call);
+    if (call.phase === 'review') return { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };
+    if (call.phase === 'plan') return { usage: { inputTokens: 120, outputTokens: 40 }, finalText: '1. Reproduce\n2. Fix' };
+    if (call.prompt.includes('## Reproduce the bug')) {
+      repro++;
+      const failing = !retry || repro > 1;
+      return {
+        events: [
+          { type: 'message', text: `Writing a ${failing ? 'failing' : 'passing (wrong)'} reproduction test (try ${repro})…` },
+          { type: 'tool_call', name: 'Write', input: { file_path: BUGFIX_TEST_FILE } },
+        ],
+        files: writeFiles ? { [BUGFIX_TEST_FILE]: bugfixTest(failing) } : undefined,
+        usage: { inputTokens: 300, outputTokens: 120 },
+        finalText: `Reproduction test written (try ${repro}).`,
+      };
+    }
+    return {
+      events: [
+        { type: 'message', text: 'Fixing the bug…' },
+        { type: 'tool_call', name: 'Write', input: { file_path: 'src/greeting.txt' } },
+      ],
+      files: writeFiles ? { 'src/greeting.txt': 'hello\n' } : undefined,
+      usage: { inputTokens: 300, outputTokens: 150 },
+      finalText: 'Bug fixed.',
+    };
+  };
+  return { delayMs: opts.delayMs, script };
+}
+
 /**
  * Ready-made whole-task scripts for one FakeProvider used as both implementer and reviewer:
  *  - 'pass':           plan → implement (writes a file) → review pass
  *  - 'fix-then-pass':  review fails with a major finding once, the fix round passes
+ *  - 'bugfix':         for the `bugfix` flow: repro adds a failing test (test/greeting.test.cjs), fix writes
+ *                      src/greeting.txt so it passes, review pass
+ *  - 'bugfix-retry':   like 'bugfix', but the first repro test passes (not a reproduction): must-fail sends the task
+ *                      back to repro
+ * Every scenario answers the `coordinate` phase with `fakeCoordinator()` (B-064).
  */
-export function fakeScenario(name: 'pass' | 'fix-then-pass', opts: FakeScenarioOptions = {}): FakeProviderOptions {
+export function fakeScenario(name: FakeScenarioName, opts: FakeScenarioOptions = {}): FakeProviderOptions {
+  if (name === 'bugfix' || name === 'bugfix-retry') return bugfixScenario(name === 'bugfix-retry', opts);
   const writeFiles = opts.writeFiles ?? true;
   const plan: FakeTurn = {
     events: [{ type: 'message', text: 'Reading the repository…' }],
@@ -230,12 +329,13 @@ export function fakeScenario(name: 'pass' | 'fix-then-pass', opts: FakeScenarioO
   });
   const reviewPass: FakeTurn = { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };
   if (name === 'pass') {
-    return { delayMs: opts.delayMs, phases: { plan, implement: implement(1, 'hello\n'), review: reviewPass } };
+    return { delayMs: opts.delayMs, phases: { plan, implement: implement(1, 'hello\n'), review: reviewPass, coordinate: fakeCoordinator() } };
   }
   return {
     delayMs: opts.delayMs,
     phases: {
       plan,
+      coordinate: fakeCoordinator(),
       implement: [implement(1, 'helo\n'), implement(2, 'hello\n')],
       review: [
         {

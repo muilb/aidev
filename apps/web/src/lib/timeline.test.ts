@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseDiff } from './diff';
 import { agentName, errorHint, KNOWN_REASONS, formatDuration, outcomeLabel, plural, localInputToEndIso, localInputToIso, reasonLabel, stateTone, summarizeToolInput } from './format';
-import { applyEvent, applyEvents, compactItems, currentModel, emptyTimeline, gateRounds, inspectorBadges, latestDiff, relativePath, reviewRounds, summarizeTurn, tabForItem } from './timeline';
+import { applyEvent, applyEvents, compactItems, currentModel, emptyTimeline, gateRounds, inspectorBadges, findingSources, latestDiff, relativePath, reviewRounds, reviewTitle, summarizeTurn, tabForItem } from './timeline';
 import type { WireEvent } from './types';
 
 let n = 0;
@@ -55,6 +55,32 @@ describe('timeline reducer', () => {
     expect(items[0]).toMatchObject({ kind: 'gate', status: 'fail' });
     expect(items[1]).toMatchObject({ kind: 'review', verdict: 'fail' });
     expect(latestDiff(m)).toMatchObject({ patch: '+a', linesChanged: 1 });
+  });
+
+  it('several reviewers (B-067/B-068): each vote, then the merged review with the sources of each finding', () => {
+    n = 0;
+    const dup = { file: 'a.ts', line: 1, severity: 'critical', message: 'sql injection', source: 'codex-rev', sources: ['codex-rev', 'rev-b'] };
+    const m = applyEvents(emptyTimeline, [
+      ev('review', { iteration: 1, attempt: 1, providerId: 'codex', agent: 'codex-rev', vote: true, review: { verdict: 'fail', findings: [{ ...dup, sources: undefined }] } }),
+      ev('review', { iteration: 1, attempt: 1, providerId: 'claude', agent: 'rev-b', vote: true, review: { verdict: 'fail', findings: [{ ...dup, source: 'rev-b', sources: undefined }] } }),
+      ev('review_merged', {
+        iteration: 1,
+        step: 'review',
+        merge: 'majority',
+        verdicts: [{ agent: 'codex-rev', verdict: 'fail' }, { agent: 'rev-b', verdict: 'fail' }, { agent: 'rev-c', verdict: 'error', error: 'agent_error: quota' }],
+        verdict: 'fail',
+        findings: [dup],
+      }),
+    ]);
+    const reviews = reviewRounds(m).map((r) => r.review);
+    expect(reviews).toHaveLength(3);
+    const merged = reviews[0]!;
+    expect(merged).toMatchObject({ kind: 'review', merge: 'majority', verdict: 'fail', findings: [dup] });
+    expect(reviewTitle(merged, 'Codex')).toBe('Merged review (majority): codex-rev ❌, rev-b ❌, rev-c ⚠️ error');
+    expect(reviewTitle(reviews[2]!, 'Codex')).toBe('Review by codex-rev (Codex)');
+    expect(reviewTitle({}, 'Codex')).toBe('Review by Codex');
+    expect(findingSources(merged.findings[0]!)).toBe('from codex-rev, rev-b');
+    expect(findingSources({})).toBeUndefined();
   });
 });
 

@@ -92,6 +92,68 @@ export async function git(cwd: string, args: string[], opts: ExecOptions = {}): 
   return r.stdout;
 }
 
+/**
+ * Retry policy for git commands that fail because another git process holds a lock file
+ * (`index.lock`, a ref `.lock`, `config.lock`) — B-027. Delay n = min(maxDelayMs, baseDelayMs·2^(n-1)),
+ * scaled by a random factor in [0.5, 1) so concurrent callers spread out.
+ */
+export interface GitLockRetryPolicy {
+  /** Total attempts including the first (≥ 1). */
+  attempts: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  /** No retry starts once this much time (ms) has passed since the first attempt. */
+  totalMs: number;
+}
+
+export const DEFAULT_GIT_LOCK_RETRY: GitLockRetryPolicy = { attempts: 6, baseDelayMs: 50, maxDelayMs: 1_000, totalMs: 5_000 };
+
+const LOCK_ERROR = /Unable to create '[^'\n]*\.lock'|\.lock': File exists|could not lock config file/i;
+
+/** True for a {@link GitError} caused by a lock file held by another git process (transient). */
+export function isGitLockError(e: unknown): boolean {
+  return e instanceof GitError && e.result.code !== 124 && LOCK_ERROR.test(e.result.stderr);
+}
+
+export interface GitLockRetryOptions {
+  policy?: GitLockRetryPolicy;
+  signal?: AbortSignal;
+  /** Called before each retry (tests, logging). */
+  onRetry?: (info: { attempt: number; delayMs: number; error: GitError }) => void;
+}
+
+/** Run `fn(attempt)` and retry it with backoff while it throws a lock error ({@link isGitLockError}); any other error is thrown at once. */
+export async function retryOnGitLock<T>(fn: (attempt: number) => Promise<T>, opts: GitLockRetryOptions = {}): Promise<T> {
+  const policy = opts.policy ?? DEFAULT_GIT_LOCK_RETRY;
+  const started = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn(attempt);
+    } catch (e) {
+      if (!isGitLockError(e) || attempt >= policy.attempts) throw e;
+      const delayMs = Math.round(Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2));
+      if (Date.now() - started + delayMs > policy.totalMs) throw e;
+      opts.onRetry?.({ attempt, delayMs, error: e as GitError });
+      await sleep(delayMs, opts.signal);
+    }
+  }
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /** Abstraction over the GitHub CLI so tests need neither `gh` nor network. */
 export interface GhClient {
   /** True when `gh` is installed (and usable). */

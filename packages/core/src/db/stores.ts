@@ -23,6 +23,8 @@ export interface Task {
   approvePR: boolean;
   /** Per-task override; null → gates.yaml `loop.max_iterations` → orchestrator default. */
   maxIterations: number | null;
+  /** B-072: token cap (input + output, all runs); null → skill `budgetCap` → settings `defaultBudgetCap` → none. */
+  budgetCap: number | null;
   state: TaskState;
   iteration: number;
   endReason: EndReason | null;
@@ -48,9 +50,19 @@ export interface Task {
   forkedFrom: string | null;
   /** Commit sha the fork's worktree starts from (its `baseRef`); null for ordinary tasks. */
   forkPoint: string | null;
+  /** Name of the flow the task runs (B-051, D-123); null = `standard`. */
+  flow: string | null;
+  /** JSON of a flow definition given at creation (B-054); wins over `flow` when set. */
+  flowDef: string | null;
+  /** Id of the coordinator task this one was created by (B-063); null for ordinary tasks. */
+  parentTaskId: string | null;
+  /** `coordinator` = a task that only proposes work (B-063/B-064); `session` = everything else. */
+  kind: TaskKind;
   createdAt: string;
   updatedAt: string;
 }
+
+export type TaskKind = 'session' | 'coordinator';
 
 export interface NewTaskInput {
   projectId: string;
@@ -59,6 +71,7 @@ export interface NewTaskInput {
   approvePlan?: boolean;
   approvePR?: boolean;
   maxIterations?: number | null;
+  budgetCap?: number | null;
   implementerProvider?: string | null;
   implementerModel?: string | null;
   implementerEffort?: string | null;
@@ -67,6 +80,14 @@ export interface NewTaskInput {
   reviewerEffort?: string | null;
   forkedFrom?: string | null;
   forkPoint?: string | null;
+  /** Flow name (B-051); omitted / null = `standard`. Resolved when the run starts, not checked here. */
+  flow?: string | null;
+  /** JSON of a full flow definition (B-054), already validated by the caller. */
+  flowDef?: string | null;
+  /** B-063: the coordinator task this one belongs to. */
+  parentTaskId?: string | null;
+  /** B-063: default `session`. */
+  kind?: TaskKind;
 }
 
 export type TaskPatch = Partial<
@@ -77,6 +98,10 @@ export type TaskPatch = Partial<
     | 'reviewerProvider' | 'reviewerModel' | 'reviewerEffort'
     // Raised cap given with a resume (B-020).
     | 'maxIterations'
+    // Token cap given at creation or raised with a resume (B-072).
+    | 'budgetCap'
+    // Flow the Decider chose at run start (B-054).
+    | 'flow'
   >
 >;
 
@@ -95,6 +120,7 @@ interface TaskRow {
   approve_plan: number;
   approve_pr: number;
   max_iterations: number | null;
+  budget_cap: number | null;
   state: string;
   iteration: number;
   end_reason: string | null;
@@ -114,6 +140,10 @@ interface TaskRow {
   base_ref: string | null;
   forked_from: string | null;
   fork_point: string | null;
+  flow: string | null;
+  flow_def: string | null;
+  parent_task_id: string | null;
+  kind: string;
   created_at: string;
   updated_at: string;
 }
@@ -129,6 +159,7 @@ function toTask(r: TaskRow): Task {
     approvePlan: r.approve_plan === 1,
     approvePR: r.approve_pr === 1,
     maxIterations: r.max_iterations,
+    budgetCap: r.budget_cap,
     state: r.state as TaskState,
     iteration: r.iteration,
     endReason: r.end_reason as EndReason | null,
@@ -148,6 +179,10 @@ function toTask(r: TaskRow): Task {
     baseRef: r.base_ref,
     forkedFrom: r.forked_from,
     forkPoint: r.fork_point,
+    flow: r.flow,
+    flowDef: r.flow_def,
+    parentTaskId: r.parent_task_id,
+    kind: r.kind as TaskKind,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -157,10 +192,10 @@ function toTask(r: TaskRow): Task {
  * Every `tasks` column except `gate_baseline`, which can be large (a hash per worktree file) and is
  * only read through TaskStore.getGateBaseline().
  */
-const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
+const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations, budget_cap,
   state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
   implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-  implementer_session_id, base_ref, forked_from, fork_point, created_at, updated_at`;
+  implementer_session_id, base_ref, forked_from, fork_point, flow, flow_def, parent_task_id, kind, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -176,9 +211,11 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   implementerSessionId: 'implementer_session_id',
   baseRef: 'base_ref',
   maxIterations: 'max_iterations',
+  budgetCap: 'budget_cap',
   reviewerProvider: 'reviewer_provider',
   reviewerModel: 'reviewer_model',
   reviewerEffort: 'reviewer_effort',
+  flow: 'flow',
 };
 
 export class ProjectStore {
@@ -227,10 +264,10 @@ export class TaskStore {
     const seqRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM tasks').get() as { next: number };
     this.db
       .prepare(
-        `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
+        `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations, budget_cap,
            implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-           forked_from, fork_point, state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+           forked_from, fork_point, flow, flow_def, parent_task_id, kind, state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -241,6 +278,7 @@ export class TaskStore {
         input.approvePlan ? 1 : 0,
         input.approvePR ? 1 : 0,
         input.maxIterations ?? null,
+        input.budgetCap ?? null,
         input.implementerProvider ?? null,
         input.implementerModel ?? null,
         input.implementerEffort ?? null,
@@ -249,6 +287,10 @@ export class TaskStore {
         input.reviewerEffort ?? null,
         input.forkedFrom ?? null,
         input.forkPoint ?? null,
+        input.flow ?? null,
+        input.flowDef ?? null,
+        input.parentTaskId ?? null,
+        input.kind ?? 'session',
         now,
         now,
       );
@@ -260,12 +302,16 @@ export class TaskStore {
     return r && toTask(r);
   }
 
-  list(filter: { projectId?: string; states?: TaskState[] } = {}): Task[] {
+  list(filter: { projectId?: string; states?: TaskState[]; parentTaskId?: string } = {}): Task[] {
     const where: string[] = [];
     const params: unknown[] = [];
     if (filter.projectId) {
       where.push('project_id = ?');
       params.push(filter.projectId);
+    }
+    if (filter.parentTaskId) {
+      where.push('parent_task_id = ?');
+      params.push(filter.parentTaskId);
     }
     if (filter.states?.length) {
       where.push(`state IN (${filter.states.map(() => '?').join(', ')})`);
@@ -304,5 +350,275 @@ export class TaskStore {
   setGateBaseline(id: string, baseline: string): boolean {
     const r = this.db.prepare('UPDATE tasks SET gate_baseline = ? WHERE id = ? AND gate_baseline IS NULL').run(baseline, id);
     return r.changes > 0;
+  }
+
+  /**
+   * B-059: the one deliberate exception to the write-once baseline (D-103): after a harness rebase from `from` onto
+   * `to`, `base_ref` and the baseline (captured on a checkout of `to`, never on the task worktree) change together,
+   * and only while `base_ref` is still `from`. `baseline` undefined keeps the stored one. Returns whether it was written.
+   */
+  rebaseBase(id: string, change: { from: string; to: string; baseline?: string }): boolean {
+    const r = this.db
+      .prepare(`UPDATE tasks SET base_ref = ?, gate_baseline = COALESCE(?, gate_baseline), updated_at = ? WHERE id = ? AND base_ref = ?`)
+      .run(change.to, change.baseline ?? null, this.clock.now().toISOString(), id, change.from);
+    return r.changes > 0;
+  }
+}
+
+/** Lifecycle of a cross-session event (B-057): `open` until a decision resolves it or the user dismisses it. */
+export type CrossEventStatus = 'open' | 'resolved' | 'dismissed';
+
+/**
+ * Something that concerns several tasks at once (B-057): kind `overlap` (sessions changed the same files);
+ * later kinds (B-058 decisions, B-060 `handoff`) reuse the table. `payload` and `decision` are JSON owned
+ * by the kind.
+ */
+export interface CrossEvent<P = unknown, D = unknown> {
+  id: number;
+  kind: string;
+  /** Task ids involved, deduplicated and sorted (stable key for "the same tasks"). */
+  taskIds: string[];
+  payload: P;
+  status: CrossEventStatus;
+  decision: D | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface CrossEventRow {
+  id: number;
+  kind: string;
+  task_ids: string;
+  payload: string;
+  status: string;
+  decision: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function toCrossEvent(r: CrossEventRow): CrossEvent {
+  return {
+    id: r.id,
+    kind: r.kind,
+    taskIds: JSON.parse(r.task_ids) as string[],
+    payload: JSON.parse(r.payload) as unknown,
+    status: r.status as CrossEventStatus,
+    decision: r.decision === null ? null : (JSON.parse(r.decision) as unknown),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+const sortedIds = (ids: string[]) => JSON.stringify([...new Set(ids)].sort());
+
+/** `cross_events` (migration 8, B-057). */
+export class CrossEventStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  create<P>(input: { kind: string; taskIds: string[]; payload: P; status?: CrossEventStatus }): CrossEvent<P> {
+    const now = this.clock.now().toISOString();
+    const r = this.db
+      .prepare('INSERT INTO cross_events (kind, task_ids, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(input.kind, sortedIds(input.taskIds), JSON.stringify(input.payload), input.status ?? 'open', now, now);
+    return this.get(Number(r.lastInsertRowid)) as CrossEvent<P>;
+  }
+
+  get(id: number): CrossEvent | undefined {
+    const r = this.db.prepare('SELECT * FROM cross_events WHERE id = ?').get(id) as CrossEventRow | undefined;
+    return r && toCrossEvent(r);
+  }
+
+  /**
+   * Oldest first. `taskId`: events that involve this task; `taskIds`: events over exactly this set of tasks
+   * (order and duplicates ignored); `status`: one or several.
+   */
+  list(filter: { kind?: string; status?: CrossEventStatus | CrossEventStatus[]; taskId?: string; taskIds?: string[] } = {}): CrossEvent[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.kind !== undefined) {
+      where.push('kind = ?');
+      params.push(filter.kind);
+    }
+    const statuses = filter.status === undefined ? [] : Array.isArray(filter.status) ? filter.status : [filter.status];
+    if (statuses.length) {
+      where.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    if (filter.taskId !== undefined) {
+      where.push('EXISTS (SELECT 1 FROM json_each(cross_events.task_ids) WHERE value = ?)');
+      params.push(filter.taskId);
+    }
+    if (filter.taskIds !== undefined) {
+      where.push('task_ids = ?');
+      params.push(sortedIds(filter.taskIds));
+    }
+    const sql = `SELECT * FROM cross_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`;
+    return (this.db.prepare(sql).all(...params) as CrossEventRow[]).map(toCrossEvent);
+  }
+
+  /** Change status, decision (null clears it) and/or payload; a field left out keeps its value. */
+  update(id: number, patch: { status?: CrossEventStatus; decision?: unknown; payload?: unknown }): CrossEvent {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (patch.status !== undefined) {
+      sets.push('status = ?');
+      params.push(patch.status);
+    }
+    if (patch.decision !== undefined) {
+      sets.push('decision = ?');
+      params.push(patch.decision === null ? null : JSON.stringify(patch.decision));
+    }
+    if (patch.payload !== undefined) {
+      sets.push('payload = ?');
+      params.push(JSON.stringify(patch.payload));
+    }
+    sets.push('updated_at = ?');
+    params.push(this.clock.now().toISOString(), id);
+    const r = this.db.prepare(`UPDATE cross_events SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    if (r.changes === 0) throw new Error(`cross event not found: ${id}`);
+    return this.get(id)!;
+  }
+}
+
+/** Kind of a task dependency (B-058): `after` = order only; `stack` = also start from the other task's branch. */
+export type TaskDepKind = 'after' | 'stack';
+
+export interface TaskDep {
+  taskId: string;
+  dependsOn: string;
+  kind: TaskDepKind;
+  createdAt: string;
+}
+
+/** `task_deps` (migration 9, B-058). Plain storage: validation (cycles, stack rules) is Orchestrator.addDependency's. */
+export class TaskDepStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  /** Insert, or change the kind of an existing (taskId, dependsOn) pair. */
+  set(taskId: string, dependsOn: string, kind: TaskDepKind): TaskDep {
+    this.db
+      .prepare(
+        `INSERT INTO task_deps (task_id, depends_on, kind, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (task_id, depends_on) DO UPDATE SET kind = excluded.kind`,
+      )
+      .run(taskId, dependsOn, kind, this.clock.now().toISOString());
+    return this.list({ taskId }).find((d) => d.dependsOn === dependsOn)!;
+  }
+
+  /** Whether a row was removed. */
+  remove(taskId: string, dependsOn: string): boolean {
+    return this.db.prepare('DELETE FROM task_deps WHERE task_id = ? AND depends_on = ?').run(taskId, dependsOn).changes > 0;
+  }
+
+  /** Oldest first. `taskId`: what this task waits for; `dependsOn`: who waits for this task. */
+  list(filter: { taskId?: string; dependsOn?: string } = {}): TaskDep[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.taskId !== undefined) {
+      where.push('task_id = ?');
+      params.push(filter.taskId);
+    }
+    if (filter.dependsOn !== undefined) {
+      where.push('depends_on = ?');
+      params.push(filter.dependsOn);
+    }
+    const rows = this.db
+      .prepare(`SELECT task_id, depends_on, kind, created_at FROM task_deps ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid`)
+      .all(...params) as { task_id: string; depends_on: string; kind: TaskDepKind; created_at: string }[];
+    return rows.map((r) => ({ taskId: r.task_id, dependsOn: r.depends_on, kind: r.kind, createdAt: r.created_at }));
+  }
+}
+
+// ---------------------------------------------------------------- proposals (B-063)
+
+export type ProposalKind = 'split' | 'depends_on' | 'stack' | 'handoff' | 'brief';
+export type ProposalStatus = 'open' | 'approved' | 'rejected' | 'failed';
+
+/** What a coordinator suggested. `payload` is stored as given (an agent wrote it): validate with `parseProposalPayload` before acting. */
+export interface Proposal {
+  id: number;
+  coordinatorTaskId: string;
+  kind: ProposalKind;
+  payload: unknown;
+  status: ProposalStatus;
+  /** JSON about the decision (`{reason}` of a rejection or failure, `{createdTaskIds}` of an approved split); null while open. */
+  decision: unknown;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+interface ProposalRow {
+  id: number;
+  coordinator_task_id: string;
+  kind: string;
+  payload: string;
+  status: string;
+  decision: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+function toProposal(r: ProposalRow): Proposal {
+  return {
+    id: r.id,
+    coordinatorTaskId: r.coordinator_task_id,
+    kind: r.kind as ProposalKind,
+    payload: JSON.parse(r.payload) as unknown,
+    status: r.status as ProposalStatus,
+    decision: r.decision === null ? null : (JSON.parse(r.decision) as unknown),
+    createdAt: r.created_at,
+    decidedAt: r.decided_at,
+  };
+}
+
+/** `proposals` (migration 10, B-063). Plain storage: approving (validation, creating tasks) is Orchestrator.approveProposal's. */
+export class ProposalStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  create(input: { coordinatorTaskId: string; kind: ProposalKind; payload: unknown }): Proposal {
+    const r = this.db
+      .prepare('INSERT INTO proposals (coordinator_task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)')
+      .run(input.coordinatorTaskId, input.kind, JSON.stringify(input.payload ?? null), this.clock.now().toISOString());
+    return this.get(Number(r.lastInsertRowid))!;
+  }
+
+  get(id: number): Proposal | undefined {
+    const r = this.db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) as ProposalRow | undefined;
+    return r && toProposal(r);
+  }
+
+  /** Oldest first. */
+  list(filter: { coordinatorTaskId?: string; status?: ProposalStatus | ProposalStatus[] } = {}): Proposal[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.coordinatorTaskId !== undefined) {
+      where.push('coordinator_task_id = ?');
+      params.push(filter.coordinatorTaskId);
+    }
+    const statuses = filter.status === undefined ? [] : Array.isArray(filter.status) ? filter.status : [filter.status];
+    if (statuses.length) {
+      where.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    const sql = `SELECT * FROM proposals ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`;
+    return (this.db.prepare(sql).all(...params) as ProposalRow[]).map(toProposal);
+  }
+
+  /** Close an open proposal; false when it was not open (already decided). */
+  decide(id: number, status: Exclude<ProposalStatus, 'open'>, decision: unknown): boolean {
+    return (
+      this.db
+        .prepare("UPDATE proposals SET status = ?, decision = ?, decided_at = ? WHERE id = ? AND status = 'open'")
+        .run(status, decision === undefined ? null : JSON.stringify(decision), this.clock.now().toISOString(), id).changes > 0
+    );
   }
 }

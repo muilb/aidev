@@ -1,7 +1,7 @@
 import type { Finding } from '../types.js';
 import { FallbackDecider } from './fallbackDecider.js';
 import { buildJevRequest, parseJevResponse, type JevAnswer, type JevQuestion } from './jevAdapter.js';
-import type { Decider, FindingResolution, SkillChoice, SkillOption } from './types.js';
+import type { Decider, FindingResolution, FindingSameness, FlowChoice, FlowOption, SkillChoice, SkillOption } from './types.js';
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
   ok: boolean;
@@ -65,6 +65,28 @@ export class JevDecider implements Decider {
     return this.#fallback.chooseSkill(input);
   }
 
+  async chooseFlow(input: { taskDescription: string; options: FlowOption[]; defaultFlow?: string; signal?: AbortSignal }): Promise<FlowChoice> {
+    // Nothing to choose between: no Jev call.
+    if (input.options.length >= 2) {
+      try {
+        const shuffled = shuffle(input.options, this.#random);
+        const ids = shuffled.map((o, i) => ({ id: `opt${i + 1}`, option: o }));
+        const question =
+          `Which workflow (flow) is the best fit for the following software task? Answer with the id of exactly one option.\n\n` +
+          `Task:\n${input.taskDescription}`;
+        const res = await this.#ask(
+          { kind: 'choice', question, options: ids.map(({ id, option }) => ({ id, text: `${option.name}: ${option.description}` })) },
+          signalOf(input),
+        );
+        const picked = res && res.confidence >= this.#threshold ? ids.find((x) => x.id === res.answer) : undefined;
+        if (res && picked) return { flow: picked.option.name, confidence: res.confidence, source: 'jev' };
+      } catch {
+        /* fall through */
+      }
+    }
+    return this.#fallback.chooseFlow(input);
+  }
+
   async isFindingResolved(input: { taskDescription: string; finding: Finding; diff: string; signal?: AbortSignal }): Promise<FindingResolution> {
     try {
       const f = input.finding;
@@ -85,6 +107,26 @@ export class JevDecider implements Decider {
       /* fall through */
     }
     return this.#fallback.isFindingResolved(input);
+  }
+
+  /** B-068: yes/no "same problem?"; below the threshold (or any error) the fallback keeps both. */
+  async isSameFinding(input: { taskDescription: string; a: Finding; b: Finding; signal?: AbortSignal }): Promise<FindingSameness> {
+    try {
+      const show = (f: Finding) => `(${f.severity}) at ${f.file || 'unknown file'}:${f.line}: ${f.message}`;
+      const question =
+        `Two code reviewers reported the findings below on the same change. Do they describe the same problem? Answer "yes" or "no".\n\n` +
+        `Task: ${input.taskDescription}\n` +
+        `Finding A ${show(input.a)}\n` +
+        `Finding B ${show(input.b)}`;
+      const res = await this.#ask({ kind: 'yes_no', question }, signalOf(input));
+      const answer = res?.answer.trim().toLowerCase();
+      if (res && res.confidence >= this.#threshold && (answer === 'yes' || answer === 'no')) {
+        return { same: answer === 'yes', confidence: res.confidence, source: 'jev' };
+      }
+    } catch {
+      /* fall through */
+    }
+    return this.#fallback.isSameFinding(input);
   }
 
   /** Fetch raced against the timeout and the caller's signal, so a fetch that ignores its signal cannot hang. */

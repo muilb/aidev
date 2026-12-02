@@ -1,3 +1,4 @@
+import { parseBudgetCap } from './budget';
 import { checkRole, choicePayload, isModelBlock, type AgentChoice, type AgentChoicePayload, type RoleCheck } from './models';
 import type { ModelBlock, ModelView } from './types';
 
@@ -27,11 +28,14 @@ export const BLOCKER_TEXT: Record<string, string> = {
   verifying_findings: 'The task ended while it was verifying review findings. Resume from implement instead.',
   head_changed: 'The worktree is not at the last checked commit any more. Resume from implement instead.',
   empty_diff: 'The task branch has no changes against its base. Resume from implement instead.',
+  base_sync_incomplete: 'A rebase onto a new base was interrupted. Resume from implement to finish it; if that is refused too, the branch no longer matches the state before or after the rebase.',
   unsupported: 'This kind of resume is not supported.',
   not_found: 'The task no longer exists.',
   invalid_reviewer: 'The reviewer override is not valid. Check the provider and effort.',
   invalid_note: `The note is too long (at most ${MAX_NOTE_CHARS} characters).`,
   invalid_max_iterations: 'Max iterations must be a whole number above the rounds already used.',
+  invalid_budget_cap: 'The token budget must be a whole number above the tokens already used.',
+  budget_exhausted: 'The token budget is used up. Enter a higher budget to resume.',
 };
 
 export function blockerText(code: string): string {
@@ -79,6 +83,10 @@ export interface ResumeForm {
   from: ResumeFrom;
   note: string;
   maxIterations: string;
+  /** B-072: new token cap, '' = unset (the server refuses when the current cap is used up). */
+  budgetCap?: string;
+  /** Tokens the session has used so far (the new cap must exceed it). */
+  tokensUsed?: number;
   /** Reviewer override is only sent when the user opened it. */
   reviewerOpen: boolean;
   reviewer: AgentChoice;
@@ -89,6 +97,7 @@ export interface ResumeBody {
   from: ResumeFrom;
   note?: string;
   maxIterations?: number;
+  budgetCap?: number;
   reviewer?: AgentChoicePayload;
 }
 
@@ -98,8 +107,18 @@ export function buildResumeBody(f: ResumeForm): { body?: ResumeBody; error?: str
   if (note.length > MAX_NOTE_CHARS) return { error: blockerText('invalid_note') };
   const max = parseMaxIterations(f.maxIterations, f.iteration);
   if (max.error) return { error: max.error };
+  const cap = parseBudgetCap(f.budgetCap ?? '', f.tokensUsed ?? 0);
+  if (cap.error) return { error: cap.error };
   const reviewer = f.reviewerOpen ? choicePayload(f.reviewer) : undefined;
-  return { body: { from: f.from, ...(note ? { note } : {}), ...(max.value !== undefined ? { maxIterations: max.value } : {}), ...(reviewer ? { reviewer } : {}) } };
+  return {
+    body: {
+      from: f.from,
+      ...(note ? { note } : {}),
+      ...(max.value !== undefined ? { maxIterations: max.value } : {}),
+      ...(cap.value !== undefined ? { budgetCap: cap.value } : {}),
+      ...(reviewer ? { reviewer } : {}),
+    },
+  };
 }
 
 export interface EffectiveReviewer {

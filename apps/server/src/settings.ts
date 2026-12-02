@@ -1,13 +1,10 @@
-import { implementerProviderError, type Db } from '@aidev/core';
+import { AGENT_EFFORTS, implementerProviderError, type Db } from '@aidev/core';
 
-export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
+export const AGENT_PROVIDERS = ['claude', 'codex', 'copilot'] as const;
 export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
 
 /** Effort values the SDKs accept (D-96); a provider ignores anything else. */
-export const EFFORTS: Record<AgentProviderId, readonly string[]> = {
-  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
-  codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
-};
+export const EFFORTS: Record<AgentProviderId, readonly string[]> = AGENT_EFFORTS;
 
 /** Default agent for a role. Absent `model`/`effort` = do not pass (the SDK picks). */
 export interface AgentDefault {
@@ -29,19 +26,62 @@ export interface AppSettings {
   defaultReviewer: AgentDefault;
   /** App-wide default for `max_iterations` (D-23: task > gates.yaml > this). */
   defaultMaxIterations: number;
+  /** App-wide token cap (input + output, B-072; task > skill > this); null = no limit (default). */
+  defaultBudgetCap: number | null;
   /** Models the user turned on or added by hand (B-008). The catalog in models.ts is only a suggestion list. */
   enabledModels: { provider: AgentProviderId; model: string }[];
   /** Extra G0 denylist entries: case-insensitive regular expression sources. */
   denylist: string[];
+  /** Sessions running at the same time (B-026, 1–MAX_SLOTS). */
+  maxParallel: number;
+  /** Sessions of one project running at the same time (B-026, 1–MAX_SLOTS). */
+  maxPerProject: number;
+  /** Agent turns at the same time per provider id, e.g. `{claude: 1}`; a provider without an entry is unlimited (B-026). */
+  providerConcurrency: Record<string, number>;
+  /** Accept flows with `review: none` (B-054, D-121c); default off. */
+  allowFlowsWithoutReview: boolean;
+  /** B-064 (Q24): coordinator tasks (`POST /api/tasks {kind: 'coordinator'}`) may run; default off (409 `coordinator_disabled`). */
+  coordinatorEnabled: boolean;
+  /** B-064: agent turns per coordinator task (1–MAX_COORDINATOR_TURNS), default 5. */
+  coordinatorMaxTurns: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultMaxIterations: 5,
+  defaultBudgetCap: null,
   denylist: [],
   enabledModels: [],
   defaultImplementer: { provider: 'claude' },
   defaultReviewer: { provider: 'codex' },
+  maxParallel: 2,
+  maxPerProject: 1,
+  providerConcurrency: {},
+  allowFlowsWithoutReview: false,
+  coordinatorEnabled: false,
+  coordinatorMaxTurns: 5,
 };
+
+/** Upper bound of coordinatorMaxTurns. */
+export const MAX_COORDINATOR_TURNS = 50;
+const turnCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_COORDINATOR_TURNS;
+
+/** Upper bound of maxParallel, maxPerProject and each providerConcurrency entry. */
+export const MAX_SLOTS = 16;
+
+const slotCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_SLOTS;
+
+/** Validates `providerConcurrency`: `{[providerId]: 1–MAX_SLOTS}`; a null value removes the entry (unlimited). */
+export function parseProviderConcurrency(v: unknown): { value?: Record<string, number>; error?: string } {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { error: 'providerConcurrency must be an object' };
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(v as Record<string, unknown>)) {
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(k)) return { error: `providerConcurrency: invalid provider id "${k.slice(0, 40)}"` };
+    if (n === null) continue;
+    if (!slotCount(n)) return { error: `providerConcurrency.${k} must be an integer between 1 and ${MAX_SLOTS} (or null = unlimited)` };
+    out[k] = n;
+  }
+  return { value: out };
+}
 
 /** Validates one agent default; empty `model`/`effort` strings mean "not set". */
 export function parseAgentDefault(v: unknown, field: string): { value?: AgentDefault; error?: string } {
@@ -104,6 +144,11 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     }
     out.defaultMaxIterations = n;
   }
+  if (p.defaultBudgetCap !== undefined) {
+    const n = p.defaultBudgetCap;
+    if (n !== null && (typeof n !== 'number' || !Number.isInteger(n) || n < 1)) return { error: 'defaultBudgetCap must be null (no limit) or an integer >= 1 (tokens)' };
+    out.defaultBudgetCap = n;
+  }
   for (const key of ['defaultImplementer', 'defaultReviewer'] as const) {
     if (p[key] === undefined) continue;
     const r = parseAgentDefault(p[key], key);
@@ -117,6 +162,28 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     const r = parseEnabledModels(p.enabledModels);
     if (r.error) return { error: r.error };
     out.enabledModels = r.value!;
+  }
+  for (const key of ['maxParallel', 'maxPerProject'] as const) {
+    if (p[key] === undefined) continue;
+    if (!slotCount(p[key])) return { error: `${key} must be an integer between 1 and ${MAX_SLOTS}` };
+    out[key] = p[key];
+  }
+  if (p.providerConcurrency !== undefined) {
+    const r = parseProviderConcurrency(p.providerConcurrency);
+    if (r.error) return { error: r.error };
+    out.providerConcurrency = r.value!;
+  }
+  if (p.allowFlowsWithoutReview !== undefined) {
+    if (typeof p.allowFlowsWithoutReview !== 'boolean') return { error: 'allowFlowsWithoutReview must be a boolean' };
+    out.allowFlowsWithoutReview = p.allowFlowsWithoutReview;
+  }
+  if (p.coordinatorEnabled !== undefined) {
+    if (typeof p.coordinatorEnabled !== 'boolean') return { error: 'coordinatorEnabled must be a boolean' };
+    out.coordinatorEnabled = p.coordinatorEnabled;
+  }
+  if (p.coordinatorMaxTurns !== undefined) {
+    if (!turnCount(p.coordinatorMaxTurns)) return { error: `coordinatorMaxTurns must be an integer between 1 and ${MAX_COORDINATOR_TURNS}` };
+    out.coordinatorMaxTurns = p.coordinatorMaxTurns;
   }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
@@ -167,11 +234,12 @@ export class SettingsStore {
   private read(): { settings: AppSettings; saved: { defaultImplementer: boolean; defaultReviewer: boolean } } {
     const saved = { defaultImplementer: false, defaultReviewer: false };
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
+    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], providerConcurrency: {}, defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
     for (const r of rows) {
       try {
         const v: unknown = JSON.parse(r.value);
         if (r.key === 'defaultMaxIterations' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultMaxIterations = v;
+        if (r.key === 'defaultBudgetCap' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultBudgetCap = v;
         if (r.key === 'defaultImplementer' || r.key === 'defaultReviewer') {
           const parsed = parseAgentDefault(v, r.key);
           // Q15: a non-Claude implementer saved before B-006 is ignored (Claude, without its model/effort).
@@ -184,6 +252,14 @@ export class SettingsStore {
           const parsed = parseEnabledModels(v);
           if (parsed.value) s.enabledModels = parsed.value;
         }
+        if ((r.key === 'maxParallel' || r.key === 'maxPerProject') && slotCount(v)) s[r.key] = v;
+        if (r.key === 'providerConcurrency') {
+          const parsed = parseProviderConcurrency(v);
+          if (parsed.value) s.providerConcurrency = parsed.value;
+        }
+        if (r.key === 'allowFlowsWithoutReview' && typeof v === 'boolean') s.allowFlowsWithoutReview = v;
+        if (r.key === 'coordinatorEnabled' && typeof v === 'boolean') s.coordinatorEnabled = v;
+        if (r.key === 'coordinatorMaxTurns' && turnCount(v)) s.coordinatorMaxTurns = v;
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {
         // ignore a corrupt row; the default applies

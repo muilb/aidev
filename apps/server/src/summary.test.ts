@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSummary, type SummaryEvent } from './summary.js';
+import { buildSummary, flowStepKeys, guessLastActive, stepsFor, type SummaryEvent } from './summary.js';
 
 const created = (approvePlan = false): SummaryEvent => ({ type: 'task_created', payload: { approvePlan, approvePR: false } });
 const state = (to: string, iteration = 0, from = 'CREATED'): SummaryEvent => ({ type: 'task_state', payload: { from, to, iteration } });
@@ -89,5 +89,34 @@ describe('buildSummary', () => {
     expect(buildSummary([d(1, false), d(2, false)]).diff).toEqual({ iteration: 2, files: 1, linesChanged: 3, additions: 2, deletions: 1, truncated: false });
     expect(buildSummary([d(1, true)]).diff).toMatchObject({ additions: null, deletions: null, truncated: true });
     expect(buildSummary([]).diff).toBeNull();
+  });
+});
+
+describe('B-055: flowStepKeys / stepsFor with a flow', () => {
+  it('maps flow steps onto the display keys and the standard flow gives the six', async () => {
+    const { loadFlow } = await import('@aidev/core');
+    expect(flowStepKeys(await loadFlow('standard'))).toEqual(['plan', 'approval', 'implement', 'gates', 'review', 'pr']);
+    const keys = flowStepKeys({ steps: [{ id: 'i', kind: 'implement' }, { id: 'g', kind: 'gate', gates: ['quick'] }, { id: 'p', kind: 'pr' }] });
+    expect(keys).toEqual(['implement', 'gates', 'pr']);
+    // A state whose step the flow lacks marks nothing as done.
+    expect(stepsFor('REVIEWING', 'REVIEWING', true, 1, keys).map((s) => s.status)).toEqual(['pending', 'pending', 'pending']);
+    expect(stepsFor('G1', 'G1', true, 1, keys).map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+    expect(stepsFor('PR_CREATED', 'AWAITING_PR_APPROVAL', true, 1, keys).map((s) => s.status)).toEqual(['done', 'done', 'done']);
+  });
+});
+
+describe('guessLastActive (B-052)', () => {
+  const failed = { state: 'FAILED', plan: null, iteration: 0, endReason: 'step_failed' };
+  it('standard: no plan yet means PLANNING', () => {
+    expect(guessLastActive(failed)).toBe('PLANNING');
+  });
+  it('a flow without a plan step never guesses PLANNING', () => {
+    const keys = ['implement', 'gates', 'review', 'pr'] as never;
+    expect(guessLastActive(failed, keys)).toBe('IMPLEMENTING');
+    expect(guessLastActive({ ...failed, iteration: 2, endReason: 'gate_env_error' }, keys)).toBe('G1');
+    expect(guessLastActive({ ...failed, iteration: 2, endReason: 'stuck' }, keys)).toBe('REVIEWING');
+  });
+  it('a flow with a plan step still guesses PLANNING', () => {
+    expect(guessLastActive(failed, ['plan', 'implement', 'pr'] as never)).toBe('PLANNING');
   });
 });

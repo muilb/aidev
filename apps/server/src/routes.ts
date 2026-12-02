@@ -1,17 +1,23 @@
-import { GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { DependsOnBody, dependencyHttpError, registerDepRoutes } from './deps.js';
+import { flowErrors, flowSummary, registerFlowRoutes, unknownFlowGates } from './flows.js';
 import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
+import { defaultAgents } from './agents.js';
 import { aidevWarnings, validateRepoPath } from './projects.js';
 import { listModels, type ModelRef } from './models.js';
 import { defaultReviewerProvider } from './providers.js';
 import { parseAgentDefault, validateSettingsPatch } from './settings.js';
 import { openSse } from './sse.js';
+import { registerSkillRoutes } from './skills.js';
+import { buildBoard } from './board.js';
+import { registerProposalRoutes } from './proposals.js';
 import { buildSummary } from './summary.js';
-import { effectiveAgents, toTaskView } from './taskView.js';
+import { effectiveAgents, taskStepKeys, toTaskView } from './taskView.js';
 
 class HttpError extends Error {
   constructor(
@@ -35,15 +41,25 @@ const CreateTaskBody = z.object({
   approvePlan: z.boolean().optional(),
   approvePR: z.boolean().optional(),
   maxIterations: z.number().int().min(1).max(50).nullish(),
+  // B-072: token cap (input + output) for this session; absent/null = the skill's, then Settings'.
+  budgetCap: z.number().int().min(1).nullish(),
   // B-007: per-task agents; validated by parseAgentDefault (same rules as Settings, D-101).
   implementer: z.record(z.string(), z.unknown()).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
+  // B-054: a flow by name, or a whole definition for this task; not both.
+  flow: z.string().trim().min(1).nullish(),
+  flowOverride: z.record(z.string(), z.unknown()).nullish(),
+  // B-058: tasks this one waits for (PR_CREATED); `stack` also starts its worktree from that task's branch.
+  dependsOn: DependsOnBody.optional(),
+  // B-064: `coordinator` = an epic coordinator (read-only turns that only propose; Settings `coordinatorEnabled`).
+  kind: z.enum(['session', 'coordinator']).optional(),
 });
 const ResumeBody = z.object({
   from: z.enum(['REVIEWING', 'IMPLEMENTING']),
   note: z.string().max(20000).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
   maxIterations: z.number().int().min(1).max(50).nullish(),
+  budgetCap: z.number().int().min(1).nullish(),
 });
 const ForkBody = z.object({
   at: z.enum(['last_commit', 'base']).optional(),
@@ -55,11 +71,11 @@ const ForkBody = z.object({
   maxIterations: z.number().int().min(1).max(50).nullish(),
 });
 /** ResumeError codes that are the caller's input, not the task's state. */
-const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations']);
+const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations', 'invalid_budget_cap']);
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -106,7 +122,13 @@ function parseTaskAgent(v: Record<string, unknown> | null | undefined, field: 'i
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { orchestrator, projects, tasks, audit, skills, settings, db, modelCheck } = ctx;
 
-  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq };
+  // B-031: the skill a task uses (resolved one, else the requested one); a started task reads project skills from its
+  // worktree (committed files, like the run itself), a queued one from the repo's working directory.
+  const skillOf = async (t: Task, p: Project | undefined) => {
+    const name = t.resolvedSkill ?? t.skill;
+    return name ? skills.get(name, t.worktreePath ?? p?.path) : undefined;
+  };
+  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf };
   const getTask = (id: string) => {
     const t = tasks.get(id);
     if (!t) throw new HttpError(404, 'task not found');
@@ -158,13 +180,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   // ------------------------------------------------------------ skills
 
-  app.get('/api/skills', async () => {
-    const list = await skills.list();
-    return {
-      skills: list.map((s) => ({ name: s.name, description: s.description, extraGates: s.extraGates.map((g) => g.name) })),
-      warnings: skills.lastWarnings,
-    };
-  });
+  registerSkillRoutes(app, ctx); // GET/POST/PUT/DELETE /api/skills* (B-033), skills.ts
 
   // ------------------------------------------------------------ tasks
 
@@ -181,8 +197,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
 
   /** The first role whose effective model is cached `unavailable`, as the 422 body (B-010, D-108). */
-  const unavailableAgent = (sel: Record<string, string | null>, roles: readonly ('implementer' | 'reviewer')[] = ['implementer', 'reviewer']) => {
-    const eff = effectiveAgents(sel as never, settings, ctx.env);
+  const unavailableAgent = (sel: Record<string, string | null>, roles: readonly ('implementer' | 'reviewer')[] = ['implementer', 'reviewer'], skill?: Skill) => {
+    const eff = effectiveAgents(sel as never, settings, ctx.env, skill);
     for (const role of roles) {
       const { provider, model } = eff[role];
       if (!model || modelCheck.get({ provider: provider as ModelRef['provider'], model }).status !== 'unavailable') continue;
@@ -193,32 +209,113 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return null;
   };
 
+  /**
+   * B-054: the flow a new task asked for. `flow` (a name) is loaded from the repo's working directory (D-102: built-in, global,
+   * project), `flowOverride` is validated with parseFlow; both are then checked for gate names gates.yaml does not know.
+   * Neither: nothing stored, the Decider chooses when the task runs. Problems are a 400 body `{error, issues?}`.
+   */
+  const resolveFlowChoice = async (
+    body: { flow?: string | null; flowOverride?: Record<string, unknown> | null },
+    repoPath: string,
+    chosenSkill: Skill | undefined,
+  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] } }> => {
+    const none = { flow: null, flowDef: null };
+    if (body.flow && body.flowOverride) return { ...none, reply: { error: 'send either flow or flowOverride, not both' } };
+    if (!body.flow && !body.flowOverride) return none;
+    const allowFlowsWithoutReview = settings.get().allowFlowsWithoutReview;
+    let def: FlowDefinition;
+    if (body.flow) {
+      try {
+        def = await loadFlow(body.flow, { env: ctx.env, repoPath, allowFlowsWithoutReview });
+      } catch (e) {
+        if (e instanceof FlowsConfigError) return { ...none, reply: { error: `flow "${body.flow}" is unknown or invalid`, issues: e.issues } };
+        throw e;
+      }
+    } else {
+      const r = parseFlow(body.flowOverride, 'flowOverride', { allowFlowsWithoutReview });
+      if (!r.flow) return { ...none, reply: { error: 'invalid flowOverride', issues: r.issues } };
+      def = r.flow;
+    }
+    let unknown: FlowIssue[];
+    try {
+      unknown = await unknownFlowGates(def, repoPath, chosenSkill ? [chosenSkill] : await skills.list(repoPath));
+    } catch (e) {
+      if (e instanceof GatesConfigError) return { ...none, reply: { error: e.message } };
+      throw e;
+    }
+    if (unknown.length > 0) return { ...none, reply: { error: 'the flow uses gates that are not defined', issues: unknown } };
+    // B-066: every agent a step names must be in the roster (Settings defaults, built-in flow agents, agents.yaml of the working directory).
+    if (flowUsesAgents(def)) {
+      let roster;
+      try {
+        roster = await loadRoster({ env: ctx.env, repoPath, defaults: defaultAgents(settings) });
+      } catch (e) {
+        if (e instanceof AgentsConfigError) return { ...none, reply: { error: 'agents.yaml is invalid', issues: e.issues } };
+        throw e;
+      }
+      const bad = flowAgentIssues(def, roster, def.name);
+      if (bad.length > 0) return { ...none, reply: { error: 'the flow uses agents that are not defined', issues: bad } };
+    }
+    return body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) };
+  };
+
   app.post('/api/tasks', async (req, reply) => {
     const body = parseBody(CreateTaskBody, req.body);
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
+    const coordinator = body.kind === 'coordinator';
+    // B-064 (Q24): off by default; a coordinator runs no flow, so it takes no flow, skill or dependencies.
+    if (coordinator && !settings.get().coordinatorEnabled) {
+      return reply.code(409).send({ error: 'the coordinator is turned off; enable it in Settings (coordinatorEnabled) first', code: 'coordinator_disabled' });
+    }
+    if (coordinator) {
+      // B-064 review: a waiting coordinator keeps its maxParallel slot (D-124), so coordinators must always leave at least
+      // one slot free for the sessions they propose — otherwise approved children never start.
+      const active = tasks.list({}).filter((t) => t.kind === 'coordinator' && !isTerminalState(t.state)).length;
+      if (active >= settings.get().maxParallel - 1) {
+        return reply.code(409).send({ error: `at most ${Math.max(0, settings.get().maxParallel - 1)} coordinator(s) can be active with maxParallel ${settings.get().maxParallel}; raise maxParallel or stop a coordinator`, code: 'coordinator_slots' });
+      }
+    }
+    if (coordinator && (body.flow || body.flowOverride || body.dependsOn?.length || (body.skill && body.skill.trim().toLowerCase() !== 'auto'))) {
+      throw new HttpError(400, 'a coordinator task takes no flow, flowOverride, skill or dependsOn');
+    }
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
-    if (skill && !(await skills.get(skill))) throw new HttpError(400, `unknown skill: ${skill}`);
+    const chosenSkill = skill ? await skills.get(skill, projects.get(body.projectId)!.path) : undefined;
+    if (skill && !chosenSkill) throw new HttpError(400, `unknown skill: ${skill}`);
+    const flowChoice = await resolveFlowChoice(body, projects.get(body.projectId)!.path, chosenSkill);
+    if (flowChoice.reply) return reply.code(400).send(flowChoice.reply);
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
     // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
-    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort });
+    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort }, undefined, chosenSkill);
     if (blocked) return reply.code(422).send(blocked);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
-    const task = orchestrator.createTask({
+    const taskInput = {
       projectId: body.projectId,
       description: body.description,
       skill,
-      approvePlan: body.approvePlan ?? false,
-      approvePR: body.approvePR ?? false,
+      // B-031 (Q9c): "the task chose" = the field is in the body. Else the explicitly chosen skill, else off.
+      // A skill picked by the Decider at run time (`auto`) cannot set approvals (they are fixed at creation).
+      approvePlan: body.approvePlan ?? chosenSkill?.approvals?.plan ?? false,
+      approvePR: body.approvePR ?? chosenSkill?.approvals?.pr ?? false,
       maxIterations: body.maxIterations ?? null,
+      budgetCap: body.budgetCap ?? null,
       implementerProvider: impl.provider,
       implementerModel: impl.model,
       implementerEffort: impl.effort,
       reviewerProvider: rev.provider,
       reviewerModel: rev.model,
       reviewerEffort: rev.effort,
-    });
+      flow: flowChoice.flow,
+      flowDef: flowChoice.flowDef,
+      ...(coordinator ? { kind: 'coordinator' as const } : {}),
+    };
+    let task: Task;
+    try {
+      task = orchestrator.createTask(taskInput, { dependsOn: body.dependsOn });
+    } catch (e) {
+      throw e instanceof DependencyError ? dependencyHttpError(e) : e;
+    }
     // Recorded right after creation (still synchronous, so before the task's first event).
     if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
     void reply.code(201);
@@ -254,6 +351,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     }
   });
 
+  registerDepRoutes(app, ctx); // B-058: /api/tasks/:id/deps, /api/cross-events (deps.ts)
+  registerProposalRoutes(app, ctx); // B-063: /api/tasks/:id/proposals, /api/proposals/:id/{approve,reject} (proposals.ts)
+
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));
 
   app.post<{ Params: { id: string } }>('/api/tasks/:id/plan/approve', async (req) => {
@@ -287,10 +387,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   /**
-   * B-021: resume a FAILED/STOPPED task (D-103, D-114). Body `{from, note?, reviewer?: {provider?, model?, effort?}}`.
+   * B-021: resume a FAILED/STOPPED task (D-103, D-114). Body `{from, note?, reviewer?: {provider?, model?, effort?}, maxIterations?, budgetCap?}`.
    * 202 `{ok, task, discardsUncommitted: true}`: the run is queued; resuming discards uncommitted changes in the worktree
    * (reset --hard + clean -fd), which the UI must warn about. Errors: 404 not_found, 400 invalid_reviewer / bad body,
-   * 422 reviewer model cached `unavailable`, 409 `{error, code}` for every other ResumeError.
+   * 422 reviewer model cached `unavailable`, 409 `{error, code}` for every other ResumeError
+   * (`budget_exhausted`: the token cap is used up and no higher `budgetCap` was given; B-072).
    */
   app.post<{ Params: { id: string } }>('/api/tasks/:id/resume', async (req, reply) => {
     const task = getTask(req.params.id);
@@ -299,6 +400,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const note = body.note?.trim();
     if (note) opts.note = note;
     if (body.maxIterations != null) opts.maxIterations = body.maxIterations;
+    if (body.budgetCap != null) opts.budgetCap = body.budgetCap;
     if (body.reviewer) {
       const current = effectiveAgents(task, settings, ctx.env).reviewer;
       const r = parseTaskAgent(body.reviewer, 'reviewer', current.provider);
@@ -329,6 +431,29 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     }
   });
 
+  /**
+   * B-059: sync a running task onto its advanced base. Body `{fetch?: boolean, confirm?: boolean}`. The new base is the
+   * tip the harness fetches from the remote in this request (`fetch: false`, no remote or a failed fetch → not
+   * advanced), or for a stacked task the last audited commit of the task it is stacked on. 202 `{advanced: true, from,
+   * to, branch, confirmedFiles?}` = queued, the harness rebases at the next step boundary; 200 `{advanced: false,
+   * reason, detail?}` = nothing queued. 404 unknown task; 409 `{error, code: terminal|not_running|too_late|unsupported}`
+   * (`terminal`/`too_late` carry `hint: 'fork'`), or 409 `{error, code: 'needs_confirmation', files, from, to, branch}`
+   * when the new base changes test files or `.aidev/**` — send again with `confirm: true` to queue it.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/sync-base', async (req, reply) => {
+    const task = getTask(req.params.id);
+    const body = parseBody(z.object({ fetch: z.boolean().optional(), confirm: z.boolean().optional() }), req.body);
+    try {
+      const r = await orchestrator.requestBaseSync(task.id, { ...(body.fetch === false ? { fetch: false } : {}), ...(body.confirm ? { confirm: true } : {}) });
+      if (r.advanced) void reply.code(202);
+      return r;
+    } catch (e) {
+      if (!(e instanceof BaseSyncError)) throw e;
+      const hint = e.code === 'terminal' || e.code === 'too_late' ? { hint: 'fork' } : {};
+      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code, ...hint, ...(e.sync ?? {}) });
+    }
+  });
+
   app.get<{ Params: { id: string }; Querystring: { afterId?: string; limit?: string } }>('/api/tasks/:id/history', async (req) => {
     getTask(req.params.id);
     const afterId = intParam(req.query.afterId, 0, 0, Number.MAX_SAFE_INTEGER);
@@ -346,14 +471,43 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id/summary', async (req) => {
-    getTask(req.params.id);
-    return buildSummary(audit.list({ taskId: req.params.id, limit: 1_000_000 }));
+    const t = getTask(req.params.id);
+    const keys = await taskStepKeys(t, projects.get(t.projectId), ctx.env, settings.get().allowFlowsWithoutReview);
+    return buildSummary(audit.list({ taskId: req.params.id, limit: 1_000_000 }), keys);
   });
 
   app.get<{ Querystring: { projectId?: string; minRuns?: string } }>('/api/harness/gates', async (req) => {
     const { projectId } = req.query;
     if (projectId && !projects.get(projectId)) throw new HttpError(404, 'project not found');
     return queryGateStats(db, { projectId: projectId || undefined, minRuns: intParam(req.query.minRuns, DEFAULT_NEVER_FAILED_MIN_RUNS, 1, 100000) });
+  });
+
+  /**
+   * B-054: flows = built-in ∪ ~/.aidev/flows ∪ <repo>/.aidev/flows (working directory, D-102/D-128; the task itself reads the committed
+   * copy). `errors` lists the invalid files; such a name is absent from `flows` (never silently replaced).
+   */
+  registerFlowRoutes(app, ctx); // GET /api/flows/:name, POST /api/flows (B-056), flows.ts
+
+  app.get<{ Querystring: { projectId?: string } }>('/api/flows', async (req) => {
+    const { projectId } = req.query;
+    const project = projectId ? projects.get(projectId) : undefined;
+    if (projectId && !project) throw new HttpError(404, 'project not found');
+    const r = await loadFlows({ env: ctx.env, repoPath: project?.path, allowFlowsWithoutReview: settings.get().allowFlowsWithoutReview });
+    return { flows: r.flows.map(flowSummary), errors: flowErrors(r.errors) };
+  });
+
+  /** B-065 (Q9b, read-only): roster = Settings defaults ∪ ~/.aidev/agents.yaml ∪ <repo>/.aidev/agents.yaml, the latter read from the working directory (D-102). Invalid file → 422 with per-field issues. */
+  app.get<{ Querystring: { projectId?: string } }>('/api/agents', async (req, reply) => {
+    const { projectId } = req.query;
+    const project = projectId ? projects.get(projectId) : undefined;
+    if (projectId && !project) throw new HttpError(404, 'project not found');
+    try {
+      // B-070: loadRoster adds the built-in flow agents (`tester`, `builder`, source `default`) unless Settings or a file overrides them (D-149).
+      return { agents: await loadRoster({ env: ctx.env, repoPath: project?.path, defaults: defaultAgents(settings) }) };
+    } catch (e) {
+      if (e instanceof AgentsConfigError) return reply.code(422).send({ error: e.message, issues: e.issues });
+      throw e;
+    }
   });
 
   /** B-047b: gates defined in gates.yaml (working directory); no file → empty list, invalid file → 422. */
@@ -415,8 +569,22 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
         if (LIST_EVENTS.has(e.type)) sse.send({ data: { type: e.type, taskId: e.taskId } });
       }),
     );
+    // B-026: scheduler occupancy, `{type: 'slots_changed', running, max, queued}` (no taskId).
+    sse.onClose(
+      orchestrator.subscribeSlots((e) => {
+        if (LIST_EVENTS.has(e.type)) sse.send({ data: e });
+      }),
+    );
     sse.send({ data: { type: 'hello' } });
   });
+
+  /** B-061: live board (sessions, open cross events, gate locks, harness log). */
+  app.get<{ Querystring: { projectId?: string } }>('/api/board', async (req) =>
+    buildBoard(ctx, req.query.projectId || undefined, (t) => toTaskView(t, projects.get(t.projectId), orchestrator, settings.get().defaultMaxIterations, agentCtx)),
+  );
+
+  /** B-026: `{running, max, queued}` — tasks running, the maxParallel setting, tasks waiting in the queue. */
+  app.get('/api/slots', async () => orchestrator.slots());
 
   // ------------------------------------------------------------ audit
 
@@ -483,6 +651,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (r.error) throw new HttpError(400, r.error);
     const next = settings.update(r.value!);
     orchestrator.setDefaultMaxIterations(next.defaultMaxIterations);
+    orchestrator.setDefaultBudgetCap(next.defaultBudgetCap);
+    orchestrator.setCoordinatorMaxTurns(next.coordinatorMaxTurns);
+    orchestrator.setLimits({ maxParallel: next.maxParallel, maxPerProject: next.maxPerProject, providerConcurrency: next.providerConcurrency });
     return settingsView();
   });
 

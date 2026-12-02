@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-119**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-157**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -30,7 +30,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
 | **M8** | Danh sách agent, review nhiều agent, GitHub Copilot (chỉ đọc), swimlane. | 4d (trừ Parallel/Join) | 7 |
 | **M9** | Hoàn thiện: token/ngân sách, phím tắt, đường dẫn, mobile. | 5 | 2 |
 
-Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
+Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 
 ## 3. Bảng tổng hợp
 
@@ -59,57 +59,60 @@ Tổng: **74 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-021 | Server: `POST /api/tasks/:id/resume`, SSE sau resume, `resumable` | M2 | S | B-019 | done |
 | B-022 | Web: nút Resume trên thẻ lỗi + ô nhập hướng dẫn | M2 | M | B-004, B-020, B-021 | done |
 | B-023 | Fork session (core + API + nút) | M2 | M | B-007 | done |
-| B-024 | Tách `TaskRunner` khỏi `Orchestrator` (không đổi hành vi) | M3 | M | B-019 | todo |
-| B-025 | Scheduler: `maxParallel`, nhiều approval cùng lúc, recover/shutdown | M3 | M | B-024 | todo |
-| B-026 | Giới hạn `maxPerProject`, semaphore theo provider, `slots_changed` | M3 | M | B-025 | todo |
-| B-027 | Khóa gate `full` theo project + thử lại `index.lock` | M3 | M | B-025 | todo |
-| B-028 | Test tích hợp song song + audit đồng thời + quyết định thay D-06 | M3 | M | B-026, B-027 | todo |
-| B-029 | Web: thanh bên (session gần đây, slots) + đổi chữ Task → Session | M3 | M | B-026 | todo |
-| B-030 | Web: trang Sessions có "Needs you", bộ lọc, thông báo trình duyệt | M3 | M | B-015, B-029 | todo |
-| B-031 | Skill: schema mở rộng + thứ tự Settings → Skill → Session | M4 | M | B-007 | todo |
-| B-032 | Skill: hai nguồn (global, project) + `source`/`kind` | M4 | M | B-031 | todo |
-| B-033 | API CRUD skill (ghi nguyên tử, lỗi theo trường) | M4 | M | B-032 | todo |
-| B-034 | Skill dry-run + thống kê theo skill | M4 | S | B-033 | todo |
-| B-035 | G0 ép `tools.writeAllow` của skill | M4 | M | B-031 | todo |
-| B-036 | Web: màn hình Skills (danh sách + form) | M4 | M | B-033 | todo |
-| B-037 | Web: Skills chế độ YAML, Duplicate, Dry-run; thẻ skill ở New session | M4 | M | B-034, B-036 | todo |
+| B-024 | Tách `TaskRunner` khỏi `Orchestrator` (không đổi hành vi) | M3 | M | B-019 | done |
+| B-025 | Scheduler: `maxParallel`, nhiều approval cùng lúc, recover/shutdown | M3 | M | B-024 | done |
+| B-026 | Giới hạn `maxPerProject`, semaphore theo provider, `slots_changed` | M3 | M | B-025 | done |
+| B-027 | Khóa gate `full` theo project + thử lại `index.lock` | M3 | M | B-025 | done |
+| B-028 | Test tích hợp song song + audit đồng thời + quyết định thay D-06 | M3 | M | B-026, B-027 | done |
+| B-029 | Web: thanh bên (session gần đây, slots) + đổi chữ Task → Session | M3 | M | B-026 | done |
+| B-030 | Web: trang Sessions có "Needs you", bộ lọc, thông báo trình duyệt | M3 | M | B-015, B-029 | done |
+| B-031 | Skill: schema mở rộng + thứ tự Settings → Skill → Session | M4 | M | B-007 | done |
+| B-032 | Skill: hai nguồn (global, project) + `source`/`kind` | M4 | M | B-031 | done |
+| B-033 | API CRUD skill (ghi nguyên tử, lỗi theo trường) | M4 | M | B-032 | done |
+| B-034 | Skill dry-run + thống kê theo skill | M4 | S | B-033 | done |
+| B-035 | G0 ép `tools.writeAllow` của skill | M4 | M | B-031 | done |
+| B-036 | Web: màn hình Skills (danh sách + form) | M4 | M | B-033 | done |
+| B-037 | Web: Skills chế độ YAML, Duplicate, Dry-run; thẻ skill ở New session | M4 | M | B-034, B-036 | done |
 | B-038 | Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` ở output | M5 | M | — | done |
 | B-039 | Gate `runtime: python \| node \| binary \| shell` | M5 | M | — | done |
 | B-040 | Helper `aidev_gate.py` (chỉ thư viện chuẩn) | M5 | M | B-038, B-039 | done |
 | B-041 | `use: builtin/<name>` + gate `scope` | M5 | M | B-040 | done |
 | B-042 | Gate có sẵn: `expect-fail`/`expect-pass`, `deps-changed` | M5 | M | B-041 | done |
 | B-043 | Gate có sẵn: `secrets`, `md-links`, `todo-left` | M5 | M | B-041 | done |
-| B-044 | Gate: `lock:` có tên, `parallel: true`, cache theo `cache_key` | M5 | M | B-038, B-027 | todo |
+| B-044 | Gate: `lock:` có tên, `parallel: true`, cache theo `cache_key` | M5 | M | B-038, B-027 | done |
 | B-045 | Tự kiểm tra gate trên fixture (runner + API) | M5 | M | B-039 | done |
 | B-046 | Thống kê gate từ audit: lịch sử, flaky, chưa từng fail | M5 | M | — | done |
 | B-047 | Web: màn hình Harness | M5 | M | B-045, B-046 | done |
 | B-047b | `GET /api/projects/:id/gates` + Harness gộp gate chưa từng chạy | M5 | S | B-047 | done |
-| B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | todo |
-| B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | todo |
-| B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | todo |
-| B-051 | Trình chạy flow + `standard` giống hệt hiện tại + cột `tasks.flow` | M6 | M | B-049, B-050 | todo |
-| B-052 | Flow `quick` và `docs` | M6 | M | B-051, B-041, B-043 | todo |
-| B-053 | Flow `bugfix` | M6 | M | B-052, B-042 | todo |
-| B-054 | API flow + chọn flow khi tạo task + Decider `chooseFlow` | M6 | M | B-051 | todo |
-| B-055 | Web: chọn flow và xem các bước ở New session | M6 | M | B-054 | todo |
-| B-056 | Web: sửa flow (thêm, xóa, đổi thứ tự, `on_fail`) | M6 | M | B-055 | todo |
-| B-057 | Phát hiện hai session cùng sửa một file | M7 | M | B-028 | todo |
-| B-058 | `task_deps` (after/stack) + scheduler tôn trọng phụ thuộc + API quyết định | M7 | M | B-057, B-023 | todo |
-| B-059 | Base bị dịch: phát hiện, rebase, chạy lại G1/G2 | M7 | M | B-058 | todo |
-| B-060 | Handoff finding giữa các session (người dùng duyệt) | M7 | M | B-057, B-020 | todo |
-| B-061 | `GET /api/board` | M7 | S | B-057 | todo |
-| B-062 | Web: Live board v1 | M7 | M | B-061 | todo |
-| B-063 | Coordinator: `parent_task_id`, bảng đề xuất, API duyệt | M7 | M | B-058 | todo |
-| B-064 | Coordinator: lượt chạy chỉ đọc sinh đề xuất `split`/`depends_on`/`brief` | M7 | M | B-063, B-006 | todo |
-| B-065 | `agents.yaml`: loader, kiểm tra, `GET /api/agents` | M8 | M | B-006 | todo |
-| B-066 | Bước flow tham chiếu agent; ép `access: read` và `allow_write` theo agent | M8 | M | B-065, B-051, B-035, B-041 | todo |
-| B-067 | Bước review nhiều agent + cách gộp | M8 | M | B-066 | todo |
-| B-068 | Gộp finding trùng + Decider `isSameFinding` + ghi nguồn | M8 | M | B-067 | todo |
-| B-069 | `CopilotProvider` (chỉ đọc) + trạng thái đăng nhập | M8 | M | B-006 | todo |
-| B-070 | Web: danh sách agent ở New session + provider Copilot ở Settings | M8 | M | B-067, B-069, B-055 | todo |
-| B-071 | Web: component swimlane (Live board + tab Flow) | M8 | M | B-062, B-055 | todo |
-| B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | todo |
-| B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | todo |
+| B-048 | Phản hồi nhanh sau mỗi lần sửa (`on: edit`, PostToolUse) | M5 | M | B-039 | done |
+| B-049 | Flow: schema, loader, kiểm tra hợp lệ, định nghĩa `standard` | M6 | M | — | done |
+| B-050 | Tách `runTask` thành các hàm bước (không đổi hành vi) | M6 | M | B-024 | done |
+| B-051 | Trình chạy flow + `standard` giống hệt hiện tại + cột `tasks.flow` | M6 | M | B-049, B-050 | done |
+| B-052 | Flow `quick` và `docs` | M6 | M | B-051, B-041, B-043 | done |
+| B-053 | Flow `bugfix` | M6 | M | B-052, B-042 | done |
+| B-054 | API flow + chọn flow khi tạo task + Decider `chooseFlow` | M6 | M | B-051 | done |
+| B-055 | Web: chọn flow và xem các bước ở New session | M6 | M | B-054 | done |
+| B-056 | Web: sửa flow (thêm, xóa, đổi thứ tự, `on_fail`) | M6 | M | B-055 | done |
+| B-057 | Phát hiện hai session cùng sửa một file | M7 | M | B-028 | done |
+| B-058 | `task_deps` (after/stack) + scheduler tôn trọng phụ thuộc + API quyết định | M7 | M | B-057, B-023 | done |
+| B-059 | Base bị dịch: phát hiện, rebase, chạy lại G1/G2 | M7 | M | B-058 | done (a; b → mục 7) |
+| B-060 | Handoff finding giữa các session (người dùng duyệt) | M7 | M | B-057, B-020 | done |
+| B-061 | `GET /api/board` | M7 | S | B-057 | done |
+| B-062 | Web: Live board v1 | M7 | M | B-061 | done |
+| B-063 | Coordinator: `parent_task_id`, bảng đề xuất, API duyệt | M7 | M | B-058 | done |
+| B-064 | Coordinator: lượt chạy chỉ đọc sinh đề xuất `split`/`depends_on`/`brief` | M7 | M | B-063, B-006 | split → a, b |
+| B-064a | Coordinator (core + API): phase `coordinate`, vòng coordinator, fake, `kind: coordinator` | M7 | M | B-063, B-006 | done |
+| B-064b | Coordinator: dải coordinator trên Live board (session con, nhãn phụ thuộc, Approve/Reject) | M7 | S | B-064a | done |
+| B-065 | `agents.yaml`: loader, kiểm tra, `GET /api/agents` | M8 | M | B-006 | done |
+| B-066 | Bước flow tham chiếu agent; ép `access: read` và `allow_write` theo agent | M8 | M | B-065, B-051, B-035, B-041 | done |
+| B-067 | Bước review nhiều agent + cách gộp | M8 | M | B-066 | done |
+| B-068 | Gộp finding trùng + Decider `isSameFinding` + ghi nguồn | M8 | M | B-067 | done |
+| B-069 | `CopilotProvider` (chỉ đọc) + trạng thái đăng nhập | M8 | M | B-006 | done |
+| B-070 | Web: danh sách agent ở New session + provider Copilot ở Settings | M8 | M | B-067, B-069, B-055 | done |
+| B-071 | Web: component swimlane (Live board + tab Flow) | M8 | M | B-062, B-055 | done |
+| B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | done |
+| B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | done |
+| B-074 | Web: form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session | M9 | S | B-054, B-072 | done |
 
 ## 4. Chi tiết từng item
 
@@ -411,6 +414,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 
 ### M5 — Harness cho gate
 
+- **Ghi chú thêm (từ B-032, cho B-037):** skill `draft` hiện vẫn nằm trong danh sách Decider nên `auto` có thể chọn — B-037 loại draft khỏi `auto` (filter ở `resolveSkill`). `SkillInfo` ở web chưa có các trường mới.
+
 #### B-038 — Contract gate v2: `AIDEV_CONTEXT` + `metrics`/`cache_key` (M)
 - **Vì sao:** H2. Hiện gate chỉ nhận `AIDEV_TASK_ID`, `AIDEV_ITERATION`, `AIDEV_STAGE` (`runner.ts:103–107`) và `AIDEV_GATE`, `AIDEV_GATE_ATTEMPT`.
 - **Làm:** trước mỗi stage, ghi file JSON ngữ cảnh ra thư mục tạm **ngoài worktree** và đặt `AIDEV_CONTEXT`: `version: 2`, `task {id, description}`, `step`/`stage`, `iteration`, `worktree`, `base_ref`, `changed_files[] {path, added, removed}`, `plan`, `review`, `previous_results[]`. `GateStageInput` thêm các trường cần thiết. `parseGateStdout` nhận thêm `metrics` (object số) và `cache_key` (chuỗi) → `GateResult.metrics`/`cacheKey`.
@@ -531,6 +536,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Test:** `core/test/flows/flows.test.ts`, `core/test/integration.test.ts`.
 - **Ghi chú:** `quick` bỏ review của model — lệch mục tiêu SPEC §1, cần D mới (Q12c).
 
+- **Ghi chú thêm (từ B-051 + review, bắt buộc trước khi cho chọn flow khác `standard`):** (1) `stateMachine.ts` `TRANSITIONS` chỉ mở đường của `standard` — flow hợp lệ theo validator (không plan, không g2, hai gate cùng stage, on_fail về plan, không review) sẽ chết `invalid task transition`; mở bảng chuyển cho các shape validator cho phép (hoặc để validator từ chối shape chưa hỗ trợ) và dời lệnh chuyển PLANNING đầu `runTask` vào bước plan. (2) Resume nên đọc flow từ `baseRef` (bản trước khi agent chạy), không từ HEAD của nhánh task. (3) `feedback` của plan xóa sau khi plan chạy. (4) `implement` của host đang bỏ qua `step.prompt`/`allow_write`; flow không plan thì `plan = ''`, prompt implement bỏ mục plan. (5) `previous_results` khóa theo stage — hai bước cùng stage ghi đè nhau. (6) `resumeBlocker` giả định có g1 + g2.
+
 #### B-053 — Flow `bugfix` (M)
 - **Làm:** `bugfix.yaml` như phân tích mục 4.1: `repro` (chỉ ghi file test) → `must-fail` (`expect-fail`, `on_fail: repro`) → `fix` → `checks` (`expect-pass` + quick/integrity/full) → review → PR. Biến `{{changed_tests}}` lấy từ diff của bước `repro`. Kịch bản fake mới `bugfix`.
 - **File:** `packages/core/flows/bugfix.yaml`, `packages/core/src/flows/interpreter.ts`, `packages/core/src/providers/fake.ts`.
@@ -556,6 +563,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** xóa bước review khỏi `standard` rồi tạo session → session không có REVIEWING; flow sai không gửi được và hiện lỗi cạnh bước.
 - **Test:** `web/lib/flow.test.ts` (thao tác sửa + validate), `server/app.test.ts`.
 
+- **Ghi chú thêm (từ B-055, cho B-056):** `lib/flow.ts` đã có `FlowWire`, `flowChips`, `mapIssues`, `flowPayload`; `api.createTask` chưa gửi `flowOverride`; `/api/flows` chỉ trả bước rút gọn — trình sửa cần định nghĩa đầy đủ (mở rộng `summarizeSteps` hoặc thêm endpoint trả flow gốc).
+
 ---
 
 ### M7 — Cross-session + Live board + coordinator cơ bản
@@ -580,6 +589,7 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** rebase sạch → G1/G2 chạy lại, audit `base_rebased {from, to}`; rebase xung đột → worktree nguyên trạng, vòng mới với findings xung đột; kiểm tra D-88 (baseRef là tổ tiên) vẫn đúng sau rebase.
 - **Test:** `core/test/workspace/gitWorkspace.test.ts`, `core/test/integration.test.ts`.
 - **Ghi chú:** aidev không merge PR nên "session A merge" phải được định nghĩa lại (Q13).
+- **Tách (vượt cỡ):** **B-059a** (đã làm) = `Workspace.{baseAdvanced, fetchBase, rebase, withCheckout}` + fake, áp dụng ở ranh giới bước trong TaskRunner, `POST /api/tasks/:id/sync-base`; task stack đi theo `aidev/<A>` khi người dùng bấm sync. **B-059b** (chưa làm) = phát hiện tự động "stack-base có commit mới" (event `base_advanced {taskId, on}` + `cross_events` kind `base_advanced`). Lưu ý cho B-059b: theo D-137 task stack chỉ bắt đầu khi A đã `PR_CREATED` (không resume được), nên A không còn commit nào qua aidev sau khi B tách ra — chỉ commit ngoài aidev lên `aidev/<A>` mới đẩy base; cần định nghĩa lại nguồn phát hiện trước khi làm.
 
 #### B-060 — Handoff finding giữa các session (M)
 - **Làm:** khi review của A có finding ở file mà B (đang chạy, cùng project) cũng sửa → `cross_events` kind `handoff` ở trạng thái `proposed`; người dùng duyệt → finding được chèn vào prompt lượt implement kế tiếp của B (dùng cơ chế `note` của B-020), audit `handoff_applied`.
@@ -611,6 +621,9 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** fake mode: epic → 2 đề xuất `split`; output không hợp lệ → thử lại 1 lần rồi dừng (như review, SPEC §4); coordinator không có tool ghi (G_PLAN-kiểu snapshot kiểm tra lại).
 - **Test:** `core/test/orchestrator.test.ts`, `core/test/providers/claude.test.ts`.
 - **Ghi chú:** coordinator là một session đặc biệt chiếm slot và quota (Q24).
+- **Tách (vượt cỡ):**
+  - **B-064a** — core + API: phase `coordinate` (ClaudeProvider: bộ tool phase plan), `orchestrator/coordinator.ts` (vòng lượt, debounce, trần `coordinatorMaxTurns`, snapshot trước/sau, end reason `coordinator_done`), fake `fakeCoordinator`, Settings `coordinatorEnabled`/`coordinatorMaxTurns`, `POST /api/tasks {kind: 'coordinator'}` (409 `coordinator_disabled` khi tắt), event `proposals_created`. Test: `core/test/coordinator.test.ts`, `core/test/providers/claude.test.ts`, `server/src/coordinator.test.ts`.
+  - **B-064b** — Board: dải coordinator (`/api/board` trả coordinator + session con + đề xuất mở; `web/lib/board.ts` hàm thuần + test; nút Approve/Reject gọi API B-063). File: `apps/server/src/board.ts`, `apps/web/src/lib/{board,api,types}.ts`, `apps/web/src/pages/Board.tsx`.
 
 ---
 
@@ -627,6 +640,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** `packages/core/src/flows/{schema,interpreter}.ts`, `packages/core/src/orchestrator/taskRunner.ts`, `packages/core/src/gates/builtin.ts`, `packages/core/flows/bugfix.yaml`.
 - **Nghiệm thu (tiêu chí 4d, phần 1):** `bugfix` với `@tester`/`@builder`: builder sửa test của tester thì bị chặn; agent `access: read` làm đổi file → bước fail.
 - **Test:** `core/test/flows/flows.test.ts`, `core/test/integration.test.ts`.
+
+- **Ghi chú thêm (từ B-053):** dùng `reproFiles` của interpreter (ngữ cảnh `repro_files`) — băm các file đó sau `repro`, bước `fix` đổi chúng → fail; `@tester`/`@builder` ánh xạ vào `agent` của bước `repro`/`fix`; băm phải sống qua resume (hiện `reproFiles` mất khi resume — lưu vào audit hoặc suy lại).
 
 #### B-067 — Bước review nhiều agent + cách gộp (M)
 - **Làm:** bước `review` nhận nhiều agent, chạy song song (chỉ đọc, mỗi agent session riêng, tôn trọng semaphore provider); `merge: all-pass | any-critical-blocks | majority`; event `review` mỗi reviewer một bản + một event `review_merged`. G3 đếm trên kết quả gộp. Một reviewer lỗi (model/quota) → theo `merge` quyết định fail hay bỏ qua, ghi rõ trong audit.
@@ -654,6 +669,8 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** thêm reviewer thứ hai trên UI → session chạy 2 reviewer; cảnh báo trùng model hiện đúng.
 - **Test:** thêm `web/lib/agents.test.ts` (cảnh báo review chéo, validate roster).
 
+- **Ghi chú thêm (từ B-067, cho B-070):** `GET /api/flows` trả `agents?`/`merge?`; `board.ts` và `lib/swimlane.ts` vẫn giả định một reviewer mỗi bước review (chưa hiểu `review_merged`); FlowEditor chưa có ô `agents`/`merge`; `GET /api/agents` chưa liệt kê `tester`/`builder` built-in; timeline chưa hiển thị `step_guard_failed`/`repro_files_locked`.
+
 #### B-071 — Web: component swimlane (M)
 - **Làm:** component `Swimlane`: mỗi agent (và hàng `orchestrator`, `jev`) một hàng, mỗi bước flow một cột; ô có trạng thái next/running/done/fail ↺/needs you; cột "Running now"; dòng handoff mới nhất. Dùng ở Live board và tab Flow của Session detail. Khung JEV: số lần gọi, số lần fallback, độ tin cậy gần nhất so với ngưỡng 0.8 (từ audit `skill_selected`, `finding_check`, …).
 - **File:** thêm `apps/web/src/Swimlane.tsx`, `apps/web/src/lib/swimlane.ts`, `apps/web/src/pages/{Board,TaskDetail}.tsx`, `apps/server/src/board.ts`.
@@ -676,6 +693,12 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** thêm `apps/web/src/lib/shortcuts.ts`, `apps/web/src/App.tsx`, `styles.css`.
 - **Nghiệm thu:** phím tắt không kích hoạt trong `textarea`/`input`; trang session không còn đường dẫn `~/.aidev/worktrees/...` ngoài Logs.
 - **Test:** thêm `web/lib/shortcuts.test.ts`.
+
+#### B-074 — Form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session (S)
+- **Vì sao:** phát hiện sau B-072: form skill (B-036) chỉ serialize các trường nó biết, nên lưu bằng form làm mất `defaultFlow` (B-054) và `budgetCap` (B-072). New session chưa có ô `budgetCap`.
+- **Làm:** `lib/skillForm.ts` giữ nguyên các trường chưa biết khi chuyển form ↔ object; thêm ô `defaultFlow` (chọn từ `/api/flows`) và `budgetCap`; New session thêm ô ngân sách token (gợi ý từ skill/settings).
+- **File:** `apps/web/src/lib/skillForm.ts`, `apps/web/src/pages/{Skills,NewTask}.tsx`.
+- **Test:** `web/lib/skillForm.test.ts` (round-trip giữ trường lạ).
 
 ## 5. Làm tiếp theo
 
@@ -701,7 +724,7 @@ Mỗi mục cần một quyết định (D mới) trước hoặc trong item đ�
 - **Q4 — D-30/D-55 ↔ `end_reason` mới.** D-30: mọi lỗi agent là `agent_error`; D-55: loại lỗi đi bằng tiền tố message. B-003 thêm tiền tố `model:` **và** `end_reason` riêng. Có nên làm tương tự cho `quota`/`auth` (để "Needs you" phân loại được) không?
 - **Q9a — D-34 ↔ "không cho xóa skill built-in".** Skill mẫu được **copy** vào `~/.aidev/skills` và D-34 nói skill người dùng đã xóa thì không tạo lại. Tức là hiện built-in xóa được và sửa được. Chọn một: giữ D-34 (built-in chỉ là nhãn) hay đổi sang built-in đọc thẳng từ package, không sửa được.
 - **Q10 — SPEC §2 "script viết bằng Node" ↔ gate Python (`uv`).** Thư viện gate có sẵn bằng Python làm Python thành phụ thuộc bắt buộc của tính năng lõi (flow `docs`, `bugfix` cần `scope`, `expect-fail`). Đề xuất: gate có sẵn viết bằng TypeScript chạy in-process, Python chỉ dành cho gate người dùng viết; hoặc chấp nhận Python ≥ 3.10 là yêu cầu. Liên quan: `aidev_gate.py` "copy vào `.aidev/gates/lib/`" — ai copy? Agent không ghi được `.aidev/**` (G0), file chưa commit không vào worktree (D-46), và copy làm đổi checksum `.aidev/**`. Đề xuất dùng `PYTHONPATH` trỏ vào package (B-040).
-- **Q12c — SPEC §1 (luôn có GPT review) ↔ flow `quick` và flow tự sửa bỏ bước review.** Quy tắc validate của phân tích chỉ đòi "`pr` sau ít nhất một gate". Có cho phép PR không qua review của model không?
+- **Q12c — [đã chốt: D-121]** SPEC §1 (luôn có GPT review) ↔ flow `quick` và flow tự sửa bỏ bước review.** Quy tắc validate của phân tích chỉ đòi "`pr` sau ít nhất một gate". Có cho phép PR không qua review của model không?
 
 **Kế hoạch mơ hồ hoặc lệch code**
 
@@ -712,11 +735,11 @@ Mỗi mục cần một quyết định (D mới) trước hoặc trong item đ�
 - **Q9b — Skill/flow/agents theo project (`<repo>/.aidev/...`).** Đọc từ bản đã commit trong worktree (nhất quán với gates.yaml, D-46/D-82) hay từ thư mục làm việc? UI có được **ghi** vào repo của người dùng không (làm bẩn working tree, phải commit mới có hiệu lực)? Đề xuất: UI chỉ ghi global; bản project chỉ đọc.
 - **Q9c — Thứ tự Settings → Skill → Session cho approvals.** `approve_plan`/`approve_pr` là `NOT NULL DEFAULT 0`, không biểu diễn được "session không chỉ định". Cần migration hoặc để form New session gửi giá trị đã gộp.
 - **Q11 — `aidev gate test <name>`.** Repo không có CLI `aidev` (chỉ `pnpm dev|start|smoke:real`). B-045 dùng API + `pnpm gate:test`. Có muốn thêm `bin` thật không?
-- **Q12a — Đếm vòng và phát hiện kẹt trong flow.** D-24: "một vòng = một lần IMPLEMENTING"; D-09 so findings của 2 vòng fail liên tiếp. Với flow có nhiều bước agent (`repro`, `fix`) và nhiều `on_fail` khác đích, một vòng là gì, `max_iterations` đếm theo flow hay theo bước?
-- **Q12b — Ánh xạ `kind` → `TaskState`.** Phân tích nói mỗi `kind` ánh xạ về state có sẵn, nhưng: bước gate gồm `[quick, integrity, full]` là G1 hay G2 (thời điểm restore D-91 phụ thuộc điều này); flow `review-only` không tạo PR nên **không có state cuối phù hợp** (`PR_CREATED` sai nghĩa) — cần state mới (ví dụ `DONE`) và UI/audit cũ phải hiểu.
-- **Q12d — "`standard` giống hệt SPEC §4".** Hành vi hiện tại gồm nhiều quy tắc ngoài sơ đồ: `VERIFYING_FINDINGS` (D-25), vòng không đổi gì (D-84), G_PLAN fail → FAILED (D-22), env_error chạy lại stage (D-21), verdict fail không finding (D-36). Flow YAML không biểu diễn được hết; B-051 phải giữ chúng trong interpreter. Rủi ro cao nhất của cả backlog cùng với B-024.
-- **Q12e — Finding "cần người duyệt".** `deps-changed` báo `major` thì agent không thể tự sửa → loop kẹt. Cần mức "chờ người dùng chấp nhận" (liên quan `approval` step) — kế hoạch chưa có.
-- **Q12f — `cache_key`.** Phân tích: gate in `cache_key` ở output để "bỏ qua gate khi input không đổi" — nhưng muốn có key thì gate đã phải chạy. B-044 diễn giải thành `cache_inputs` do harness băm.
+- **Q12a — [đã chốt: D-121]** Đếm vòng và phát hiện kẹt trong flow.** D-24: "một vòng = một lần IMPLEMENTING"; D-09 so findings của 2 vòng fail liên tiếp. Với flow có nhiều bước agent (`repro`, `fix`) và nhiều `on_fail` khác đích, một vòng là gì, `max_iterations` đếm theo flow hay theo bước?
+- **Q12b — [đã chốt: D-121]** Ánh xạ `kind` → `TaskState`.** Phân tích nói mỗi `kind` ánh xạ về state có sẵn, nhưng: bước gate gồm `[quick, integrity, full]` là G1 hay G2 (thời điểm restore D-91 phụ thuộc điều này); flow `review-only` không tạo PR nên **không có state cuối phù hợp** (`PR_CREATED` sai nghĩa) — cần state mới (ví dụ `DONE`) và UI/audit cũ phải hiểu.
+- **Q12d — [đã chốt: D-121]** "`standard` giống hệt SPEC §4".** Hành vi hiện tại gồm nhiều quy tắc ngoài sơ đồ: `VERIFYING_FINDINGS` (D-25), vòng không đổi gì (D-84), G_PLAN fail → FAILED (D-22), env_error chạy lại stage (D-21), verdict fail không finding (D-36). Flow YAML không biểu diễn được hết; B-051 phải giữ chúng trong interpreter. Rủi ro cao nhất của cả backlog cùng với B-024.
+- **Q12e — [đã chốt: D-121]** Finding "cần người duyệt".** `deps-changed` báo `major` thì agent không thể tự sửa → loop kẹt. Cần mức "chờ người dùng chấp nhận" (liên quan `approval` step) — kế hoạch chưa có.
+- **Q12f — [đã chốt: D-121]** `cache_key`.** Phân tích: gate in `cache_key` ở output để "bỏ qua gate khi input không đổi" — nhưng muốn có key thì gate đã phải chạy. B-044 diễn giải thành `cache_inputs` do harness băm.
 - **Q13 — "Khi một session merge, session còn lại tự rebase".** aidev chỉ tạo PR, không merge và không theo dõi PR. Phát hiện base dịch cần `git fetch` định kỳ (mạng; fake mode không có remote mạng — D-77) hoặc nút bấm tay. Rebase đổi `baseRef` (đang lưu dạng sha, D-46) và phải khớp kiểm tra tổ tiên D-88. **Q13b:** PR của session fork/stack có base là nhánh `aidev/<A>` (chưa chắc có trên remote, D-93) hay nhánh gốc?
 - **Q15 — `implementer_provider`.** Kế hoạch thêm cột này, hàm ý Codex/Copilot làm implementer. Hiện Codex chỉ chạy sandbox read-only (D-16, D-59, D-68) và không có G0. Trong M1–M7 implementer chỉ là Claude; mở cho provider khác cần D riêng về sandbox ghi.
 - **Q16 — Nút "Open worktree".** Server phải spawn lệnh của hệ điều hành theo yêu cầu HTTP — cần cân nhắc với D-15/D-73. B-016 chỉ hiện đường dẫn + nút copy.
@@ -746,4 +769,5 @@ Mỗi mục cần một quyết định (D mới) trước hoặc trong item đ�
 | **Flow `refactor`, `review-only`; gate `api-surface`** | `review-only` cần state cuối mới (Q12b); `api-surface` chưa có định nghĩa "export công khai" theo ngôn ngữ. | Sau B-053, khi Q12b được chốt. |
 | **Template session ("Save as template")** | "New session with same settings" (B-004) và Fork (B-023) đã che phần lớn nhu cầu. | Khi người dùng lặp lại cùng cấu hình ≥ 3 lần. |
 | **`retry_on_flaky` tự gợi ý, xu hướng `metrics`** | Cần dữ liệu từ B-046 trước. | Sau B-047 có dữ liệu thật. |
+| **B-059b — tự phát hiện base của task stack đã tiến** (event `base_advanced`, cross_events) | Theo D-137 task được stack lên chỉ bắt đầu sau khi A PR_CREATED, và A không chạy tiếp; chỉ commit ngoài aidev trên `aidev/<A>` mới làm base tiến, mà D-150 cố ý không tin ref đó. Nút sync tay đã đủ. | Khi aidev theo dõi PR (merge/close) hoặc cho phép resume task PR_CREATED. |
 | **Chụp lại `docs/evidence/`** | UI đổi liên tục trong M2–M3. | Cuối M3 (một phiên riêng, theo D-14). |

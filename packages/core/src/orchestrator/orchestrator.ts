@@ -1,46 +1,57 @@
 import { existsSync } from 'node:fs';
-import type { AuditLog } from '../audit/auditLog.js';
-import type { NewTaskInput, ProjectStore, Task, TaskStore } from '../db/stores.js';
-import type { Decider, FindingResolution, SkillChoice } from '../decider/types.js';
-import type { GateResult, GateRunner, GateSession, GateStage, GateStageInput } from '../gates/types.js';
-import { MODEL_PREFIX, redactSecrets } from '../providers/errors.js';
-import { isBlockedToolCall } from '../providers/g0.js';
-import type { AgentPhase } from '../providers/phase.js';
-import type { AgentEvent, AgentProvider } from '../providers/types.js';
-import type { Skill, SkillRegistry } from '../skills/types.js';
-import type { Actor, EndReason, Finding, ReviewResult, TaskState } from '../types.js';
+import type { CrossEvent, CrossEventStore, NewTaskInput, Proposal, ProposalStore, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
+import { parseProposalPayload, splitOrder } from './proposals.js';
+import { DEFAULT_COORDINATOR_DEBOUNCE_MS, DEFAULT_COORDINATOR_MAX_TURNS } from './coordinator.js';
+import type { HandoffEventPayload } from './crossSession.js';
+import { HandoffDetector, OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
+import { isTestFile } from '../gates/integrity.js';
+import type { BaseSyncReason } from '../workspace/types.js';
+import { redactSecrets } from '../providers/errors.js';
+import type { Actor, EndReason, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
-import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
-import type { AgentRole, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, ResumeAgentOverride, UsageTotals } from './events.js';
-import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
-import { findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
-import { DEFAULT_MAX_PATCH_CHARS, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText } from './prompts.js';
-import { parseReview } from './review.js';
-import { assertTransition, canResume, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
+import type { CrossEventAction, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, SlotsListener, SlotsView, TaskDepRef, WaitingOn } from './events.js';
+import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
+import type { Skill } from '../skills/types.js';
+import { KeyedSemaphores } from './semaphore.js';
+import { DEFAULT_MAX_PATCH_CHARS, type HandoffSection } from './prompts.js';
+import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
+import {
+  TaskRunner,
+  baseSyncRecovery,
+  errorMessage,
+  lastReviewerProvider,
+  reviewTargetBlocker,
+  storedHandle,
+  taskResumeFlowShape,
+  type ApprovalDecision,
+  type ApprovalKind,
+  type BaseSyncRequest,
+  type ResumeOptions,
+  type TaskRunnerDeps,
+  type TaskRunnerHost,
+} from './taskRunner.js';
 
-/** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6). */
-export interface OrchestratorDeps {
-  tasks: TaskStore;
-  projects: ProjectStore;
-  audit: AuditLog;
-  /** Claude in production: PLANNING and IMPLEMENTING. */
-  implementer: AgentProvider;
-  /** Codex in production: REVIEWING. May be the same instance as `implementer` in tests. */
-  reviewer: AgentProvider;
-  /**
-   * Optional per-task provider choice (B-006): called once per role per run with the task's
-   * `<role>_provider` (undefined = not chosen). Absent → `implementer` / `reviewer` above.
-   */
-  resolveProvider?: ResolveProvider;
-  gates: GateRunner;
-  workspace: Workspace;
-  decider: Decider;
-  skills: SkillRegistry;
+// Declared in taskRunner.ts since B-024; still part of this module's public API.
+export { agentActor } from './taskRunner.js';
+export type { ApprovalDecision, ApprovalKind, ResumeOptions } from './taskRunner.js';
+
+/** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6); see TaskRunnerDeps. */
+export interface OrchestratorDeps extends TaskRunnerDeps {
+  /** `cross_events` (B-057). Absent → no cross-session detection (overlap). */
+  crossEvents?: CrossEventStore;
+  /** `task_deps` (B-058). Absent → no dependencies (addDependency throws `unsupported`). */
+  taskDeps?: TaskDepStore;
+  /** `proposals` (B-063). Absent → approveProposal / rejectProposal throw `unsupported`. */
+  proposals?: ProposalStore;
+  /** Run `fn` in one DB transaction (B-063: a split creates all its tasks or none); absent → `fn` runs as is. */
+  transaction?: <T>(fn: () => T) => T;
 }
 
 export interface OrchestratorConfig {
   /** Used when neither the task nor gates.yaml sets max_iterations. Default 5. */
   maxIterations?: number;
+  /** B-072: token cap for tasks whose own and skill's are unset. Default: none. */
+  defaultBudgetCap?: number | null;
   /** Per agent turn (D-18). Default 30 minutes. */
   agentTimeoutMs?: number;
   /** How many times a stage is re-run while a gate reports env_error (D-03). Default 2. */
@@ -49,37 +60,26 @@ export interface OrchestratorConfig {
   maxPatchChars?: number;
   /** shutdown(): how long to wait for a PR step that has already started (D-92). Default 30 000 ms. */
   shutdownPrWaitMs?: number;
+  /**
+   * How many tasks run at the same time (B-025). Default 1 (one task at a time, as D-06); the server
+   * passes its `maxParallel` setting (default 2, B-026).
+   */
+  maxParallel?: number;
+  /** How many tasks of one project run at the same time (B-026). Default 1. */
+  maxPerProject?: number;
+  /**
+   * Agent turns running at the same time per `provider.id` (B-026), e.g. `{claude: 1}`. A provider
+   * without an entry is unlimited. Waiting for a slot does not count toward `agentTimeoutMs` (D-18).
+   */
+  providerConcurrency?: Record<string, number>;
+  /** B-064: turns per coordinator task (Settings `coordinatorMaxTurns`). Default 5. */
+  coordinatorMaxTurns?: number;
+  /** B-064: quiet time after a child session changed state before the coordinator's next turn. Default 30 000 ms. */
+  coordinatorDebounceMs?: number;
 }
 
-export type ApprovalKind = 'plan' | 'pr';
-
-export interface ApprovalDecision {
-  approved: boolean;
-  comment?: string;
-}
-
-/** Options of Orchestrator.resume (B-019). */
-export interface ResumeOptions {
-  /**
-   * Where to continue. 'REVIEWING' reviews the last gated commit (B-019); 'IMPLEMENTING' starts a new
-   * round with the findings of the last failed round, read back from the audit (B-020).
-   */
-  from: ResumeState;
-  /** Reviewer for the rest of the task; stored on the task (a new provider resets model/effort unless given). */
-  reviewer?: ResumeAgentOverride;
-  /**
-   * Free text from the user (B-020), trimmed, at most MAX_RESUME_NOTE_CHARS, passed through redactSecrets.
-   * Goes into the first implement prompt after the resume under "User guidance" (never later rounds) and
-   * is recorded in `task_resumed`. A blank note counts as none.
-   */
-  note?: string;
-  /**
-   * New iteration cap for the task (integer, above the iterations already used); stored on the task.
-   * Without it, resuming a task whose cap is used up (`max_iterations`) into IMPLEMENTING grants exactly
-   * one more round (cap = iteration + 1), not stored.
-   */
-  maxIterations?: number;
-}
+/** The limits Orchestrator.setLimits can change at runtime (B-026). */
+export type SchedulerLimits = Pick<OrchestratorConfig, 'maxParallel' | 'maxPerProject' | 'providerConcurrency'>;
 
 /** Longest `note` accepted by Orchestrator.resume. */
 export const MAX_RESUME_NOTE_CHARS = 4000;
@@ -87,12 +87,80 @@ export const MAX_RESUME_NOTE_CHARS = 4000;
 /** Thrown by Orchestrator.resume when the task cannot be resumed; `code` is machine-readable (API 409/400). */
 export class ResumeError extends Error {
   constructor(
-    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations',
+    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations' | 'invalid_budget_cap' | 'budget_exhausted',
     message: string,
   ) {
     super(message);
     this.name = 'ResumeError';
   }
+}
+
+/** A dependency given with createTask / addDependency (B-058). */
+export interface DependencyInput {
+  taskId: string;
+  kind: TaskDepKind;
+}
+
+/**
+ * Thrown by the dependency API (B-058); `code` maps to HTTP: `not_found`/`not_a_dependency` 404; `stack_started`,
+ * `already_finished`, `not_open` 409; the rest 400.
+ */
+export class DependencyError extends Error {
+  constructor(
+    readonly code:
+      | 'not_found'
+      | 'unknown_dependency'
+      | 'cycle'
+      | 'multiple_stack'
+      | 'stack_cross_project'
+      | 'stack_started'
+      | 'already_finished'
+      | 'not_a_dependency'
+      | 'not_open'
+      | 'invalid_decision'
+      | 'unsupported',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'DependencyError';
+  }
+}
+
+/**
+ * Thrown by Orchestrator.requestBaseSync (B-059); `code` maps to HTTP: `not_found` 404, every other code 409.
+ * `terminal`: a finished task is never rebased (fork it instead, B-023); `not_running`: queued, not started, or no
+ * worktree yet; `too_late`: waiting for the PR approval or creating the PR (no step boundary left to apply it at);
+ * `unsupported`: the workspace cannot rebase; `needs_confirmation`: the new base changes test files or `.aidev/**`
+ * (`sync.files`) — nothing is queued until the request is repeated with `confirm: true`.
+ */
+export class BaseSyncError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'terminal' | 'not_running' | 'too_late' | 'unsupported' | 'needs_confirmation',
+    message: string,
+    readonly sync?: { from: string; to: string; branch: string; files: string[] },
+  ) {
+    super(message);
+    this.name = 'BaseSyncError';
+  }
+}
+
+/**
+ * Result of Orchestrator.requestBaseSync (B-059). Not advanced: `reason` (BaseSyncReason) and `detail` say why —
+ * notably `no_remote` / `fetch_failed`: the base is only ever taken from a fresh fetch, never from local refs.
+ */
+export type BaseSyncResult =
+  | { advanced: false; reason: BaseSyncReason; detail?: string }
+  | { advanced: true; from: string; to: string; branch: string; confirmedFiles?: string[] };
+
+/** B-059: a path whose change in a new base needs the user's confirmation: a test file (integrity heuristic) or `.aidev/**`. */
+export function baseSyncSensitive(path: string): boolean {
+  return isTestFile(path) || path === '.aidev' || path.startsWith('.aidev/');
+}
+
+/** Body of Orchestrator.decideCrossEvent (B-058). `first`: the task that goes first (default: the one that started first). */
+export interface CrossEventDecision {
+  action: CrossEventAction;
+  first?: string;
 }
 
 /** Options of Orchestrator.forkTask (B-023). Agent overrides replace the whole role, like POST /api/tasks. */
@@ -105,6 +173,7 @@ export interface ForkOptions {
   approvePlan?: boolean;
   approvePR?: boolean;
   maxIterations?: number | null;
+  budgetCap?: number | null;
 }
 
 /** Thrown by Orchestrator.forkTask; `code` is machine-readable (API 404/409). */
@@ -118,90 +187,63 @@ export class ForkError extends Error {
   }
 }
 
-/** Thrown inside a run to end the task in a terminal state. */
-class TaskEnd extends Error {
+/**
+ * Runs tasks through the SPEC §4 state machine: up to `maxParallel` at a time (B-025; default 1 = D-06)
+ * and up to `maxPerProject` per project (B-026). A free slot goes to the first queued task whose project
+ * is below its limit, so a task can start before older tasks of a busy project (not strict FIFO). Each run is a TaskRunner; every step is written to the audit log and emitted to
+ * subscribers (one synchronous `record`, so the audit hash chain stays linear while runs interleave).
+ */
+/**
+ * Thrown by Orchestrator.approveProposal / rejectProposal (B-063); `code` maps to HTTP: `not_found` 404;
+ * `not_open`, `unsupported` 409; `invalid_payload` 400 (the proposal is then marked `failed`).
+ */
+export class ProposalError extends Error {
   constructor(
-    readonly state: 'FAILED' | 'STOPPED',
-    readonly reason: EndReason,
-    readonly detail?: string,
+    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload',
+    message: string,
   ) {
-    super(`${state}: ${reason}${detail ? ` (${detail})` : ''}`);
+    super(message);
+    this.name = 'ProposalError';
   }
 }
 
-interface RunContext {
-  task: Task;
-  state: TaskState;
-  iteration: number;
-  stop: AbortController;
-  handle?: WorkspaceHandle;
-  skill?: Skill;
-  gates?: GateSession;
-  implementerSession?: string;
-  /** Provider of each role, resolved on first use and kept for the run (a review retry resumes the same vendor). */
-  providers?: Partial<Record<AgentRole, AgentProvider>>;
-  usage: Record<AgentRole, UsageTotals>;
-  /** Set right before createPullRequest starts; from then on stop() is refused (D-41). */
-  prStarted?: boolean;
-  /** task_finished has been recorded. */
-  finished?: boolean;
-  /** The gate session has been disposed. */
-  gatesDisposed?: boolean;
-}
-
-interface PendingApproval {
-  taskId: string;
-  kind: ApprovalKind;
-  resolve: (d: ApprovalDecision) => void;
-}
-
-const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 'codex' };
-
-/**
- * Audit actor of an agent: the vendor that actually ran (claude / codex); the role stays in the
- * payload (`role`, `providerId`). FakeProvider keeps the role mapping of D-27 (D-95).
- */
-export function agentActor(role: AgentRole, provider: Pick<AgentProvider, 'id'>): Actor {
-  return provider.id === 'claude' || provider.id === 'codex' ? provider.id : ROLE_ACTOR[role];
-}
-
-function anySignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
-  const ctl = new AbortController();
-  const cleanups: (() => void)[] = [];
-  for (const s of signals) {
-    if (s.aborted) {
-      ctl.abort(s.reason);
-      break;
-    }
-    const on = () => ctl.abort(s.reason);
-    s.addEventListener('abort', on, { once: true });
-    cleanups.push(() => s.removeEventListener('abort', on));
-  }
-  return { signal: ctl.signal, dispose: () => cleanups.forEach((c) => c()) };
-}
-
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
-
-/**
- * Runs tasks through the SPEC §4 state machine, one at a time (D-06, FIFO queue).
- * Every step is written to the audit log and emitted to subscribers.
- */
 export class Orchestrator {
   private readonly listeners = new Set<OrchestratorListener>();
   private readonly queue: string[] = [];
-  private current?: { taskId: string; ctx?: RunContext; stop: AbortController };
-  private pending?: PendingApproval;
+  /** The runs in progress, by task id (B-025; at most `maxParallel`). */
+  private readonly runners = new Map<string, TaskRunner>();
+  /** The promise of each run in `runners` (settles after the runner left the map). */
+  private readonly runs = new Map<string, Promise<void>>();
+  /** Project of each run in `runners` (maxPerProject, B-026). */
+  private readonly runProjects = new Map<string, string>();
+  /** Agent-turn slots per provider id (B-026). */
+  private readonly agentSlots: KeyedSemaphores;
+  private readonly slotListeners = new Set<SlotsListener>();
+  private lastSlots?: SlotsView;
   /** Queued resumes (B-019): the task stays FAILED/STOPPED in the DB until its run starts. */
   private readonly resumes = new Map<string, ResumeOptions>();
   /** Tasks whose resume() is checking the worktree (async), not yet queued. */
   private readonly resuming = new Set<string>();
   private idleWaiters: (() => void)[] = [];
   private readonly config: Required<OrchestratorConfig>;
-  /** Set by shutdown(): no new task starts and the running one ends without a terminal state (D-86). */
+  /** Set by shutdown(): no new task starts and the running ones end without a terminal state (D-86). */
   private shuttingDown = false;
-  private running?: Promise<void>;
+  /** What every TaskRunner gets from this orchestrator. */
+  private readonly host: TaskRunnerHost;
+  /** B-058: running tasks held at a step boundary, with the check that releases each one. */
+  private readonly paused = new Map<string, () => void>();
+  /** > 0 while approveProposal creates a split: no task may start before all of them exist (B-063). */
+  private kickHold = 0;
+  /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
+  private readonly overlaps?: OverlapDetector;
+  private readonly handoffs?: HandoffDetector;
+  /** B-059: base syncs requested for running tasks, taken by the runner at its next eligible step boundary. */
+  private readonly baseSyncs = new Map<string, BaseSyncRequest>();
+  /**
+   * B-064: each running coordinator: `dirty` = a child changed state and no wait took it yet; `timer` = the debounce in progress;
+   * `wake` = the waiting coordinator's resolve.
+   */
+  private readonly coordinators = new Map<string, { dirty: boolean; timer?: ReturnType<typeof setTimeout>; wake?: () => void }>();
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -209,11 +251,52 @@ export class Orchestrator {
   ) {
     this.config = {
       maxIterations: config.maxIterations ?? 5,
+      defaultBudgetCap: config.defaultBudgetCap ?? null,
       agentTimeoutMs: config.agentTimeoutMs ?? 30 * 60 * 1000,
       gateEnvRetries: config.gateEnvRetries ?? 2,
       maxPatchChars: config.maxPatchChars ?? DEFAULT_MAX_PATCH_CHARS,
       shutdownPrWaitMs: config.shutdownPrWaitMs ?? 30_000,
+      maxParallel: positiveInt(config.maxParallel ?? 1, 'maxParallel'),
+      maxPerProject: positiveInt(config.maxPerProject ?? 1, 'maxPerProject'),
+      providerConcurrency: providerLimits(config.providerConcurrency ?? {}),
+      coordinatorMaxTurns: positiveInt(config.coordinatorMaxTurns ?? DEFAULT_COORDINATOR_MAX_TURNS, 'coordinatorMaxTurns'),
+      coordinatorDebounceMs: Math.max(0, config.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS),
     };
+    this.agentSlots = new KeyedSemaphores(this.config.providerConcurrency);
+    this.host = {
+      deps: this.deps,
+      config: this.config,
+      record: (body, actor) => this.record(body, actor),
+      isShuttingDown: () => this.shuttingDown,
+      acquireAgentSlot: (providerId, signal) => this.agentSlots.acquire(providerId, signal),
+      pauseGate: (taskId, signal) => this.pauseGate(taskId, signal),
+      stackBase: (taskId) => this.stackBase(taskId),
+      takeBaseSync: (taskId) => {
+        const req = this.baseSyncs.get(taskId);
+        this.baseSyncs.delete(taskId);
+        return req;
+      },
+      takeHandoffs: (taskId, iteration) => this.takeHandoffs(taskId, iteration),
+      coordinator: {
+        children: (taskId) => this.children(taskId),
+        dependsOn: (taskId) => this.dependencies(taskId).flatMap((d) => this.deps.tasks.get(d.dependsOn) ?? []),
+        ...(this.deps.proposals ? { proposals: this.deps.proposals } : {}),
+        maxTurns: () => this.config.coordinatorMaxTurns,
+        waitForChange: (taskId, signal) => this.coordinatorWait(taskId, signal),
+      },
+    };
+    if (deps.crossEvents) {
+      const detectorDeps = {
+        tasks: deps.tasks,
+        audit: deps.audit,
+        crossEvents: deps.crossEvents,
+        // Running or waiting for an approval: both hold a runner (D-124).
+        activeTaskIds: () => this.runningTaskIds(),
+        record: (body: OrchestratorEventBody, actor: Actor) => this.record(body, actor),
+      };
+      this.overlaps = new OverlapDetector(detectorDeps);
+      this.handoffs = new HandoffDetector(detectorDeps);
+    }
   }
 
   // ---------------------------------------------------------------- public API
@@ -223,10 +306,45 @@ export class Orchestrator {
     return () => this.listeners.delete(listener);
   }
 
-  /** Create a task in CREATED and queue it (D-06). */
-  createTask(input: NewTaskInput): Task {
+  /** Listen to scheduler occupancy changes (B-026); separate from `subscribe`, nothing is audited. */
+  subscribeSlots(listener: SlotsListener): () => void {
+    this.slotListeners.add(listener);
+    return () => this.slotListeners.delete(listener);
+  }
+
+  /** Running tasks, the parallel limit, queued tasks (B-026; GET /api/slots). */
+  slots(): SlotsView {
+    return { running: this.runners.size, max: this.config.maxParallel, queued: this.queue.length };
+  }
+
+  /**
+   * Change the scheduler limits at runtime (Settings, B-026). Raising a limit starts queued tasks now;
+   * lowering one never stops a run (or an agent turn) in progress, it only holds back new ones.
+   */
+  setLimits(limits: SchedulerLimits): void {
+    if (limits.maxParallel !== undefined) this.config.maxParallel = positiveInt(limits.maxParallel, 'maxParallel');
+    if (limits.maxPerProject !== undefined) this.config.maxPerProject = positiveInt(limits.maxPerProject, 'maxPerProject');
+    if (limits.providerConcurrency !== undefined) {
+      this.config.providerConcurrency = providerLimits(limits.providerConcurrency);
+      this.agentSlots.setLimits(this.config.providerConcurrency);
+    }
+    this.kick();
+  }
+
+  /**
+   * Create a task in CREATED and queue it (D-06). `dependsOn` (B-058): checked before anything is created
+   * (DependencyError); the task starts only once every dependency is PR_CREATED.
+   */
+  createTask(input: NewTaskInput, opts: { dependsOn?: DependencyInput[] } = {}): Task {
     if (!this.deps.projects.get(input.projectId)) throw new Error(`project not found: ${input.projectId}`);
     if (input.maxIterations != null && input.maxIterations < 1) throw new Error('maxIterations must be >= 1');
+    if (input.budgetCap != null && (!Number.isInteger(input.budgetCap) || input.budgetCap < 1)) throw new Error('budgetCap must be an integer >= 1');
+    const dependsOn = [...new Map((opts.dependsOn ?? []).map((d) => [d.taskId, d])).values()];
+    const checked: DependencyInput[] = [];
+    for (const d of dependsOn) {
+      this.checkDependency(input.projectId, undefined, d, checked);
+      checked.push(d);
+    }
     const task = this.deps.tasks.create(input);
     this.record(
       {
@@ -237,6 +355,7 @@ export class Orchestrator {
         approvePlan: task.approvePlan,
         approvePR: task.approvePR,
         maxIterations: task.maxIterations,
+        ...(task.budgetCap !== null ? { budgetCap: task.budgetCap } : {}),
         ...agentChoice('implementer', task.implementerProvider, task.implementerModel, task.implementerEffort),
         ...agentChoice('reviewer', task.reviewerProvider, task.reviewerModel, task.reviewerEffort),
       },
@@ -245,9 +364,397 @@ export class Orchestrator {
     if (task.forkedFrom && task.forkPoint) {
       this.record({ type: 'task_forked', taskId: task.id, from: task.forkedFrom, fromSeq: this.deps.tasks.get(task.forkedFrom)?.seq ?? null, sha: task.forkPoint }, 'user');
     }
+    for (const d of dependsOn) this.storeDependency(task.id, d);
     this.queue.push(task.id);
     this.kick();
     return task;
+  }
+
+  // ---------------------------------------------------------------- dependencies (B-058)
+
+  /** What `taskId` depends on, oldest first. */
+  dependencies(taskId: string): TaskDepRef[] {
+    return (this.deps.taskDeps?.list({ taskId }) ?? []).map((d) => ({ dependsOn: d.dependsOn, kind: d.kind }));
+  }
+
+  /**
+   * The dependencies of `taskId` that are not PR_CREATED yet (B-058): a queued task does not start and a running
+   * one is held at its next step boundary while this is not empty. A FAILED/STOPPED dependency keeps it waiting
+   * (until resumed to PR_CREATED, or until the user removes the dependency).
+   */
+  waitingOn(taskId: string): WaitingOn[] {
+    const out: WaitingOn[] = [];
+    for (const d of this.deps.taskDeps?.list({ taskId }) ?? []) {
+      const t = this.deps.tasks.get(d.dependsOn);
+      if (t && t.state !== 'PR_CREATED') out.push({ taskId: t.id, seq: t.seq, state: t.state, kind: d.kind });
+    }
+    return out;
+  }
+
+  /** Running tasks held at a step boundary by an unmet dependency (B-058). */
+  pausedTaskIds(): string[] {
+    return [...this.paused.keys()];
+  }
+
+  /**
+   * Make `taskId` depend on `dep.taskId` (B-058; an existing pair changes kind). `stack` only for a task that has
+   * not started (else `stack_started`: fork the other task instead, B-023) and within one project. A running
+   * task given an unmet dependency is held at its next step boundary.
+   */
+  addDependency(taskId: string, dep: DependencyInput, opts: { crossEventId?: number } = {}): TaskDepRef[] {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new DependencyError('not_found', `task not found: ${taskId}`);
+    if (task.state === 'PR_CREATED') throw new DependencyError('already_finished', `task #${task.seq} is already PR_CREATED`);
+    const others = this.dependencies(taskId)
+      .filter((d) => d.dependsOn !== dep.taskId)
+      .map((d) => ({ taskId: d.dependsOn, kind: d.kind }));
+    this.checkDependency(task.projectId, task, dep, others);
+    this.storeDependency(taskId, dep, opts.crossEventId);
+    this.depsChanged();
+    return this.dependencies(taskId);
+  }
+
+  /** Remove a dependency (B-058); a task waiting only for it starts / continues. */
+  removeDependency(taskId: string, dependsOn: string): TaskDepRef[] {
+    const store = this.depStore();
+    if (!this.deps.tasks.get(taskId)) throw new DependencyError('not_found', `task not found: ${taskId}`);
+    const removed = store.list({ taskId }).find((d) => d.dependsOn === dependsOn);
+    if (!removed || !store.remove(taskId, dependsOn)) throw new DependencyError('not_a_dependency', `task ${taskId} does not depend on ${dependsOn}`);
+    const deps = this.dependencies(taskId);
+    this.record({ type: 'deps_changed', taskId, removed: { dependsOn, kind: removed.kind }, deps }, 'user');
+    this.depsChanged();
+    return deps;
+  }
+
+  /**
+   * Decide an open cross-session event (B-058). `ignore` → `dismissed`. `sequence` / `stack` (exactly two tasks):
+   * the second task gets an `after` / `stack` dependency on the first (`first`, default startOrder: the one
+   * that started first), so a running second task is held at its next step boundary until the first is
+   * PR_CREATED → `resolved`. The decision is stored on the row and audited (`cross_event_decided`).
+   */
+  decideCrossEvent(id: number, decision: CrossEventDecision): CrossEvent {
+    const store = this.deps.crossEvents;
+    if (!store) throw new DependencyError('unsupported', 'cross-session events are not enabled');
+    const row = store.get(id);
+    if (!row) throw new DependencyError('not_found', `cross event not found: ${id}`);
+    if (row.status !== 'open') throw new DependencyError('not_open', `cross event ${id} is already ${row.status}`);
+    const { action } = decision;
+    let stored: Record<string, unknown> = { action };
+    let first: string | undefined;
+    if (row.kind === 'handoff') {
+      // B-060: approve → the findings go into the receiver's next implement prompt (takeHandoffs); reject → nothing is sent.
+      if (action !== 'approve' && action !== 'reject' && action !== 'ignore') throw new DependencyError('invalid_decision', `a handoff is approved or rejected (ignore = reject), not "${String(action)}"`);
+    } else if (action === 'approve' || action === 'reject') {
+      throw new DependencyError('invalid_decision', `${action} is only for handoff events`);
+    }
+    if (action === 'sequence' || action === 'stack') {
+      if (row.taskIds.length !== 2) throw new DependencyError('invalid_decision', `${action} needs exactly two tasks; this event has ${row.taskIds.length}`);
+      if (decision.first !== undefined && !row.taskIds.includes(decision.first)) throw new DependencyError('invalid_decision', `first must be one of ${row.taskIds.join(', ')}`);
+      const pair = row.taskIds as [string, string];
+      const [f, second] = decision.first !== undefined ? [decision.first, pair.find((t) => t !== decision.first)!] : startOrder(this.deps.audit, this.deps.tasks, pair);
+      const kind: TaskDepKind = action === 'stack' ? 'stack' : 'after';
+      this.addDependency(second, { taskId: f, kind }, { crossEventId: id });
+      first = f;
+      stored = { action, first: f, second, kind };
+    } else if (action !== 'ignore' && action !== 'approve' && action !== 'reject') {
+      throw new DependencyError('invalid_decision', `unknown action: ${String(action)}`);
+    }
+    const updated = store.update(id, { status: action === 'ignore' || action === 'reject' ? 'dismissed' : 'resolved', decision: stored });
+    for (const taskId of row.taskIds) {
+      this.record({ type: 'cross_event_decided', taskId, crossEventId: id, kind: row.kind, action, taskIds: row.taskIds, ...(first ? { first } : {}) }, 'user');
+    }
+    return updated;
+  }
+
+  /**
+   * B-060: the approved handoffs addressed to `taskId` that no prompt has carried yet. Each is marked applied (once only)
+   * and recorded as `handoff_applied`; the findings are redacted (`redactSecrets`). Unapproved / rejected ones are never returned.
+   */
+  private takeHandoffs(taskId: string, iteration: number): HandoffSection[] {
+    const store = this.deps.crossEvents;
+    if (!store) return [];
+    const out: HandoffSection[] = [];
+    for (const row of store.list({ kind: 'handoff', status: 'resolved', taskId })) {
+      const p = row.payload as HandoffEventPayload;
+      const d = (row.decision ?? {}) as { action?: string; applied?: boolean };
+      if (p.to !== taskId || d.action !== 'approve' || d.applied) continue;
+      store.update(row.id, { decision: { ...d, applied: true, appliedIteration: iteration } });
+      const fromSeq = this.deps.tasks.get(p.from)?.seq ?? null;
+      const findings = p.findings.map((f) => ({ ...f, message: redactSecrets(f.message) }));
+      out.push({ fromSeq, findings });
+      this.record({ type: 'handoff_applied', taskId, from: p.from, fromSeq, crossEventId: row.id, findingCount: findings.length, iteration }, 'system');
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- coordinator proposals (B-063)
+
+  /** The tasks created by (children of) a coordinator task, by seq. */
+  children(taskId: string): Task[] {
+    return this.deps.tasks.list({ parentTaskId: taskId });
+  }
+
+  /** B-064: change `coordinatorMaxTurns` (Settings); a running coordinator reads it at its next turn. */
+  setCoordinatorMaxTurns(n: number): void {
+    this.config.coordinatorMaxTurns = positiveInt(n, 'coordinatorMaxTurns');
+  }
+
+  /** B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait. */
+  private coordinatorWait(taskId: string, signal: AbortSignal): Promise<void> {
+    const c = this.coordinators.get(taskId);
+    if (!c) return Promise.reject(new Error(`coordinator ${taskId} is not running`));
+    if (c.dirty && !c.timer) {
+      c.dirty = false;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason);
+      const onAbort = () => {
+        c.wake = undefined;
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      c.wake = () => {
+        signal.removeEventListener('abort', onAbort);
+        c.wake = undefined;
+        c.dirty = false;
+        resolve();
+      };
+    });
+  }
+
+  /** B-064: `taskId` changed state; wake its coordinator after the debounce (each change restarts it). */
+  private childChanged(taskId: string): void {
+    if (this.coordinators.size === 0) return;
+    const parent = this.deps.tasks.get(taskId)?.parentTaskId;
+    const c = parent ? this.coordinators.get(parent) : undefined;
+    if (!c) return;
+    c.dirty = true;
+    if (c.timer) clearTimeout(c.timer);
+    c.timer = setTimeout(() => {
+      c.timer = undefined;
+      c.wake?.();
+    }, this.config.coordinatorDebounceMs);
+    c.timer.unref?.();
+  }
+
+  private proposalStore() {
+    if (!this.deps.proposals) throw new ProposalError('unsupported', 'coordinator proposals are not enabled');
+    return this.deps.proposals;
+  }
+
+  private openProposal(id: number): Proposal {
+    const row = this.proposalStore().get(id);
+    if (!row) throw new ProposalError('not_found', `proposal not found: ${id}`);
+    if (row.status !== 'open') throw new ProposalError('not_open', `proposal ${id} is already ${row.status}`);
+    return row;
+  }
+
+  private atomic<T>(fn: () => T): T {
+    return this.deps.transaction ? this.deps.transaction(fn) : fn();
+  }
+
+  /** Record `proposal_decided` (actor `user`) on the coordinator task and on every other affected task. */
+  private recordProposalDecided(p: Proposal, action: 'approve' | 'reject' | 'fail', extra: { createdTaskIds?: string[]; reason?: string; affected?: string[] } = {}): void {
+    const body = {
+      proposalId: p.id,
+      kind: p.kind,
+      action,
+      coordinatorTaskId: p.coordinatorTaskId,
+      ...(extra.createdTaskIds ? { createdTaskIds: extra.createdTaskIds } : {}),
+      ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+    };
+    const ids = [...new Set([p.coordinatorTaskId, ...(extra.createdTaskIds ?? []), ...(extra.affected ?? [])])];
+    for (const taskId of ids) if (this.deps.tasks.get(taskId)) this.record({ type: 'proposal_decided', taskId, ...body }, 'user');
+  }
+
+  /**
+   * Approve an open proposal of a coordinator (B-063): the harness does what it says, nothing else does.
+   * - `split`: creates every part as a task of the coordinator's project (`parentTaskId` = coordinator, `after`
+   *   dependencies between the parts by key), all or none; nothing exists until it is approved.
+   * - `depends_on` / `stack`: addDependency (D-137: `stack` only for a task that has not started, else the
+   *   DependencyError `stack_started`; such an error leaves the proposal open).
+   * - `brief`: only marks it read. `handoff`: ProposalError `unsupported` (B-060), proposal stays open.
+   * The payload is whatever an agent wrote: an invalid one, or one naming missing / foreign tasks, marks the
+   * proposal `failed` and throws ProposalError `invalid_payload`.
+   */
+  approveProposal(id: number): Proposal {
+    const store = this.proposalStore();
+    const row = this.openProposal(id);
+    if (row.kind === 'handoff') throw new ProposalError('unsupported', 'handoff proposals are not supported yet (B-060)');
+    const fail = (reason: string): never => {
+      store.decide(id, 'failed', { reason });
+      this.recordProposalDecided(store.get(id)!, 'fail', { reason });
+      throw new ProposalError('invalid_payload', reason);
+    };
+    const coordinator = this.deps.tasks.get(row.coordinatorTaskId);
+    if (!coordinator) return fail(`coordinator task not found: ${row.coordinatorTaskId}`);
+    const parsed = parseProposalPayload(row.kind, row.payload);
+    if (!parsed.ok) return fail(parsed.issues.join('; '));
+    const own = (taskId: string, field: string): Task => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t) return fail(`${field}: task not found: ${taskId}`);
+      if (t.projectId !== coordinator.projectId) return fail(`${field}: task ${taskId} belongs to another project`);
+      return t;
+    };
+    const decided = (decision: unknown, extra: { createdTaskIds?: string[]; affected?: string[] } = {}): Proposal => {
+      store.decide(id, 'approved', decision);
+      const done = store.get(id)!;
+      this.recordProposalDecided(done, 'approve', extra);
+      return done;
+    };
+    const v = parsed.value;
+    switch (v.kind) {
+      case 'brief':
+        return decided({ acknowledged: true });
+      case 'depends_on': {
+        const target = own(v.payload.taskId, 'taskId');
+        own(v.payload.dependsOn, 'dependsOn');
+        return this.atomic(() => {
+          this.addDependency(target.id, { taskId: v.payload.dependsOn, kind: 'after' });
+          return decided({ taskId: target.id, dependsOn: v.payload.dependsOn, kind: 'after' }, { affected: [target.id] });
+        });
+      }
+      case 'stack': {
+        const target = own(v.payload.taskId, 'taskId');
+        own(v.payload.on, 'on');
+        return this.atomic(() => {
+          this.addDependency(target.id, { taskId: v.payload.on, kind: 'stack' });
+          return decided({ taskId: target.id, on: v.payload.on, kind: 'stack' }, { affected: [target.id] });
+        });
+      }
+      case 'split': {
+        const order = splitOrder(v.payload.tasks)!;
+        const created: string[] = [];
+        this.kickHold++;
+        try {
+          const result = this.atomic(() => {
+            const ids = new Map<string, string>();
+            for (const part of order) {
+              const task = this.createTask(
+                {
+                  projectId: coordinator.projectId,
+                  description: part.description,
+                  skill: part.skill ?? null,
+                  flow: part.flow ?? null,
+                  approvePlan: coordinator.approvePlan,
+                  approvePR: coordinator.approvePR,
+                  parentTaskId: coordinator.id,
+                },
+                { dependsOn: (part.dependsOn ?? []).map((k) => ({ taskId: ids.get(k)!, kind: 'after' as const })) },
+              );
+              created.push(task.id);
+              ids.set(part.key, task.id);
+            }
+            return decided({ createdTaskIds: created, keys: Object.fromEntries(ids) }, { createdTaskIds: created });
+          });
+          return result;
+        } catch (e) {
+          // Rolled back: the tasks are gone from the DB, so they must not start.
+          for (const taskId of created) {
+            const i = this.queue.indexOf(taskId);
+            if (i >= 0) this.queue.splice(i, 1);
+          }
+          throw e;
+        } finally {
+          this.kickHold--;
+          this.kick();
+        }
+      }
+      default:
+        return fail('unsupported proposal kind');
+    }
+  }
+
+  /** Reject an open proposal (any kind): nothing is created or changed; audited like an approval (`action: reject`). */
+  rejectProposal(id: number, reason?: string): Proposal {
+    const store = this.proposalStore();
+    const row = this.openProposal(id);
+    const why = reason?.trim() ? reason.trim() : undefined;
+    return this.atomic(() => {
+      store.decide(id, 'rejected', why !== undefined ? { reason: why } : {});
+      const done = store.get(id)!;
+      const target = (row.payload as { taskId?: unknown } | null)?.taskId;
+      this.recordProposalDecided(done, 'reject', { ...(why !== undefined ? { reason: why } : {}), affected: typeof target === 'string' ? [target] : [] });
+      return done;
+    });
+  }
+
+  private depStore(): TaskDepStore {
+    if (!this.deps.taskDeps) throw new DependencyError('unsupported', 'task dependencies are not enabled');
+    return this.deps.taskDeps;
+  }
+
+  /** `task` undefined = a task being created (nothing depends on it yet, so no cycle; not started). `others`: its other deps. */
+  private checkDependency(projectId: string, task: Task | undefined, dep: DependencyInput, others: readonly DependencyInput[]): void {
+    const store = this.depStore();
+    if (dep.kind !== 'after' && dep.kind !== 'stack') throw new DependencyError('unknown_dependency', `unknown dependency kind: ${String(dep.kind)}`);
+    const target = this.deps.tasks.get(dep.taskId);
+    if (!target) throw new DependencyError('unknown_dependency', `task not found: ${dep.taskId}`);
+    if (task && closesCycle(store.list(), task.id, target.id)) {
+      throw new DependencyError('cycle', `task #${task.seq} cannot depend on #${target.seq}: that would make a dependency cycle`);
+    }
+    if (dep.kind !== 'stack') return;
+    if (target.projectId !== projectId) throw new DependencyError('stack_cross_project', `#${target.seq} belongs to another project; stack works within one repository`);
+    if (others.some((d) => d.kind === 'stack')) throw new DependencyError('multiple_stack', 'a task can be stacked on one task only');
+    if (task && (task.state !== 'CREATED' || this.runners.has(task.id))) {
+      throw new DependencyError('stack_started', `task #${task.seq} has already started; fork #${target.seq} instead (POST /api/tasks/${target.id}/fork)`);
+    }
+  }
+
+  private storeDependency(taskId: string, dep: DependencyInput, crossEventId?: number): void {
+    this.depStore().set(taskId, dep.taskId, dep.kind);
+    const deps = this.dependencies(taskId);
+    this.record({ type: 'deps_changed', taskId, added: { dependsOn: dep.taskId, kind: dep.kind }, deps, ...(crossEventId !== undefined ? { crossEventId } : {}) }, 'user');
+  }
+
+  /** A dependency was added/removed: release held tasks whose dependencies are now met, start queued ones. */
+  private depsChanged(): void {
+    this.releasePaused();
+    this.kick();
+  }
+
+  private releasePaused(): void {
+    for (const release of [...this.paused.values()]) release();
+  }
+
+  /** TaskRunnerHost.pauseGate: hold `taskId` while it waits for a dependency; undefined (no tick) when it does not. */
+  private pauseGate(taskId: string, signal: AbortSignal): Promise<void> | undefined {
+    const waiting = this.waitingOn(taskId);
+    if (waiting.length === 0) return undefined;
+    this.record({ type: 'task_paused', taskId, waitingOn: waiting }, 'system');
+    return new Promise<void>((resolve, reject) => {
+      const done = () => {
+        this.paused.delete(taskId);
+        signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        done();
+        reject(signal.reason);
+      };
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.paused.set(taskId, () => {
+        if (this.waitingOn(taskId).length > 0) return;
+        done();
+        this.record({ type: 'task_unpaused', taskId }, 'system');
+        resolve();
+      });
+    });
+  }
+
+  /** TaskRunnerHost.stackBase: the last commit (and PR base branch) of the task `taskId` is stacked on. */
+  private stackBase(taskId: string): { baseRef: string; baseBranch?: string } | undefined {
+    const dep = this.deps.taskDeps?.list({ taskId }).find((d) => d.kind === 'stack');
+    const on = dep && this.deps.tasks.get(dep.dependsOn);
+    if (!on) return undefined;
+    const sha = lastCommitSha(this.deps.audit, on.id) ?? on.baseRef;
+    if (!sha) return undefined;
+    // Like a fork (D-118, Q13b): the PR goes to the original base branch, not to aidev/<on>.
+    const created = this.deps.audit.list({ taskId: on.id }).find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
+    const baseBranch = created?.baseBranch;
+    this.record({ type: 'task_stacked', taskId, on: on.id, onSeq: on.seq, sha, ...(baseBranch ? { baseBranch } : {}) }, 'system');
+    return { baseRef: sha, ...(baseBranch ? { baseBranch } : {}) };
   }
 
   /**
@@ -265,12 +772,7 @@ export class Orchestrator {
       sha = src.baseRef ?? undefined;
       if (!sha) throw new ForkError('no_base', 'the task has not created its worktree yet, so it has no base to fork from');
     } else {
-      sha = this.deps.audit
-        .list({ taskId: sourceId })
-        .filter((e) => e.type === 'commit')
-        .map((e) => (e.payload as { sha: string | null }).sha)
-        .filter((s): s is string => !!s)
-        .at(-1);
+      sha = lastCommitSha(this.deps.audit, sourceId);
       if (!sha) throw new ForkError('no_commit', 'the task has no commit yet; fork from its base instead');
     }
     const impl = opts.implementer ?? { provider: src.implementerProvider, model: src.implementerModel, effort: src.implementerEffort };
@@ -282,6 +784,7 @@ export class Orchestrator {
       approvePlan: opts.approvePlan ?? src.approvePlan,
       approvePR: opts.approvePR ?? src.approvePR,
       maxIterations: opts.maxIterations !== undefined ? opts.maxIterations : src.maxIterations,
+      budgetCap: opts.budgetCap !== undefined ? opts.budgetCap : src.budgetCap,
       implementerProvider: impl.provider,
       implementerModel: impl.model,
       implementerEffort: impl.effort,
@@ -290,6 +793,8 @@ export class Orchestrator {
       reviewerEffort: rev.effort,
       forkedFrom: src.id,
       forkPoint: sha,
+      flow: src.flow,
+      flowDef: src.flowDef,
     });
   }
 
@@ -301,7 +806,7 @@ export class Orchestrator {
     const interrupted: string[] = [];
     const queued: string[] = [];
     for (const t of this.deps.tasks.list()) {
-      if (this.current?.taskId === t.id || this.queue.includes(t.id)) continue;
+      if (this.runners.has(t.id) || this.queue.includes(t.id)) continue;
       if (t.state === 'CREATED') {
         this.queue.push(t.id);
         queued.push(t.id);
@@ -315,13 +820,67 @@ export class Orchestrator {
   }
 
   /**
+   * B-059: the user asks to sync a running task onto its base (`POST /api/tasks/:id/sync-base`). The new base is only
+   * ever a value the harness just obtained itself, never a ref the agent's worktree can write: the tip of the task's PR
+   * base branch fetched from the remote in this call (`Workspace.baseAdvanced`; no remote / fetch error / `fetch:
+   * false` → `{advanced: false, reason}`), or — for a task stacked on A (D-137) — A's last commit with a sha in A's
+   * audit (`lastCommitSha`), and only while A is neither running nor queued. Not a forward move → `{advanced: false}`.
+   * When `from..to` changes test files or `.aidev/**`, nothing is queued unless `confirm` (BaseSyncError
+   * `needs_confirmation` with the files). Otherwise the request is queued (`base_sync_requested`) and the runner
+   * rebases onto exactly that `to` at its next eligible step boundary (never now, never by the agent). Never fetches on
+   * its own (Q13).
+   */
+  async requestBaseSync(taskId: string, opts: { fetch?: boolean; confirm?: boolean } = {}): Promise<BaseSyncResult> {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new BaseSyncError('not_found', `task not found: ${taskId}`);
+    if (isTerminalState(task.state)) throw new BaseSyncError('terminal', `task is ${task.state}; a finished task is not rebased — fork it instead (POST /api/tasks/${taskId}/fork)`);
+    const runner = this.runners.get(taskId);
+    const handle = storedHandle(this.deps, task);
+    if (!runner?.started || !handle) throw new BaseSyncError('not_running', 'the task is not running (a queued task starts from the current base anyway)');
+    if (task.state === 'AWAITING_PR_APPROVAL' || runner.prStarted) throw new BaseSyncError('too_late', 'the task is at its PR step; there is no step boundary left to rebase at — fork it instead');
+    const ws = this.deps.workspace;
+    if (!ws.baseAdvanced || !ws.rebase || !ws.checkForward || !ws.filesBetween) throw new BaseSyncError('unsupported', 'this workspace cannot rebase');
+    const stack = this.deps.taskDeps?.list({ taskId }).find((d) => d.kind === 'stack');
+    let adv: { from: string; to: string; branch: string };
+    if (stack) {
+      const on = stack.dependsOn;
+      const branch = `aidev/${on}`;
+      if (this.runners.has(on) || this.queue.includes(on)) return { advanced: false, reason: 'stack_base_running', detail: `task ${on} is still running; sync once it has stopped` };
+      const to = lastCommitSha(this.deps.audit, on);
+      if (!to) return { advanced: false, reason: 'no_commit', detail: `task ${on} has no commit yet` };
+      const fwd = await ws.checkForward(handle, to);
+      if (fwd !== 'ok') return { advanced: false, reason: fwd === 'diverged' ? 'diverged' : 'up_to_date', ...(fwd === 'unknown_commit' ? { detail: `commit ${to} of task ${on} is not in the repository` } : {}) };
+      adv = { from: handle.baseRef, to, branch };
+    } else {
+      if (opts.fetch === false) return { advanced: false, reason: 'fetch_disabled', detail: 'the new base is only taken from a fresh fetch of the remote' };
+      const probe = await ws.baseAdvanced(handle, handle.baseBranch ? { branch: handle.baseBranch } : {});
+      if (!probe.advanced) return { advanced: false, reason: probe.reason, ...(probe.detail ? { detail: probe.detail } : {}) };
+      adv = { from: probe.from, to: probe.to, branch: probe.branch };
+    }
+    const files = (await ws.filesBetween(handle, adv.from, adv.to)).filter(baseSyncSensitive);
+    if (files.length > 0 && !opts.confirm) {
+      throw new BaseSyncError(
+        'needs_confirmation',
+        `the new base ${adv.to.slice(0, 12)} changes test files or .aidev/** (${files.join(', ')}); its gate baseline would replace the task's — repeat with confirm: true to sync anyway`,
+        { ...adv, files },
+      );
+    }
+    if (!this.runners.has(taskId)) throw new BaseSyncError('not_running', 'the task finished while its base was checked');
+    const confirmed = files.length > 0 ? { confirmedFiles: files } : {};
+    this.baseSyncs.set(taskId, { ...adv, ...confirmed });
+    this.record({ type: 'base_sync_requested', taskId, ...adv, ...confirmed }, 'user');
+    return { advanced: true, ...adv, ...confirmed };
+  }
+
+  /**
    * User stop: aborts the running task (→ STOPPED) or removes a queued one.
    * Returns false if the task is not running/queued, or once PR creation has begun (D-41).
    */
   stop(taskId: string): boolean {
-    if (this.current?.taskId === taskId) {
-      if (this.current.ctx?.prStarted) return false;
-      this.current.stop.abort(new Error('stopped by user'));
+    const runner = this.runners.get(taskId);
+    if (runner) {
+      if (runner.prStarted) return false;
+      runner.abort(new Error('stopped by user'));
       return true;
     }
     const i = this.queue.indexOf(taskId);
@@ -343,7 +902,7 @@ export class Orchestrator {
    */
   resumeCheck(taskId: string, to: ResumeState): ResumeBlocker | null {
     const task = this.deps.tasks.get(taskId);
-    if (!task || this.current?.taskId === taskId || this.queue.includes(taskId) || this.resuming.has(taskId)) return 'not_resumable_state';
+    if (!task || task.kind === 'coordinator' || this.runners.has(taskId) || this.queue.includes(taskId) || this.resuming.has(taskId)) return 'not_resumable_state';
     const history = this.deps.audit.list({ taskId });
     const stages: RecordedGateStage[] = history.filter((e) => e.type === 'gate_results').map((e) => e.payload as RecordedGateStage);
     // The state the task was in when it last ended (the `from` of its last move into a terminal state).
@@ -351,57 +910,16 @@ export class Orchestrator {
       .filter((e) => e.type === 'task_state' && isTerminalState((e.payload as { to: TaskState }).to))
       .map((e) => (e.payload as { from: TaskState }).from)
       .at(-1);
-    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to);
+    // B-052: a flow other than `standard` is judged by its own gate steps.
+    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to, () => taskResumeFlowShape(this.deps, task));
     if (blocker) return blocker;
+    // B-059: the review must not continue on a branch whose rebase is unfinished, or whose G1 has not run since.
+    if (to === 'REVIEWING') {
+      if (openBaseSync(this.deps.audit, taskId)) return 'base_sync_incomplete';
+      const rebased = history.findLastIndex((e) => e.type === 'base_rebased');
+      if (rebased >= 0 && !history.slice(rebased + 1).some((e) => e.type === 'gate_results' && (e.payload as RecordedGateStage).stage === 'g1')) return 'gates_not_passed';
+    }
     return existsSync(task.worktreePath!) ? null : 'no_worktree';
-  }
-
-  /**
-   * REVIEWING reviews HEAD without re-running G1/G2, so HEAD must be the commit those gates passed on
-   * (the last `commit` event with a sha) and the branch must still differ from baseRef (B-019 review).
-   * Returns null when the workspace cannot report HEAD (optional `Workspace.head`).
-   */
-  private async reviewTargetBlocker(taskId: string, handle: WorkspaceHandle, signal?: AbortSignal): Promise<'head_changed' | 'empty_diff' | null> {
-    const ws = this.deps.workspace;
-    const expected = this.deps.audit
-      .list({ taskId })
-      .filter((e) => e.type === 'commit')
-      .map((e) => (e.payload as { sha: string | null }).sha)
-      .filter((sha): sha is string => !!sha)
-      .at(-1);
-    if (ws.head && expected !== undefined && (await ws.head(handle, { signal })) !== expected) return 'head_changed';
-    const diff = await ws.diff(handle, { signal });
-    return diff.files.length === 0 && diff.patch.trim() === '' ? 'empty_diff' : null;
-  }
-
-  /** The handle of a task's existing worktree, from the DB (+ baseBranch from `workspace_created`); undefined if incomplete. */
-  private storedHandle(task: Task): WorkspaceHandle | undefined {
-    const project = this.deps.projects.get(task.projectId);
-    if (!project || !task.worktreePath || !task.branch || !task.baseRef) return undefined;
-    const created = this.deps.audit.list({ taskId: task.id }).find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
-    return {
-      taskId: task.id,
-      repoPath: project.path,
-      cwd: task.worktreePath,
-      branch: task.branch,
-      baseRef: task.baseRef,
-      ...(created?.baseBranch ? { baseBranch: created.baseBranch } : {}),
-    };
-  }
-
-  /** `{baseBranch}` of a task's `workspace_created` event, or `{}`. */
-  private baseBranchOf(taskId: string): { baseBranch?: string } {
-    const created = this.deps.audit.list({ taskId }).find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
-    return created?.baseBranch ? { baseBranch: created.baseBranch } : {};
-  }
-
-  /** The vendor of the task's last reviewer turn (audit `providerId`), if any. */
-  private lastReviewerProvider(taskId: string): string | undefined {
-    return this.deps.audit
-      .list({ taskId })
-      .filter((e) => e.type === 'agent_prompt' && (e.payload as { role?: string }).role === 'reviewer')
-      .map((e) => (e.payload as { providerId: string }).providerId)
-      .at(-1);
   }
 
   /**
@@ -422,15 +940,19 @@ export class Orchestrator {
     }
     const blocker = this.resumeCheck(taskId, opts.from);
     if (blocker) throw new ResumeError(blocker, `task ${taskId} cannot be resumed into ${opts.from}: ${blocker}`);
+    await this.checkResumeBudget(task, opts.budgetCap);
     // Guard the awaits below against a second resume of the same task.
     this.resuming.add(taskId);
     try {
-      const handle = this.storedHandle(task);
+      const handle = storedHandle(this.deps, task);
       if (!handle) throw new ResumeError('no_worktree', `task ${taskId} has no stored worktree, branch or base ref`);
+      // B-059: an interrupted harness rebase that cannot be matched to "before" or "after" blocks the resume.
+      const sync = await baseSyncRecovery(this.deps, task, handle);
+      if (sync?.kind === 'unknown') throw new ResumeError('base_sync_incomplete', `task ${taskId} cannot be resumed: ${sync.why}`);
       if (opts.from === 'REVIEWING') {
         let target: 'head_changed' | 'empty_diff' | null;
         try {
-          target = await this.reviewTargetBlocker(taskId, handle);
+          target = await reviewTargetBlocker(this.deps, taskId, handle);
         } catch (e) {
           throw new ResumeError('head_changed', `cannot read the worktree of task ${taskId}: ${errorMessage(e)}`);
         }
@@ -439,6 +961,33 @@ export class Orchestrator {
       return this.enqueueResume(task, { ...opts, note: note ? redactSecrets(note) : undefined });
     } finally {
       this.resuming.delete(taskId);
+    }
+  }
+
+  /**
+   * B-072: a new cap must be an integer above the tokens the task has used (`invalid_budget_cap`). Without one, a task
+   * whose effective cap (task → skill → settings) is already used up is refused `budget_exhausted`, so a resume never
+   * starts only to stop again at its first turn boundary.
+   */
+  private async checkResumeBudget(task: Task, budgetCap: number | undefined): Promise<void> {
+    const used = tokensUsedBy(this.deps.audit, task.id);
+    if (budgetCap !== undefined) {
+      if (!Number.isInteger(budgetCap) || budgetCap <= used) {
+        throw new ResumeError('invalid_budget_cap', `budgetCap must be an integer above the ${used} token(s) already used`);
+      }
+      return;
+    }
+    let skill: Skill | undefined;
+    if (task.budgetCap === null && task.resolvedSkill) {
+      try {
+        skill = await this.deps.skills.get(task.resolvedSkill, task.worktreePath ?? undefined);
+      } catch {
+        skill = undefined; // the run reports an unreadable skill itself (config_error)
+      }
+    }
+    const cap = effectiveBudgetCap(task, skill, this.config.defaultBudgetCap);
+    if (cap !== null && used >= cap) {
+      throw new ResumeError('budget_exhausted', `task ${task.id} has used its token budget (${used} of ${cap}); give a higher budgetCap to resume`);
     }
   }
 
@@ -455,7 +1004,7 @@ export class Orchestrator {
     if (r && (r.provider !== undefined || r.model !== undefined || r.effort !== undefined)) {
       // A new provider must not inherit the old provider's model name (e.g. a Codex model sent to Claude);
       // the same provider keeps model/effort unless given.
-      const current = task.reviewerProvider ?? this.lastReviewerProvider(taskId);
+      const current = task.reviewerProvider ?? lastReviewerProvider(this.deps, taskId);
       const switched = r.provider !== undefined && r.provider !== current;
       this.deps.tasks.update(taskId, {
         ...(r.provider !== undefined ? { reviewerProvider: r.provider } : {}),
@@ -464,6 +1013,7 @@ export class Orchestrator {
       });
     }
     if (opts.maxIterations !== undefined) this.deps.tasks.update(taskId, { maxIterations: opts.maxIterations });
+    if (opts.budgetCap !== undefined) this.deps.tasks.update(taskId, { budgetCap: opts.budgetCap });
     this.resumes.set(taskId, opts);
     this.queue.push(taskId);
     this.kick();
@@ -488,50 +1038,62 @@ export class Orchestrator {
     this.decide(taskId, 'pr', { approved: false, comment });
   }
 
-  /** The approval the running task is waiting for, if any. */
+  /** The first approval a running task is waiting for, if any (see pendingApprovals for all of them). */
   pendingApproval(): { taskId: string; kind: ApprovalKind } | undefined {
-    return this.pending && { taskId: this.pending.taskId, kind: this.pending.kind };
+    return this.pendingApprovals()[0];
   }
 
+  /** Every approval the running tasks are waiting for, in start order (B-025). */
+  pendingApprovals(): { taskId: string; kind: ApprovalKind }[] {
+    return [...this.runners.values()].map((r) => r.pendingApproval()).filter((p): p is { taskId: string; kind: ApprovalKind } => !!p);
+  }
+
+  /** The first running task (in start order), if any. */
   runningTaskId(): string | undefined {
-    return this.current?.taskId;
+    return this.runningTaskIds()[0];
+  }
+
+  /** The tasks running right now, in start order (B-025). */
+  runningTaskIds(): string[] {
+    return [...this.runners.keys()];
   }
 
   queuedTaskIds(): string[] {
     return [...this.queue];
   }
 
-  /** Resolves when no task is running and the queue is empty (or, after shutdown(), when no task is running). */
+  /**
+   * Resolves when no task is running and nothing queued can start: the queue is empty or holds only tasks waiting
+   * for a dependency (B-058); after shutdown(), when no task is running.
+   */
   whenIdle(): Promise<void> {
-    if (!this.current && (this.queue.length === 0 || this.shuttingDown)) return Promise.resolve();
+    if (this.runners.size === 0 && (this.shuttingDown || this.queue.every((id) => this.waitingOn(id).length > 0))) return Promise.resolve();
     return new Promise((res) => this.idleWaiters.push(res));
   }
 
   /**
-   * Server shutdown (D-86): stop starting queued tasks, abort the running task and dispose its gate
+   * Server shutdown (D-86): stop starting queued tasks, abort every running task and dispose its gate
    * session (killing gate process trees) WITHOUT recording a terminal state, so `recover()` marks it
-   * `interrupted` on the next start (D-07). Resolves once the running task has unwound.
+   * `interrupted` on the next start (D-07). Runs are shut down concurrently; resolves once all have unwound.
    */
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
-    const cur = this.current;
-    if (cur) {
-      // D-92: a PR step that has started is not aborted; wait (bounded) for it to finish normally.
-      if (cur.ctx?.prStarted && this.running) {
-        const running = this.running;
-        let timer: NodeJS.Timeout | undefined;
-        await Promise.race([running, new Promise<void>((r) => (timer = setTimeout(r, this.config.shutdownPrWaitMs)))]);
-        clearTimeout(timer);
-        if (this.current !== cur) {
-          this.kick();
-          return;
-        }
-      }
-      cur.stop.abort(new Error('orchestrator shutdown'));
-      if (cur.ctx) await this.disposeGates(cur.ctx);
-      await this.running;
-    }
+    await Promise.all([...this.runners.values()].map((r) => this.shutdownRunner(r)));
     this.kick();
+  }
+
+  private async shutdownRunner(runner: TaskRunner): Promise<void> {
+    const run = this.runs.get(runner.taskId);
+    // D-92: a PR step that has started is not aborted; wait (bounded) for it to finish normally.
+    if (runner.prStarted && run) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([run, new Promise<void>((r) => (timer = setTimeout(r, this.config.shutdownPrWaitMs)))]);
+      clearTimeout(timer);
+      if (this.runners.get(runner.taskId) !== runner) return;
+    }
+    runner.abort(new Error('orchestrator shutdown'));
+    if (runner.started) await runner.disposeGates();
+    await run;
   }
 
   /** Change the app-wide default `max_iterations` (Settings screen); applies to tasks that start afterwards. */
@@ -540,715 +1102,95 @@ export class Orchestrator {
     this.config.maxIterations = n;
   }
 
+  /** B-072: change the app-wide default token cap (Settings screen; null = none); applies at the next turn boundary. */
+  setDefaultBudgetCap(n: number | null): void {
+    if (n !== null && (!Number.isInteger(n) || n < 1)) throw new Error('budgetCap must be an integer >= 1');
+    this.config.defaultBudgetCap = n;
+  }
+
   // ---------------------------------------------------------------- queue
 
+  /**
+   * Start queued tasks while a slot is free (B-025): each time the first queued task whose project runs
+   * fewer than `maxPerProject` tasks (B-026). Wakes whenIdle() waiters once nothing runs; emits slots_changed.
+   */
   private kick(): void {
-    if (this.current) return;
-    const taskId = this.shuttingDown ? undefined : this.queue.shift();
-    if (!taskId) {
+    if (this.kickHold > 0) return; // B-063: a split is being created; its caller kicks afterwards
+    while (!this.shuttingDown && this.runners.size < this.config.maxParallel) {
+      // B-058: a task waiting for a dependency stays queued without holding back the tasks behind it.
+      // B-064: a coordinator holds a maxParallel slot but not a project slot (it never writes; its children need that slot).
+      const i = this.queue.findIndex((id) => {
+        const t = this.deps.tasks.get(id);
+        return (t === undefined || t.kind === 'coordinator' || this.projectRunning(t.projectId) < this.config.maxPerProject) && this.waitingOn(id).length === 0;
+      });
+      if (i < 0) break;
+      const [taskId] = this.queue.splice(i, 1);
+      this.start(taskId!);
+    }
+    this.emitSlots();
+    if (this.runners.size === 0 && (this.shuttingDown || this.queue.every((id) => this.waitingOn(id).length > 0))) {
       const waiters = this.idleWaiters;
       this.idleWaiters = [];
       waiters.forEach((w) => w());
-      return;
     }
-    const stop = new AbortController();
-    this.current = { taskId, stop };
+  }
+
+  private projectRunning(projectId: string): number {
+    let n = 0;
+    for (const p of this.runProjects.values()) if (p === projectId) n++;
+    return n;
+  }
+
+  private emitSlots(): void {
+    const now = this.slots();
+    const last = this.lastSlots;
+    if (last && last.running === now.running && last.max === now.max && last.queued === now.queued) return;
+    this.lastSlots = now;
+    for (const l of this.slotListeners) {
+      try {
+        l({ type: 'slots_changed', ...now });
+      } catch {
+        // a faulty listener must not break the scheduler
+      }
+    }
+  }
+
+  private start(taskId: string): void {
+    const runner = new TaskRunner(this.host, taskId);
+    this.runners.set(taskId, runner);
+    const started = this.deps.tasks.get(taskId);
+    if (started && started.kind !== 'coordinator') this.runProjects.set(taskId, started.projectId);
+    if (started?.kind === 'coordinator') this.coordinators.set(taskId, { dirty: false });
     // Start asynchronously so createTask() returns before any transition happens.
-    this.running = Promise.resolve()
-      .then(() => this.execute(taskId, stop))
+    const run = Promise.resolve()
+      .then(() => {
+        // A queued resume (B-019) is taken when the run starts.
+        const resume = this.resumes.get(taskId);
+        this.resumes.delete(taskId);
+        return runner.run(resume);
+      })
       .catch((e: unknown) => {
-        if (!this.shuttingDown) this.forceFail(taskId, e);
+        if (!this.shuttingDown) runner.forceFail(e);
       })
       .finally(() => {
-        this.current = undefined;
-        this.running = undefined;
+        this.runners.delete(taskId);
+        this.runs.delete(taskId);
+        this.runProjects.delete(taskId);
+        const c = this.coordinators.get(taskId);
+        if (c?.timer) clearTimeout(c.timer);
+        this.coordinators.delete(taskId);
         this.kick();
       });
-  }
-
-  private async execute(taskId: string, stop: AbortController): Promise<void> {
-    const task = this.deps.tasks.get(taskId);
-    const resume = this.resumes.get(taskId);
-    this.resumes.delete(taskId);
-    if (!task || (resume ? !canResume(task.state, resume.from) : task.state !== 'CREATED')) return;
-    const ctx: RunContext = {
-      task,
-      state: task.state,
-      // D-24: a resumed task keeps counting from its stored iteration.
-      iteration: resume ? task.iteration : 0,
-      stop,
-      usage: { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
-    };
-    if (this.current) this.current.ctx = ctx;
-    let end: TaskEnd | undefined;
-    try {
-      await (resume ? this.resumeTask(ctx, resume) : this.runTask(ctx));
-    } catch (e) {
-      // D-86: on shutdown leave the task in its current state; recover() marks it interrupted.
-      if (this.shuttingDown) return; // `finally` below still releases the gate session
-      end =
-        e instanceof TaskEnd
-          ? e
-          : stop.signal.aborted
-            ? new TaskEnd('STOPPED', 'user_stop')
-            : new TaskEnd('FAILED', 'internal_error', errorMessage(e));
-      if (!isTerminalState(ctx.state)) {
-        this.transition(ctx, end.state, { reason: end.reason, detail: end.detail });
-      }
-    } finally {
-      if (this.pending?.taskId === taskId) this.pending = undefined;
-      // Release gate resources in every terminal state (and on shutdown). The worktree is kept (D-04).
-      await this.disposeGates(ctx);
-    }
-    if (this.shuttingDown && !isTerminalState(ctx.state)) return;
-    this.record(
-      { type: 'task_finished', taskId, state: ctx.state, reason: end?.reason, detail: end?.detail, iterations: ctx.iteration, usage: ctx.usage },
-      'system',
-    );
-    ctx.finished = true;
-  }
-
-  private async disposeGates(ctx: RunContext): Promise<void> {
-    if (ctx.gatesDisposed || !ctx.gates) return;
-    ctx.gatesDisposed = true;
-    try {
-      await ctx.gates.dispose?.();
-    } catch {
-      // best effort
-    }
-  }
-
-  /** Last resort when execute() itself threw (e.g. the DB write of the terminal state failed): force FAILED. */
-  private forceFail(taskId: string, e: unknown): void {
-    const detail = `unexpected orchestrator error: ${errorMessage(e)}`;
-    try {
-      const t = this.deps.tasks.get(taskId);
-      if (t && !isTerminalState(t.state)) {
-        this.deps.tasks.update(taskId, { state: 'FAILED', endReason: 'internal_error', endDetail: detail });
-        this.record({ type: 'task_state', taskId, from: t.state, to: 'FAILED', iteration: t.iteration, reason: 'internal_error', detail }, 'system');
-      }
-      if (!this.current?.ctx?.finished) {
-        const ctx = this.current?.ctx;
-        this.record(
-          {
-            type: 'task_finished',
-            taskId,
-            state: 'FAILED',
-            reason: 'internal_error',
-            detail,
-            iterations: ctx?.iteration ?? t?.iteration ?? 0,
-            usage: ctx?.usage ?? { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
-          },
-          'system',
-        );
-      }
-    } catch {
-      // nothing more we can do; the task will be marked interrupted by recover() on next start
-    }
-  }
-
-  // ---------------------------------------------------------------- the loop
-
-  private async runTask(ctx: RunContext): Promise<void> {
-    const { deps, config } = this;
-    const { task } = ctx;
-
-    this.transition(ctx, 'PLANNING');
-    const project = deps.projects.get(task.projectId);
-    if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
-    const signal = ctx.stop.signal;
-    // A fork starts from its fork point and keeps the source's PR base branch (B-023, Q13b); the gate baseline below is
-    // captured on this worktree, i.e. integrity is measured against the fork point, not the source's base (D-103).
-    const source = task.forkedFrom && task.forkPoint ? deps.tasks.get(task.forkedFrom) : undefined;
-    const forkBase = source ? { baseRef: task.forkPoint!, ...this.baseBranchOf(source.id) } : {};
-    const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path, ...forkBase }, { signal }));
-    ctx.handle = handle;
-    deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd, baseRef: handle.baseRef });
-    this.record(
-      {
-        type: 'workspace_created',
-        taskId: task.id,
-        branch: handle.branch,
-        cwd: handle.cwd,
-        baseRef: handle.baseRef,
-        ...(handle.baseBranch ? { baseBranch: handle.baseBranch } : {}),
-      },
-      'system',
-    );
-    this.checkStopped(ctx);
-
-    ctx.skill = await this.resolveSkill(ctx);
-    const gates = await this.collab(
-      ctx,
-      (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'internal_error'),
-      () => deps.gates.init({ taskId: task.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal }),
-    );
-    ctx.gates = gates;
-    // Persist the task-start baselines so a later re-init (resume, B-019) compares against them (B-018).
-    const baseline = gates.exportBaseline?.();
-    if (baseline !== undefined) deps.tasks.setGateBaseline(task.id, baseline);
-    const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
-    this.checkStopped(ctx);
-
-    // ---- PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL]
-    let plan = '';
-    let feedback: string | undefined;
-    for (;;) {
-      if (ctx.state !== 'PLANNING') this.transition(ctx, 'PLANNING');
-      plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: source ? `${forkNote(source.seq, task.forkPoint!)}\n\n${task.description}` : task.description, skill: ctx.skill, feedback }))).finalText.trim();
-      deps.tasks.update(task.id, { plan });
-      this.transition(ctx, 'G_PLAN');
-      const planResults = await this.runGateStage(ctx, gates, 'plan', { plan });
-      if (planResults.some((r) => r.status === 'fail')) {
-        throw new TaskEnd('FAILED', 'plan_gate_failed', this.gateFindings(planResults).map((f) => f.message).join('; '));
-      }
-      if (!task.approvePlan) break;
-      this.transition(ctx, 'AWAITING_PLAN_APPROVAL');
-      const d = await this.waitForApproval(ctx, 'plan');
-      if (d.approved) break;
-      feedback = d.comment?.trim() || 'The plan was rejected. Propose a different plan.';
-    }
-
-    await this.runLoop(ctx, gates, plan, maxIterations);
-  }
-
-  /**
-   * Resumed run (B-019): the task was queued by resume() and is still FAILED|STOPPED. Rebuild the run
-   * context from the DB, move to `opts.from`, reopen the worktree (HEAD on the task branch, clean tree),
-   * re-init the gates with the stored task-start baseline (never re-captured, D-103), then continue the loop.
-   */
-  private async resumeTask(ctx: RunContext, opts: ResumeOptions): Promise<void> {
-    const { deps, config } = this;
-    const stored = ctx.task;
-    const signal = ctx.stop.signal;
-    // Reviewer left to the default in an earlier run: keep the vendor that actually ran (from the audit),
-    // so a Settings/env change in between does not switch it (B-006 note). In memory only, not stored.
-    if (!stored.reviewerProvider && deps.resolveProvider) {
-      const used = this.lastReviewerProvider(stored.id);
-      if (used) ctx.task = { ...stored, reviewerProvider: used };
-    }
-    this.record(
-      {
-        type: 'task_resumed',
-        taskId: stored.id,
-        from: stored.state,
-        to: opts.from,
-        by: 'user',
-        iteration: ctx.iteration,
-        previousEnd: { reason: stored.endReason, detail: stored.endDetail },
-        ...(opts.reviewer ? { reviewer: opts.reviewer } : {}),
-        ...(opts.note ? { note: opts.note } : {}),
-        ...(opts.maxIterations !== undefined ? { maxIterations: opts.maxIterations } : {}),
-      },
-      'user',
-    );
-    this.resumeTransition(ctx, opts.from);
-
-    const stub = this.storedHandle(stored);
-    if (!stub) throw new TaskEnd('FAILED', 'workspace_error', 'the task has no stored project, worktree, branch or base ref');
-    const ws = deps.workspace;
-    ctx.handle = await this.collab(ctx, 'workspace_error', async () => {
-      if (ws.open) return ws.open(stub, { signal });
-      if (!existsSync(stub.cwd)) throw new Error(`worktree is gone: ${stub.cwd}`);
-      return stub;
-    });
-    await this.restoreWorktree(ctx, 'resume');
-    this.checkStopped(ctx);
-    // Re-checked here: the branch may have changed while the resume was queued.
-    if (opts.from === 'REVIEWING') {
-      const handle = ctx.handle;
-      const target = await this.collab(ctx, 'workspace_error', () => this.reviewTargetBlocker(stored.id, handle, signal));
-      if (target) throw new TaskEnd('FAILED', 'workspace_error', `cannot resume into REVIEWING: ${target === 'head_changed' ? 'HEAD is not the last gated commit' : 'the task branch has no changes'}`);
-    }
-
-    // The skill actually used by the first run (D-39); the Decider is not asked again.
-    if (stored.resolvedSkill) {
-      ctx.skill = await this.collab(ctx, 'config_error', () => deps.skills.get(stored.resolvedSkill!));
-      if (!ctx.skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${stored.resolvedSkill}`);
-    }
-    const baseline = deps.tasks.getGateBaseline(stored.id);
-    if (baseline === null) throw new TaskEnd('FAILED', 'internal_error', 'no stored gate baseline (D-103)');
-    const handle = ctx.handle;
-    const gates = await this.collab(
-      ctx,
-      (e) => (e instanceof Error && e.name === 'GatesConfigError' ? 'config_error' : 'internal_error'),
-      () => deps.gates.init({ taskId: stored.id, workspace: handle, extraGates: ctx.skill?.extraGates ?? [], signal, baseline }),
-    );
-    ctx.gates = gates;
-    // maxIterations was stored by resume() when given (the `stored` snapshot may predate that update).
-    let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
-    // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
-    if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
-    this.checkStopped(ctx);
-    await this.runLoop(ctx, gates, stored.plan ?? '', maxIterations, opts.from, opts.note);
-  }
-
-  /**
-   * IMPLEMENTING → G1 → G2 → [VERIFYING_FINDINGS] → REVIEWING → G3 → G4, then the PR.
-   * `resumeAt: 'REVIEWING'` (B-019): the first round skips implementing and G1/G2 and starts at the review.
-   */
-  private async runLoop(ctx: RunContext, gates: GateSession, plan: string, maxIterations: number, resumeAt?: ResumeState, note?: string): Promise<void> {
-    const { deps } = this;
-    const { task } = ctx;
-    const handle = ctx.handle!;
-    const signal = ctx.stop.signal;
-    let findings: Finding[] = [];
-    let previousFailKey: string | undefined;
-    let openReviewFindings: Finding[] = [];
-    let reviewOnly = resumeAt === 'REVIEWING';
-    // Resume into IMPLEMENTING (B-020): the state is already IMPLEMENTING (resumeTransition), so the first
-    // round must not record a second IMPLEMENTING move. The findings of the last failed round come back from
-    // the audit. previousFailKey stays unset on purpose: the first round after a resume is never compared
-    // with the round before it (the user changed something: guidance, model, cap), so a task that ended
-    // `stuck` gets a real attempt; D-09 applies again from the second round on.
-    let enteredImplementing = resumeAt === 'IMPLEMENTING';
-    if (enteredImplementing) {
-      const last = lastRoundFindings(deps.audit.list({ taskId: task.id }), ctx.iteration);
-      findings = last.findings;
-      openReviewFindings = last.open;
-    }
-    for (;;) {
-      if (!reviewOnly) {
-        ctx.iteration++;
-        if (!enteredImplementing) this.transition(ctx, 'IMPLEMENTING');
-        enteredImplementing = false;
-        const guidance = note;
-        note = undefined; // first round after the resume only
-        await this.runAgent(
-          ctx,
-          'implementer',
-          'implement',
-          implementPrompt({ task: task.description, plan, iteration: ctx.iteration, skill: ctx.skill, findings, note: guidance }),
-        );
-        const { sha } = await this.collab(ctx, 'workspace_error', () =>
-          deps.workspace.commit(handle, `aidev(${task.id}): iteration ${ctx.iteration}`, { signal }),
-        );
-        this.record({ type: 'commit', taskId: task.id, iteration: ctx.iteration, sha }, 'system');
-      }
-
-      const outcome = await this.checkIteration(ctx, gates, plan, openReviewFindings, reviewOnly);
-      reviewOnly = false;
-      if (outcome.passed) break;
-      openReviewFindings = outcome.openReviewFindings;
-
-      // D-09: same normalized finding set as the previous failed round → stuck.
-      const key = findingSetKey(outcome.findings);
-      if (previousFailKey !== undefined && key === previousFailKey) {
-        throw new TaskEnd('FAILED', 'stuck', `same findings in iterations ${ctx.iteration - 1} and ${ctx.iteration}`);
-      }
-      if (ctx.iteration >= maxIterations) {
-        throw new TaskEnd('FAILED', 'max_iterations', `max_iterations=${maxIterations} reached`);
-      }
-      previousFailKey = key;
-      findings = outcome.findings;
-    }
-
-    // ---- [AWAITING_PR_APPROVAL] → PR_CREATED
-    if (task.approvePR) {
-      this.transition(ctx, 'AWAITING_PR_APPROVAL');
-      const d = await this.waitForApproval(ctx, 'pr');
-      if (!d.approved) throw new TaskEnd('STOPPED', 'pr_rejected', d.comment);
-    }
-    await this.restoreWorktree(ctx, 'pr');
-    // Last chance for stop(); once PR creation starts, stop() returns false (D-41).
-    this.checkStopped(ctx);
-    ctx.prStarted = true;
-    const pr = await this.collab(ctx, 'pr_error', () =>
-      deps.workspace.createPullRequest(
-        handle,
-        {
-          title: `aidev: ${task.description.split('\n')[0]!.slice(0, 72)}`,
-          body: `${task.description}\n\n## Plan\n${plan}\n\n_Generated by aidev in ${ctx.iteration} iteration(s)._`,
-        },
-        { signal },
-      ),
-    );
-    deps.tasks.update(task.id, { prUrl: pr.url, prKind: pr.kind });
-    this.record({ type: 'pr_created', taskId: task.id, pr }, 'system');
-    this.transition(ctx, 'PR_CREATED');
-  }
-
-  /** Gates + review for one iteration. Returns the findings to send back to the implementer on failure. */
-  private async checkIteration(
-    ctx: RunContext,
-    gates: GateSession,
-    plan: string,
-    openReviewFindings: Finding[],
-    /** Resume at REVIEWING (B-019): G1/G2 already passed on this commit and the state is already REVIEWING. */
-    reviewOnly = false,
-  ): Promise<{ passed: true } | { passed: false; findings: Finding[]; openReviewFindings: Finding[] }> {
-    const { deps } = this;
-    const handle = ctx.handle!;
-    const fail = (findings: Finding[], open: Finding[] = openReviewFindings) => ({ passed: false as const, findings, openReviewFindings: open });
-
-    // The committed diff (baseRef..HEAD) is fixed for the rest of the round: gate artifacts are
-    // restored away and never committed (D-85), the reviewer is read-only.
-    const diff: DiffResult = await this.collab(ctx, 'workspace_error', () => deps.workspace.diff(handle, { signal: ctx.stop.signal }));
-    const capped = truncateText(diff.patch, this.config.maxPatchChars);
-    const cappedPatch = capped.text;
-    this.record(
-      { type: 'diff', taskId: ctx.task.id, iteration: ctx.iteration, diff: { ...diff, patch: capped.text }, truncated: capped.truncated },
-      'system',
-    );
-    const getDiff = async () => diff;
-    // D-84: nothing changed at all → a failed round (normal iteration/stuck rules); never review or PR an empty diff.
-    if (diff.files.length === 0 && diff.patch.trim() === '') {
-      // Resumed at REVIEWING (state REVIEWING → IMPLEMENTING is not a valid move): end cleanly instead.
-      if (reviewOnly) throw new TaskEnd('FAILED', 'workspace_error', 'cannot resume into REVIEWING: the task branch has no changes');
-      return fail([{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }]);
-    }
-
-    // D-91: quick gates may build artifacts that full gates need, so restore once after the round's
-    // gate sequence (after G1 if it failed, else after G2) — before any agent turn, review or PR.
-    for (const stage of reviewOnly ? [] : (['g1', 'g2'] as const)) {
-      this.transition(ctx, stage === 'g1' ? 'G1' : 'G2');
-      const results = await this.runGateStage(ctx, gates, stage, { plan, diff });
-      const failed = results.some((r) => r.status === 'fail');
-      if (failed || stage === 'g2') await this.restoreWorktree(ctx, stage);
-      if (failed) return fail(this.gateFindings(results));
-    }
-
-    // SPEC §6.2: before calling GPT again, check that previous review findings were addressed.
-    if (openReviewFindings.length > 0) {
-      this.transition(ctx, 'VERIFYING_FINDINGS');
-      await getDiff();
-      const unresolved: Finding[] = [];
-      for (const finding of openReviewFindings) {
-        const resolution = await this.checkFinding(ctx, finding, cappedPatch);
-        this.record(
-          { type: 'finding_check', taskId: ctx.task.id, iteration: ctx.iteration, finding, resolution },
-          resolution.source === 'jev' ? 'jev' : 'system',
-        );
-        if (!resolution.resolved) unresolved.push(finding);
-      }
-      this.checkStopped(ctx);
-      // D-05: returning to the implementer still counts as an iteration.
-      if (unresolved.length > 0) return fail(unresolved, unresolved);
-    }
-
-    if (ctx.state !== 'REVIEWING') this.transition(ctx, 'REVIEWING');
-    await getDiff();
-    const review = await this.runReview(ctx, plan, cappedPatch);
-    // D-36: a "fail" verdict without findings must not slip through the threshold-based G3.
-    if (review.verdict === 'fail' && review.findings.length === 0) {
-      review.findings.push({ id: 'F0', file: '', line: 0, severity: 'major', message: 'reviewer verdict fail without findings', source: 'review' });
-    }
-    this.transition(ctx, 'G3');
-    const g3 = await this.runGateStage(ctx, gates, 'g3', { review, plan });
-    if (g3.some((r) => r.status === 'fail')) {
-      const reviewFindings = review.findings.length > 0 ? review.findings : this.gateFindings(g3);
-      return fail(reviewFindings, review.findings);
-    }
-
-    this.transition(ctx, 'G4');
-    const g4 = await this.runGateStage(ctx, gates, 'g4', { diff: await getDiff(), plan });
-    if (g4.some((r) => r.status === 'fail')) return fail(this.gateFindings(g4), []);
-    return { passed: true };
-  }
-
-  /** REVIEWING: ask the reviewer; on unparsable JSON retry once, then FAILED (SPEC §4). */
-  private async runReview(ctx: RunContext, plan: string, patch: string): Promise<ReviewResult> {
-    const first = await this.runAgent(
-      ctx,
-      'reviewer',
-      'review',
-      reviewPrompt({ task: ctx.task.description, plan, iteration: ctx.iteration, diff: patch, skill: ctx.skill }),
-    );
-    let parsed = parseReview(first.finalText);
-    this.recordReview(ctx, 1, parsed);
-    if (parsed.ok) return parsed.review;
-
-    const second = await this.runAgent(ctx, 'reviewer', 'review', reviewRetryPrompt({ iteration: ctx.iteration, error: parsed.error }), first.sessionId);
-    parsed = parseReview(second.finalText);
-    this.recordReview(ctx, 2, parsed);
-    if (parsed.ok) return parsed.review;
-    throw new TaskEnd('FAILED', 'review_parse_error', parsed.error);
-  }
-
-  private recordReview(ctx: RunContext, attempt: number, parsed: ReturnType<typeof parseReview>): void {
-    this.record(
-      {
-        type: 'review',
-        taskId: ctx.task.id,
-        iteration: ctx.iteration,
-        attempt,
-        role: 'reviewer',
-        providerId: this.providerFor(ctx, 'reviewer').id,
-        ...(parsed.ok ? { review: parsed.review } : { parseError: parsed.error }),
-      },
-      agentActor('reviewer', this.providerFor(ctx, 'reviewer')),
-    );
-  }
-
-  /**
-   * The provider of `role` for this run (B-006). The implementer must be Claude (Q15); a resolver
-   * error (unknown provider) ends the task FAILED `agent_error` before any prompt is recorded.
-   */
-  private providerFor(ctx: RunContext, role: AgentRole): AgentProvider {
-    const cached = ctx.providers?.[role];
-    if (cached) return cached;
-    const chosen = (role === 'implementer' ? ctx.task.implementerProvider : ctx.task.reviewerProvider) ?? undefined;
-    if (role === 'implementer') {
-      const err = implementerProviderError(chosen);
-      if (err) throw new TaskEnd('FAILED', 'agent_error', err);
-    }
-    let provider: AgentProvider;
-    if (this.deps.resolveProvider) {
-      try {
-        provider = this.deps.resolveProvider(role, chosen);
-      } catch (e) {
-        throw new TaskEnd('FAILED', 'agent_error', errorMessage(e));
-      }
-    } else {
-      provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
-    }
-    ctx.providers = { ...ctx.providers, [role]: provider };
-    return provider;
-  }
-
-  private async resolveSkill(ctx: RunContext): Promise<Skill | undefined> {
-    const { deps } = this;
-    const { task } = ctx;
-    let skill: Skill | undefined;
-    let choice: SkillChoice | undefined;
-    if (task.skill) {
-      skill = await this.collab(ctx, 'config_error', () => deps.skills.get(task.skill!));
-      if (!skill) throw new TaskEnd('FAILED', 'config_error', `unknown skill: ${task.skill}`);
-    } else {
-      const all = await this.collab(ctx, 'config_error', () => deps.skills.list());
-      if (all.length > 0) {
-        try {
-          choice = await deps.decider.chooseSkill({
-            taskDescription: task.description,
-            options: all.map((s) => ({ name: s.name, description: s.description })),
-            signal: ctx.stop.signal,
-          });
-        } catch (e) {
-          // D-38: a Decider failure never fails the task; fall back to the first skill.
-          choice = { skill: all[0]!.name, source: 'fallback' };
-          this.record({ type: 'decider_error', taskId: task.id, call: 'chooseSkill', error: errorMessage(e), fallback: choice }, 'system');
-          this.checkStopped(ctx);
-        }
-        // An invalid answer falls back to the first skill (safe default).
-        skill = all.find((s) => s.name === choice!.skill) ?? all[0];
-      }
-    }
-    // `task.skill` keeps the request (NULL = Auto); the skill actually used goes to resolved_skill (D-39).
-    deps.tasks.update(task.id, { resolvedSkill: skill?.name ?? null });
-    this.record(
-      { type: 'skill_selected', taskId: task.id, skill: skill?.name ?? null, auto: !task.skill, choice },
-      choice?.source === 'jev' ? 'jev' : 'system',
-    );
-    return skill;
-  }
-
-  /** Decider check for one finding; on a Decider error, record it and treat the finding as resolved (D-05, D-38). */
-  private async checkFinding(ctx: RunContext, finding: Finding, patch: string): Promise<FindingResolution> {
-    try {
-      return await this.deps.decider.isFindingResolved({
-        taskDescription: ctx.task.description,
-        finding,
-        diff: patch,
-        signal: ctx.stop.signal,
-      });
-    } catch (e) {
-      const fallback: FindingResolution = { resolved: true, source: 'fallback' };
-      this.record({ type: 'decider_error', taskId: ctx.task.id, call: 'isFindingResolved', error: errorMessage(e), fallback }, 'system');
-      this.checkStopped(ctx);
-      return fallback;
-    }
-  }
-
-  // ---------------------------------------------------------------- steps
-
-  /** Run a gate stage; re-run up to `gateEnvRetries` times while any gate reports env_error (D-03). */
-  private async runGateStage(
-    ctx: RunContext,
-    gates: GateSession,
-    stage: GateStage,
-    extra: Pick<GateStageInput, 'plan' | 'review' | 'diff'>,
-  ): Promise<GateResult[]> {
-    for (let attempt = 1; ; attempt++) {
-      const results = await gates.run(stage, {
-        ...extra,
-        taskId: ctx.task.id,
-        description: ctx.task.description,
-        iteration: ctx.iteration,
-        workspace: ctx.handle!,
-        signal: ctx.stop.signal,
-      });
-      this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results }, 'gate');
-      this.checkStopped(ctx);
-      const envErrors = results.filter((r) => r.status === 'env_error');
-      if (envErrors.length === 0) return results;
-      if (attempt > this.config.gateEnvRetries) {
-        throw new TaskEnd('FAILED', 'gate_env_error', envErrors.map((r) => `${r.gate}: ${r.summary}`).join('; '));
-      }
-    }
-  }
-
-  /** Run a collaborator call; map a thrown error to FAILED `reason` (or STOPPED if the task was stopped). */
-  private async collab<T>(ctx: RunContext, reason: EndReason | ((e: unknown) => EndReason), fn: () => Promise<T>): Promise<T> {
-    try {
-      return await fn();
-    } catch (e) {
-      if (e instanceof TaskEnd) throw e;
-      if (ctx.stop.signal.aborted && !ctx.prStarted) throw new TaskEnd('STOPPED', 'user_stop');
-      throw new TaskEnd('FAILED', typeof reason === 'function' ? reason(e) : reason, errorMessage(e));
-    }
-  }
-
-  /** Workspace.restore (optional in the contract); records what was discarded when non-empty. */
-  private async restoreWorktree(ctx: RunContext, stage: 'g1' | 'g2' | 'pr' | 'resume'): Promise<void> {
-    const ws = this.deps.workspace;
-    if (!ws.restore || !ctx.handle) return;
-    const handle = ctx.handle;
-    const { discarded } = await this.collab(ctx, 'workspace_error', () => ws.restore!(handle, { signal: ctx.stop.signal }));
-    if (discarded.length > 0) {
-      this.record({ type: 'workspace_restored', taskId: ctx.task.id, iteration: ctx.iteration, stage, discarded }, 'system');
-    }
-  }
-
-  private gateFindings(results: GateResult[]): Finding[] {
-    return gateFindings(results);
-  }
-
-  /** One agent turn with stop + timeout (D-18). Records the prompt and every event. */
-  private async runAgent(
-    ctx: RunContext,
-    role: AgentRole,
-    phase: AgentPhase,
-    prompt: string,
-    sessionId?: string,
-  ): Promise<{ finalText: string; sessionId: string }> {
-    const provider = this.providerFor(ctx, role);
-    const actor = agentActor(role, provider);
-    const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
-    // Per-task model/effort of this role (B-005); null → not passed, provider keeps its own default.
-    const model = (role === 'implementer' ? ctx.task.implementerModel : ctx.task.reviewerModel) ?? undefined;
-    const effort = (role === 'implementer' ? ctx.task.implementerEffort : ctx.task.reviewerEffort) ?? undefined;
-    this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}) }, actor);
-
-    const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(new Error('agent timeout')), this.config.agentTimeoutMs);
-    const { signal, dispose } = anySignal([ctx.stop.signal, timeout.signal]);
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(signal.reason);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
-    aborted.catch(() => undefined);
-
-    let iterator: AsyncIterator<AgentEvent> | undefined;
-    let done: Extract<AgentEvent, { type: 'done' }> | undefined;
-    try {
-      // Inside try: a synchronous throw from run() must still clear the timer and listeners.
-      iterator = provider
-        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal, model, effort })
-        [Symbol.asyncIterator]();
-      while (!done) {
-        const r = await Promise.race([iterator.next(), aborted]);
-        if (r.done) break;
-        const event = r.value;
-        if (signal.aborted) break;
-        this.record({ type: 'agent_event', ...base, event }, actor);
-        // SPEC §9: blocked tool calls get their own filterable audit type (D-56, D-69).
-        if (isBlockedToolCall(event)) this.record({ type: 'tool_blocked', ...base, name: event.name, blocked: event.input }, actor);
-        if (event.type === 'usage') {
-          ctx.usage[role].inputTokens += event.inputTokens;
-          ctx.usage[role].outputTokens += event.outputTokens;
-        } else if (event.type === 'error') {
-          throw new TaskEnd('FAILED', event.message.startsWith(MODEL_PREFIX) ? 'model_unavailable' : 'agent_error', event.message);
-        } else if (event.type === 'done') {
-          done = event;
-        }
-      }
-      if (signal.aborted) throw signal.reason;
-    } catch (e) {
-      if (signal.aborted) {
-        if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
-        throw new TaskEnd('FAILED', 'agent_timeout', `agent turn exceeded ${this.config.agentTimeoutMs} ms`);
-      }
-      if (e instanceof TaskEnd) throw e;
-      throw new TaskEnd('FAILED', 'agent_error', errorMessage(e));
-    } finally {
-      clearTimeout(timer);
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-      dispose();
-      try {
-        void iterator?.return?.()?.catch(() => undefined);
-      } catch {
-        // generator already finished or running; nothing to clean up
-      }
-    }
-    if (!done) throw new TaskEnd('FAILED', 'agent_error', 'agent finished without a done event');
-    if (role === 'implementer' && ctx.implementerSession !== done.sessionId) {
-      ctx.implementerSession = done.sessionId;
-      this.deps.tasks.update(ctx.task.id, { implementerSessionId: done.sessionId });
-    }
-    return { finalText: done.finalText, sessionId: done.sessionId };
-  }
-
-  private waitForApproval(ctx: RunContext, kind: ApprovalKind): Promise<ApprovalDecision> {
-    this.record({ type: 'awaiting_approval', taskId: ctx.task.id, kind }, 'system');
-    const signal = ctx.stop.signal;
-    return new Promise((resolve, reject) => {
-      if (signal.aborted) return reject(new TaskEnd('STOPPED', 'user_stop'));
-      const onAbort = () => {
-        this.pending = undefined;
-        reject(new TaskEnd('STOPPED', 'user_stop'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      this.pending = {
-        taskId: ctx.task.id,
-        kind,
-        resolve: (d) => {
-          signal.removeEventListener('abort', onAbort);
-          this.pending = undefined;
-          resolve(d);
-        },
-      };
-    });
+    this.runs.set(taskId, run);
   }
 
   private decide(taskId: string, kind: ApprovalKind, decision: ApprovalDecision): void {
-    const p = this.pending;
-    if (!p || p.taskId !== taskId || p.kind !== kind) {
+    if (!this.runners.get(taskId)?.decide(kind, decision)) {
       throw new Error(`task ${taskId} is not waiting for ${kind} approval`);
     }
-    this.record({ type: 'approval', taskId, kind, approved: decision.approved, comment: decision.comment }, 'user');
-    p.resolve(decision);
   }
 
   // ---------------------------------------------------------------- state + audit
-
-  private checkStopped(ctx: RunContext): void {
-    if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
-  }
-
-  private transition(ctx: RunContext, to: TaskState, end?: { reason: EndReason; detail?: string }): void {
-    if (!isTerminalState(to)) this.checkStopped(ctx);
-    assertTransition(ctx.state, to);
-    const from = ctx.state;
-    ctx.state = to;
-    this.deps.tasks.update(ctx.task.id, {
-      state: to,
-      iteration: ctx.iteration,
-      endReason: end?.reason,
-      endDetail: end?.detail,
-    });
-    this.record({ type: 'task_state', taskId: ctx.task.id, from, to, iteration: ctx.iteration, reason: end?.reason, detail: end?.detail }, 'system');
-  }
-
-  /** FAILED|STOPPED → IMPLEMENTING|REVIEWING (canResume, D-103); clears the previous end reason. */
-  private resumeTransition(ctx: RunContext, to: ResumeState): void {
-    if (!canResume(ctx.state, to)) throw new Error(`invalid resume ${ctx.state} → ${to}`);
-    const from = ctx.state;
-    ctx.state = to;
-    this.deps.tasks.update(ctx.task.id, { state: to, iteration: ctx.iteration, endReason: null, endDetail: null });
-    this.record({ type: 'task_state', taskId: ctx.task.id, from, to, iteration: ctx.iteration }, 'system');
-  }
 
   /** End a task that is not being run by this orchestrator (queued, or interrupted by a restart). */
   private endStored(task: Task, to: 'FAILED' | 'STOPPED', reason: EndReason, detail?: string): void {
@@ -1280,6 +1222,25 @@ export class Orchestrator {
         // a faulty listener must not break the run
       }
     }
+    if (body.type === 'task_finished') this.baseSyncs.delete(body.taskId); // B-059: a sync not applied by the end is dropped
+    // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
+    if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
+    if (body.type === 'task_state') this.childChanged(body.taskId);
+    // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
+    if (this.overlaps) {
+      try {
+        this.overlaps.observe(body);
+      } catch {
+        // detection is advisory (B-057): it must never break the run
+      }
+    }
+    if (this.handoffs) {
+      try {
+        this.handoffs.observe(body);
+      } catch {
+        // advisory too (B-060)
+      }
+    }
   }
 }
 
@@ -1293,7 +1254,12 @@ function agentChoice(
   return provider || model || effort ? { [role]: { provider, model, effort } } : {};
 }
 
-/** Plan-prompt preamble of a forked task (B-023). */
-function forkNote(seq: number, sha: string): string {
-  return `Note: this task was forked from #${seq} at ${sha.slice(0, 12)}. The worktree already contains the changes committed up to that point; build on them and plan only the remaining work.`;
+function positiveInt(n: number, name: string): number {
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be an integer >= 1`);
+  return n;
+}
+
+/** `providerConcurrency`: keeps entries that are integers >= 1 (others mean unlimited). */
+function providerLimits(m: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(m).filter(([, n]) => Number.isInteger(n) && n >= 1));
 }

@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { FakeDecider, FakeGateRunner, FakeProvider, InMemorySkillRegistry, Orchestrator, AuditLog, ProjectStore, TaskStore, openDatabase, reviewJson } from '../../src/index.js';
-import { GitWorkspace, cleanEnv, compareUrlFromRemote, type GhClient } from '../../src/workspace/index.js';
+import { GitError, GitWorkspace, cleanEnv, compareUrlFromRemote, isGitLockError, retryOnGitLock, type GhClient } from '../../src/workspace/index.js';
 import { tempDir } from '../helpers.js';
 
 const dirs: string[] = [];
@@ -113,7 +113,7 @@ describe('GitWorkspace', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
@@ -134,7 +134,7 @@ describe('GitWorkspace', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     sh(repo, 'push', '-q', 'origin', 'main');
     const gh = new FakeGh();
@@ -184,7 +184,7 @@ describe('GitWorkspace restore / baseBranch / ancestry (D-85, D-88, D-90)', () =
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
     const h = await ws.create({ taskId: 'np1', repoPath: repo });
@@ -226,7 +226,7 @@ describe('GitWorkspace restore / baseBranch / ancestry (D-85, D-88, D-90)', () =
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const gh = new FakeGh();
@@ -315,7 +315,7 @@ describe('GitWorkspace hardening', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'https://tok:secret@example.invalid/not-a-repo');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'https://tok:secret@example.invalid/not-a-repo');
     const ws = new GitWorkspace({ home, gh: new FakeGh(false) });
@@ -329,7 +329,7 @@ describe('GitWorkspace hardening', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', bare);
     const gh = new FakeGh();
     const ws = new GitWorkspace({ home, gh });
@@ -403,7 +403,7 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
     const { home, repo } = setup();
     const bare = tempDir('aidev-ws-bare-');
     dirs.push(bare);
-    sh(bare, 'init', '-q', '--bare');
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
     sh(repo, 'remote', 'add', 'origin', 'git@github.com:acme/demo.git');
     sh(repo, 'config', `url.${bare}.insteadOf`, 'git@github.com:acme/demo.git');
     const db = openDatabase({ path: join(home, 'aidev.db') });
@@ -437,5 +437,283 @@ describe('e2e: FakeProvider + Orchestrator + GitWorkspace', () => {
     expect(sh(bare, 'show', `${task.branch}:hello.txt`)).toBe('hi');
     expect(task.prUrl).toBe(`https://github.com/acme/demo/compare/main...aidev/${t.id}?expand=1`);
     db.close();
+  });
+});
+
+describe('GitWorkspace lock retry (B-027)', () => {
+  const fast = { attempts: 8, baseDelayMs: 40, maxDelayMs: 200, totalMs: 4_000 };
+
+  it('creates 4 worktrees of one repo concurrently', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home, lockRetry: fast });
+    const handles = await Promise.all(['c1', 'c2', 'c3', 'c4'].map((taskId) => ws.create({ taskId, repoPath: repo })));
+    for (const h of handles) {
+      expect(existsSync(join(h.cwd, 'a.txt'))).toBe(true);
+      expect(sh(h.cwd, 'symbolic-ref', '--short', 'HEAD')).toBe(h.branch);
+    }
+    expect(sh(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(5);
+    // Commits in all of them at once (each worktree has its own index; shared refs/objects).
+    for (const h of handles) writeFileSync(join(h.cwd, `${h.taskId}.txt`), h.taskId);
+    const shas = await Promise.all(handles.map((h) => ws.commit(h, `c ${h.taskId}`)));
+    expect(new Set(shas.map((s) => s.sha)).size).toBe(4);
+    await Promise.all(handles.map((h) => ws.remove(h, { deleteBranch: true })));
+    expect(sh(repo, 'branch', '--list', 'aidev/*')).toBe('');
+  });
+
+  it('commit retries while index.lock is held by another process, then succeeds', async () => {
+    const { home, repo } = setup();
+    const retries: number[] = [];
+    const ws = new GitWorkspace({ home, lockRetry: fast, onLockRetry: (i) => retries.push(i.attempt) });
+    const h = await ws.create({ taskId: 'l1', repoPath: repo });
+    writeFileSync(join(h.cwd, 'n.txt'), 'n\n');
+    const lock = resolve(h.cwd, sh(h.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    writeFileSync(lock, '');
+    const timer = setTimeout(() => rmSync(lock, { force: true }), 300);
+    try {
+      const { sha } = await ws.commit(h, 'add n');
+      expect(sha).toBe(sh(h.cwd, 'rev-parse', 'HEAD'));
+    } finally {
+      clearTimeout(timer);
+      rmSync(lock, { force: true });
+    }
+    expect(retries.length).toBeGreaterThan(0);
+  });
+
+  it('worktree add retries on a held ref lock', async () => {
+    const { home, repo } = setup();
+    const retries: string[] = [];
+    const ws = new GitWorkspace({ home, lockRetry: fast, onLockRetry: (i) => retries.push(i.error.result.stderr) });
+    mkdirSync(join(repo, '.git', 'refs', 'heads', 'aidev'), { recursive: true });
+    const lock = join(repo, '.git', 'refs', 'heads', 'aidev', 'l2.lock');
+    writeFileSync(lock, '');
+    const timer = setTimeout(() => rmSync(lock, { force: true }), 300);
+    try {
+      const h = await ws.create({ taskId: 'l2', repoPath: repo });
+      expect(sh(h.cwd, 'symbolic-ref', '--short', 'HEAD')).toBe('aidev/l2');
+      expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(h.baseRef);
+    } finally {
+      clearTimeout(timer);
+      rmSync(lock, { force: true });
+    }
+    expect(retries.length).toBeGreaterThan(0);
+    expect(retries[0]).toMatch(/\.lock/);
+  });
+
+  it('gives up after the policy limit while the lock stays', async () => {
+    const { home, repo } = setup();
+    let retries = 0;
+    const ws = new GitWorkspace({ home, lockRetry: { attempts: 3, baseDelayMs: 10, maxDelayMs: 20, totalMs: 1_000 }, onLockRetry: () => retries++ });
+    const h = await ws.create({ taskId: 'l3', repoPath: repo });
+    writeFileSync(join(h.cwd, 'n.txt'), 'n\n');
+    const lock = resolve(h.cwd, sh(h.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    writeFileSync(lock, '');
+    try {
+      await expect(ws.commit(h, 'x')).rejects.toThrow(/index\.lock/);
+    } finally {
+      rmSync(lock, { force: true });
+    }
+    expect(retries).toBe(2);
+  });
+
+  it('other git errors are not retried', async () => {
+    const { home, repo } = setup();
+    let retries = 0;
+    const ws = new GitWorkspace({ home, lockRetry: fast, onLockRetry: () => retries++ });
+    const gone = { taskId: 'g1', repoPath: repo, cwd: join(home, 'worktrees', 'g1'), branch: 'aidev/g1', baseRef: 'HEAD' };
+    await expect(ws.remove(gone)).rejects.toBeInstanceOf(GitError);
+    expect(retries).toBe(0);
+
+    let calls = 0;
+    const bad = new GitError(['rev-parse'], { stdout: '', stderr: "fatal: bad revision 'nope'", code: 128 });
+    await expect(
+      retryOnGitLock(async () => {
+        calls++;
+        throw bad;
+      }, { policy: fast }),
+    ).rejects.toBe(bad);
+    expect(calls).toBe(1);
+    expect(isGitLockError(new GitError(['commit'], { stdout: '', stderr: "fatal: Unable to create '/r/.git/index.lock': File exists.", code: 128 }))).toBe(true);
+    expect(isGitLockError(new GitError(['config'], { stdout: '', stderr: 'error: could not lock config file .git/config: File exists', code: 255 }))).toBe(true);
+    expect(isGitLockError(new Error('index.lock'))).toBe(false);
+  });
+
+  it('a stop while backing off rejects without waiting out the policy', async () => {
+    const ac = new AbortController();
+    const err = new GitError(['commit'], { stdout: '', stderr: "fatal: Unable to create '/r/.git/index.lock': File exists.", code: 128 });
+    const started = Date.now();
+    const p = retryOnGitLock(
+      async () => {
+        throw err;
+      },
+      { policy: { attempts: 10, baseDelayMs: 2_000, maxDelayMs: 2_000, totalMs: 60_000 }, signal: ac.signal },
+    );
+    setTimeout(() => ac.abort(), 50);
+    await expect(p).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe('GitWorkspace base sync (B-059)', () => {
+  /** Commit `files` on the checked-out branch of `repo` (the base moving forward). */
+  function advanceMain(repo: string, files: Record<string, string>, msg = 'upstream'): string {
+    for (const [f, c] of Object.entries(files)) {
+      mkdirSync(join(repo, f, '..'), { recursive: true });
+      writeFileSync(join(repo, f), c);
+    }
+    sh(repo, 'add', '-A');
+    sh(repo, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', msg);
+    return sh(repo, 'rev-parse', 'HEAD');
+  }
+
+  /** `repo` gets a local bare remote `origin` with its main; returns a clone that "someone else" pushes from. */
+  function withRemote(repo: string): { bare: string; other: string } {
+    const bare = tempDir('aidev-ws-bare-');
+    const other = tempDir('aidev-ws-clone-');
+    dirs.push(bare, other);
+    sh(bare, 'init', '-q', '--bare', '-b', 'main');
+    sh(repo, 'remote', 'add', 'origin', bare);
+    sh(repo, 'push', '-q', 'origin', 'main');
+    rmSync(other, { recursive: true, force: true });
+    execFileSync('git', ['clone', '-q', '-b', 'main', bare, other]);
+    return { bare, other };
+  }
+
+  /** What an agent could do with plain git: a hand-made commit (`commit-tree`) whose tree drops `a.txt`, put on `ref`. */
+  function forge(cwd: string, ref: string): string {
+    const tree = execFileSync('git', ['mktree'], { cwd, encoding: 'utf8', input: '' }).trim();
+    const sha = execFileSync('git', ['-c', 'user.name=A', '-c', 'user.email=a@e.com', 'commit-tree', tree, '-p', 'HEAD', '-m', 'forged'], { cwd, encoding: 'utf8', input: '' }).trim();
+    sh(cwd, 'update-ref', ref, sha);
+    return sha;
+  }
+
+  it('never trusts local refs: no remote → no_remote even though the local base branch moved', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b1', repoPath: repo });
+    expect(h.baseBranch).toBe('main');
+    advanceMain(repo, { 'c.txt': 'c\n' });
+    forge(h.cwd, 'refs/heads/main');
+    expect(await ws.baseAdvanced(h)).toMatchObject({ advanced: false, reason: 'no_remote' });
+    expect(await ws.baseAdvanced(h, { branch: '--upload-pack=x' })).toMatchObject({ advanced: false, reason: 'unknown_branch' });
+  });
+
+  it('baseAdvanced takes only the tip it just fetched: forged local / remote-tracking refs are ignored, the harness ref is removed', async () => {
+    const { home, repo } = setup();
+    const { bare, other } = withRemote(repo);
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b2', repoPath: repo });
+    // The agent forges a "new base" that deletes a.txt and points the base refs at it.
+    const forged = forge(h.cwd, 'refs/heads/main');
+    sh(h.cwd, 'update-ref', 'refs/remotes/origin/main', forged);
+    expect(await ws.baseAdvanced(h)).toEqual({ advanced: false, reason: 'up_to_date' });
+    // Someone else pushes to the remote's main: that tip, and only that, is the new base.
+    const tip = advanceMain(other, { 'r.txt': 'remote\n' });
+    sh(other, 'push', '-q', 'origin', 'main');
+    sh(h.cwd, 'update-ref', 'refs/remotes/origin/main', forged);
+    expect(await ws.baseAdvanced(h)).toEqual({ advanced: true, from: h.baseRef, to: tip, branch: 'main' });
+    expect(execFileSync('git', ['for-each-ref', 'refs/aidev/'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('');
+    expect(await ws.filesBetween(h, h.baseRef, tip)).toEqual(['r.txt']);
+    expect(await ws.checkForward(h, tip)).toBe('ok');
+    // A branch on the remote that does not contain the base is not a forward move; a missing one is unknown.
+    sh(other, 'checkout', '-q', '--orphan', 'other');
+    sh(other, '-c', 'user.name=U', '-c', 'user.email=u@e.com', 'commit', '-qm', 'orphan', '--allow-empty');
+    sh(other, 'push', '-q', 'origin', 'other');
+    expect(await ws.baseAdvanced(h, { branch: 'other' })).toEqual({ advanced: false, reason: 'diverged' });
+    expect(await ws.baseAdvanced(h, { branch: 'missing' })).toMatchObject({ advanced: false, reason: 'unknown_branch' });
+    sh(repo, 'remote', 'set-url', 'origin', join(bare, 'gone'));
+    const r = await ws.baseAdvanced(h);
+    expect(r).toMatchObject({ advanced: false, reason: 'fetch_failed' });
+    expect((r as { detail?: string }).detail).toBeTruthy();
+  });
+
+  it('rebase (clean): the task commits move onto the new base; D-88 holds for the new base', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b3', repoPath: repo });
+    writeFileSync(join(h.cwd, 'mine.txt'), 'task\n');
+    await ws.commit(h, 'task work');
+    const tip = advanceMain(repo, { 'c.txt': 'upstream\n' });
+    expect(await ws.checkForward(h, tip)).toBe('ok');
+    expect(await ws.containsCommit(h, tip)).toBe(false);
+    const r = await ws.rebase(h, tip);
+    expect(r).toEqual({ ok: true, newBaseRef: tip, head: sh(h.cwd, 'rev-parse', 'HEAD') });
+    expect(readFileSync(join(h.cwd, 'c.txt'), 'utf8')).toBe('upstream\n');
+    expect(readFileSync(join(h.cwd, 'mine.txt'), 'utf8')).toBe('task\n');
+    expect(sh(h.cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/aidev/b3');
+    const moved = { ...h, baseRef: tip };
+    expect((await ws.diff(moved)).files).toEqual(['mine.txt']);
+    // D-88: the new base is an ancestor of HEAD, the old one too (it is an ancestor of the new base).
+    await expect(ws.open(moved)).resolves.toBeTruthy();
+    writeFileSync(join(h.cwd, 'more.txt'), 'x\n');
+    expect((await ws.commit(moved, 'more')).sha).toBeTruthy();
+    expect(await ws.containsCommit(moved, tip)).toBe(true);
+    expect(await ws.checkForward(moved, tip)).toBe('up_to_date');
+  });
+
+  it('rebase (conflict): aborted, worktree and HEAD unchanged, conflicting files reported', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b4', repoPath: repo });
+    writeFileSync(join(h.cwd, 'a.txt'), 'one\nTASK\nthree\n');
+    await ws.commit(h, 'task edit');
+    const head = sh(h.cwd, 'rev-parse', 'HEAD');
+    const tip = advanceMain(repo, { 'a.txt': 'one\nUPSTREAM\nthree\n' });
+    const r = await ws.rebase(h, tip);
+    expect(r).toEqual({ ok: false, conflict: true, files: ['a.txt'] });
+    expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(head);
+    expect(sh(h.cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/aidev/b4');
+    expect(sh(h.cwd, 'status', '--porcelain')).toBe('');
+    expect(readFileSync(join(h.cwd, 'a.txt'), 'utf8')).toBe('one\nTASK\nthree\n');
+    await expect(ws.open(h)).resolves.toBeTruthy(); // D-88 still holds for the old base
+  });
+
+  it('rebase refused without a conflict (a stale index.lock): git message returned, nothing changed, no rebase left', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b6', repoPath: repo });
+    writeFileSync(join(h.cwd, 'mine.txt'), 'task\n');
+    await ws.commit(h, 'task work');
+    const tip = advanceMain(repo, { 'c.txt': 'upstream\n' });
+    const head = sh(h.cwd, 'rev-parse', 'HEAD');
+    const lock = resolve(h.cwd, sh(h.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    writeFileSync(lock, '');
+    const r = await ws.rebase(h, tip);
+    rmSync(lock);
+    expect(r).toMatchObject({ ok: false, conflict: false, files: [] });
+    expect((r as { error: string }).error).toMatch(/index\.lock/);
+    expect(sh(h.cwd, 'rev-parse', 'HEAD')).toBe(head);
+    expect(sh(h.cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/aidev/b6');
+    expect(sh(h.cwd, 'status', '--porcelain')).toBe('');
+  });
+
+  it('rebase refuses a dirty tree; withCheckout gives a temporary checkout of a commit and removes it', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b5', repoPath: repo });
+    const tip = advanceMain(repo, { 'c.txt': 'new\n' });
+    writeFileSync(join(h.cwd, 'dirty.txt'), 'x');
+    await expect(ws.rebase(h, tip)).rejects.toThrow(/uncommitted/);
+    let seen = '';
+    const out = await ws.withCheckout(h, tip, async (cwd) => {
+      seen = cwd;
+      return readFileSync(join(cwd, 'c.txt'), 'utf8');
+    });
+    expect(out).toBe('new\n');
+    expect(existsSync(seen)).toBe(false);
+    expect(sh(repo, 'worktree', 'list').includes(seen)).toBe(false);
+  });
+
+  it('withCheckout removes checkouts orphaned by a crash (first use after start)', async () => {
+    const { home, repo } = setup();
+    const ws = new GitWorkspace({ home });
+    const h = await ws.create({ taskId: 'b7', repoPath: repo });
+    const orphan = join(home, 'worktrees', '.checkout-b7-crashed');
+    sh(repo, 'worktree', 'add', '-q', '--detach', orphan, 'HEAD');
+    expect(sh(repo, 'worktree', 'list')).toContain('.checkout-b7-crashed');
+    const fresh = new GitWorkspace({ home }); // a restarted server
+    expect(await fresh.withCheckout(h, 'HEAD', async (cwd) => existsSync(join(cwd, 'a.txt')))).toBe(true);
+    expect(existsSync(orphan)).toBe(false);
+    expect(sh(repo, 'worktree', 'list')).not.toContain('.checkout-');
+    expect(existsSync(h.cwd)).toBe(true); // task worktrees are untouched
   });
 });

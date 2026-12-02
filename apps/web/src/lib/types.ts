@@ -22,6 +22,10 @@ export interface Task {
   approvePlan: boolean;
   approvePR: boolean;
   maxIterations: number | null;
+  /** B-072: token cap set on the session itself; null = the skill's, then Settings'. */
+  budgetCap?: number | null;
+  /** B-072: the cap in force (task > skill > Settings); null = no limit. */
+  effectiveBudgetCap?: number | null;
   state: string;
   iteration: number;
   endReason: string | null;
@@ -46,16 +50,35 @@ export interface Task {
   reviewerEffort: string | null;
   /** B-021: why the task cannot resume into each state (blocker code), null = allowed. */
   resumable?: { reviewing: string | null; implementing: string | null };
+  /** B-054: `override` (see `flowDef`), a flow name, or `standard`. */
+  flow?: string;
+  /** B-054: JSON of the full definition when `flow` is `override`. */
+  flowDef?: string | null;
+  /** B-030: the stepper of the summary, cheap version (the failed step of a FAILED/STOPPED task is inferred). */
+  steps?: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
   /** B-023: the task this one was forked from (id, `#seq`) and the commit its worktree started from; null = not a fork. */
   forkedFrom: string | null;
   forkedFromSeq: number | null;
   forkPoint: string | null;
   baseRef: string | null;
+  /** B-058: tasks this one depends on (`after` = start after their PR; `stack` = based on their commits). */
+  dependsOn?: { dependsOn: string; kind: 'after' | 'stack' }[];
+  /** B-058: dependencies that have not reached PR_CREATED yet: why a queued task has not started or a running one is paused. */
+  waitingOn?: WaitingOnRef[];
+  /** B-058: running but held at a step boundary until `waitingOn` is empty. */
+  paused?: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
-export type AgentSource = 'task' | 'settings' | 'env' | 'default';
+export interface WaitingOnRef {
+  taskId: string;
+  seq: number;
+  state: string;
+  kind: 'after' | 'stack';
+}
+
+export type AgentSource = 'task' | 'skill' | 'settings' | 'env' | 'default';
 export interface EffectiveAgent {
   provider: string;
   model: string | null;
@@ -67,10 +90,95 @@ export interface EffectiveAgents {
   reviewer: EffectiveAgent;
 }
 
+/** B-031/B-032: one role's agent in a skill; every field optional. */
+export interface SkillAgentWire {
+  provider?: 'claude' | 'codex' | 'copilot';
+  model?: string;
+  effort?: string;
+}
+export interface SkillAgentsWire {
+  implementer?: SkillAgentWire;
+  reviewer?: SkillAgentWire;
+}
+export type SkillSource = 'global' | 'project';
+export type SkillKind = 'built-in' | 'custom' | 'draft';
+
+/** B-034: GET /api/skills `stats` (usage over the sessions that resolved to the skill). */
+export interface SkillStatsWire {
+  sessions: number;
+  finished: number;
+  prCreated: number;
+  prRate: number | null;
+  avgIterations: number | null;
+  avgTokens: { input: number; output: number; total: number; tasks: number } | null;
+}
+
+/** GET /api/skills list entry (D-128, D-129). */
 export interface SkillInfo {
   name: string;
+  source: SkillSource;
+  kind: SkillKind;
   description: string;
   extraGates: string[];
+  whenToUse?: string;
+  agents?: SkillAgentsWire;
+  maxIterations?: number;
+  /** B-054: the flow the Decider falls back to for this skill. */
+  defaultFlow?: string;
+  /** B-072: token cap of a session of this skill. */
+  budgetCap?: number;
+  approvals?: { plan?: boolean; pr?: boolean };
+  tools?: { bash?: boolean; writeAllow?: string[] };
+  stats: SkillStatsWire;
+}
+
+/** A gate of `extraGates` as stored in skill.yaml (only the keys the form edits are typed; others pass through). */
+export interface SkillGateWire {
+  name: string;
+  run?: string;
+  runtime?: 'shell' | 'python' | 'node' | 'binary';
+  timeout?: number;
+  [key: string]: unknown;
+}
+
+/** GET /api/skills/:name `skill`. */
+export interface SkillDetail {
+  name: string;
+  source: SkillSource;
+  kind: SkillKind;
+  description: string;
+  whenToUse?: string;
+  implementPrompt: string;
+  reviewCriteria: string;
+  outputFormat?: string;
+  extraGates: SkillGateWire[];
+  maxIterations?: number;
+  /** B-054 / B-072: the skill's default flow and token cap (the form edits them). */
+  defaultFlow?: string;
+  budgetCap?: number;
+  approvals?: { plan?: boolean; pr?: boolean };
+  agents?: SkillAgentsWire;
+  tools?: { bash?: boolean; writeAllow?: string[] };
+}
+
+/** GET/POST/PUT of one skill. */
+export interface SkillResult {
+  skill: SkillDetail;
+  yaml: string;
+  warnings: { name: string; message: string }[];
+}
+
+export interface SkillIssueWire {
+  field: string;
+  message: string;
+}
+
+/** POST /api/skills/:name/dry-run */
+export interface DryRunResult {
+  skill: { name: string; source: SkillSource; kind: SkillKind };
+  taskDescription: string;
+  prompts: { plan: string; implement: string; review: string };
+  placeholders: { plan: string; diff: string };
 }
 
 export interface WireEvent {
@@ -94,14 +202,14 @@ export interface AuditRow {
 }
 
 export interface AuthStatus {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   status: 'ok' | 'missing' | 'unknown';
   detail: string;
   apiKeyEnv?: string;
 }
 
 export interface AgentDefault {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   model?: string;
   effort?: string;
 }
@@ -113,8 +221,15 @@ export interface SettingsData {
   defaultImplementerSaved?: boolean;
   defaultReviewerSaved?: boolean;
   defaultMaxIterations: number;
+  /** B-072: app-wide token cap (input + output); null = no limit. */
+  defaultBudgetCap?: number | null;
+  /** D-121c: accept flows with `review: none` (default off). */
+  allowFlowsWithoutReview?: boolean;
+  /** B-064: coordinator tasks allowed (default false) and their turn cap (default 5). */
+  coordinatorEnabled?: boolean;
+  coordinatorMaxTurns?: number;
   /** D-104: models the user switched on (replaced as a whole on PUT). */
-  enabledModels?: { provider: 'claude' | 'codex'; model: string }[];
+  enabledModels?: { provider: 'claude' | 'codex' | 'copilot'; model: string }[];
   denylist: string[];
   apiKeys: { name: string; present: boolean }[];
 }
@@ -152,7 +267,7 @@ export interface TaskSummary {
 
 /** GET /api/models row (D-104, D-110). */
 export interface ModelView {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'copilot';
   model: string;
   enabled: boolean;
   source: 'catalog' | 'custom' | 'default';

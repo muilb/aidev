@@ -1,0 +1,43 @@
+# Built-in flow `docs` (B-052): documentation-only changes.
+#
+#   IMPLEMENTING → G1 (integrity + scope + md-links) → REVIEWING → G3 → G4 → [AWAITING_PR_APPROVAL] → PR_CREATED
+#
+# The implement step may only write docs/**, README.md and CHANGELOG.md (not CLAUDE.md, AGENTS.md, .claude/**): `allow_write` is the agent's G0 write scope (D-131,
+# early block of Write/Edit outside it) and the `scope` gate re-checks every committed file (the reliable guard,
+# B-041) — a change under `src/` fails the round and goes back to `implement`. `md-links` checks relative links
+# of the changed Markdown files. No gates.yaml `quick`/`full` gates: they test code, which this flow must not
+# touch. Keep the two `allow_write` lists below identical. No plan step (no PLANNING in the audit); the model
+# review stays (D-121c).
+name: docs
+description: Documentation only (docs/**, README.md, CHANGELOG.md); integrity, scope and link checks, model review, then PR
+steps:
+  - id: implement
+    kind: implement
+    allow_write: ['docs/**', '**/README.md', 'CHANGELOG.md']
+    prompt: |
+      This is a documentation-only task. Change only files under docs/, README.md files and CHANGELOG.md. Do not modify source
+      code, tests, build or configuration files. Keep relative links between documents working.
+  - id: g1
+    kind: gate
+    stage: g1
+    gates:
+      - integrity
+      - { name: scope, use: builtin/scope, with: { allow_write: ['docs/**', '**/README.md', 'CHANGELOG.md'] } }
+      - { name: md-links, use: builtin/md-links }
+    on_fail: implement
+  - id: review
+    kind: review
+    on_fail: implement
+  - id: verdict
+    kind: gate
+    gates: [verdict]
+    on_fail: implement
+  - id: diff-size
+    kind: gate
+    gates: [diff-size]
+    on_fail: implement
+  - id: approve-pr
+    kind: approval
+    point: pr
+  - id: pr
+    kind: pr

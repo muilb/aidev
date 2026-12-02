@@ -1,5 +1,6 @@
 import {
   AuditLog,
+  CrossEventStore,
   FallbackDecider,
   FileSkillRegistry,
   GitWorkspace,
@@ -7,6 +8,8 @@ import {
   type OrchestratorDeps,
   ProjectStore,
   ScriptGateRunner,
+  ProposalStore,
+  TaskDepStore,
   TaskStore,
   aidevHome,
   createDecider,
@@ -25,7 +28,9 @@ import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './orig
 import { ModelChecker } from './modelCheck.js';
 import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
-import { SettingsStore } from './settings.js';
+import { childStepSummary } from './summary.js';
+import { defaultAgents } from './agents.js';
+import { SettingsStore, type AgentProviderId } from './settings.js';
 import type { SseConnection } from './sse.js';
 import { FakeModeWorkspace } from './workspace.js';
 
@@ -49,6 +54,8 @@ export interface AppOptions {
   devPort?: number;
   /** Test hook: clock for the model-check cache (B-010). */
   now?: () => number;
+  /** B-064: coordinator debounce (ms). Default AIDEV_COORDINATOR_DEBOUNCE_MS or the core default (30 s). */
+  coordinatorDebounceMs?: number;
 }
 
 export interface AppContext {
@@ -62,8 +69,8 @@ export interface AppContext {
   /** Model access checks + 10-minute cache (B-010). */
   modelCheck: ModelChecker;
   fakeMode: FakeMode | null;
-  /** The default reviewer (task without its own; B-006): 'codex' | 'claude', or 'fake' in fake mode. */
-  readonly reviewer: ReviewerKind | 'fake';
+  /** The default reviewer (task without its own; B-006): 'codex' | 'claude' | 'copilot' (Settings only, B-069), or 'fake' in fake mode. */
+  readonly reviewer: AgentProviderId | 'fake';
   env: NodeJS.ProcessEnv;
   sseHeartbeatMs?: number;
   /** Open SSE connections, ended on shutdown. */
@@ -115,8 +122,31 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       workspace: providers.fakeMode ? new FakeModeWorkspace({ home: aidevHome(env) }) : new GitWorkspace({ home: aidevHome(env) }),
       decider: providers.fakeMode ? new FallbackDecider() : createDecider(env),
       skills,
+      allowFlowsWithoutReview: () => settings.get().allowFlowsWithoutReview,
+      // B-066: roster defaults for flow steps that name an agent (same as GET /api/agents).
+      agentDefaults: () => defaultAgents(settings),
+      // B-057: overlap detection between sessions of one project.
+      crossEvents: new CrossEventStore(db),
+      // B-058: task dependencies (after/stack).
+      taskDeps: new TaskDepStore(db),
+      // B-063: coordinator proposals; a split creates all its tasks or none.
+      proposals: new ProposalStore(db),
+      transaction: (fn) => db.transaction(fn)(),
+      // B-064: the coordinator sees each child session's stepper (as `/summary`), never its transcript.
+      childSummary: (t) => childStepSummary(audit, t),
   };
-  const orchestrator = new Orchestrator(deps, { maxIterations: settings.get().defaultMaxIterations });
+  const saved = settings.get();
+  const orchestrator = new Orchestrator(deps, {
+    maxIterations: saved.defaultMaxIterations,
+    defaultBudgetCap: saved.defaultBudgetCap,
+    // B-026: scheduler limits from Settings (defaults: 2 sessions, 1 per project, no per-provider cap).
+    maxParallel: saved.maxParallel,
+    maxPerProject: saved.maxPerProject,
+    providerConcurrency: saved.providerConcurrency,
+    coordinatorMaxTurns: saved.coordinatorMaxTurns,
+    // B-064: tests and fake runs may shorten the debounce (AIDEV_COORDINATOR_DEBOUNCE_MS); default 30 s.
+    ...(opts.coordinatorDebounceMs !== undefined ? { coordinatorDebounceMs: opts.coordinatorDebounceMs } : env.AIDEV_COORDINATOR_DEBOUNCE_MS && Number.isFinite(Number(env.AIDEV_COORDINATOR_DEBOUNCE_MS)) ? { coordinatorDebounceMs: Number(env.AIDEV_COORDINATOR_DEBOUNCE_MS) } : {}),
+  });
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();
 
@@ -134,7 +164,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     }),
     fakeMode: providers.fakeMode,
     // The effective default reviewer, read per request: a saved Settings default can change it (B-006).
-    get reviewer(): ReviewerKind | 'fake' {
+    get reviewer(): AgentProviderId | 'fake' {
       if (providers.fakeMode) return 'fake';
       if (providers.resolve) return defaultReviewerProvider(settings);
       return providers.reviewerKind ?? reviewerKind ?? 'codex';
@@ -167,7 +197,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     if (status >= 500) app.log.error(err);
-    void reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message });
+    // `extra` (HttpError of skills.ts): e.g. `issues` of a 400.
+    const extra = status < 500 ? (err as { extra?: Record<string, unknown> }).extra : undefined;
+    void reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message, ...extra });
   });
 
   registerRoutes(app, ctx);

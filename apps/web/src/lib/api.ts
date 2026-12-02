@@ -1,6 +1,10 @@
 import type { AgentChoicePayload } from './models';
+import type { FlowDetailWire, FlowDraft, FlowsResult } from './flow';
+import type { RosterAgent } from './agents';
 import type { ResumeBody } from './resume';
-import type { AuditRow, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
+import type { BoardData, DecideAction } from './board';
+import type { Slots } from './sessions';
+import type { AuditRow, DryRunResult, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -45,11 +49,34 @@ export function auditQueryString(f: Record<string, string | number | undefined>)
 }
 
 export const api = {
+  /** B-062 / D-138 */
+  board: (projectId?: string) => request<BoardData>(`/api/board${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  /** B-058 / D-137: 409 `stack_started` carries `hint: 'fork'`. */
+  decideCrossEvent: (id: number, body: { action: DecideAction; first?: string }) => post(`/api/cross-events/${id}/decide`, body),
+  /** B-063 / B-064b: 400 `invalid_payload`/`cycle`, 409 `stack_started`/`not_open`/... (`code` in the body). */
+  approveProposal: (id: number) => post<{ proposal: unknown; createdTasks?: string[] }>(`/api/proposals/${id}/approve`),
+  rejectProposal: (id: number, body: { reason?: string }) => post<{ proposal: unknown }>(`/api/proposals/${id}/reject`, body),
+  slots: () => request<Slots>('/api/slots'),
   meta: () => request<Meta>('/api/meta'),
   projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),
   addProject: (path: string, name?: string) => post<{ project: Project }>('/api/projects', { path, ...(name ? { name } : {}) }).then((r) => r.project),
   removeProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
-  skills: () => request<{ skills: SkillInfo[]; warnings: { name: string; message: string }[] }>('/api/skills'),
+  skills: (projectId?: string) => request<{ skills: SkillInfo[]; warnings: { name: string; message: string }[] }>(`/api/skills${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  skill: (name: string, projectId?: string) => request<SkillResult>(`/api/skills/${encodeURIComponent(name)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  /** Body: the skill fields plus `name`, or `{name, yaml}`. */
+  createSkill: (body: Record<string, unknown>) => post<SkillResult>('/api/skills', body),
+  /** Body: the skill fields, or `{yaml}`. */
+  saveSkill: (name: string, body: Record<string, unknown>) => request<SkillResult>(`/api/skills/${encodeURIComponent(name)}`, { method: 'PUT', json: body }),
+  /** Builds the plan / implement / review prompts of a skill for a task description; calls no agent. */
+  dryRun: (name: string, taskDescription: string, projectId?: string) => post<DryRunResult>(`/api/skills/${encodeURIComponent(name)}/dry-run`, { taskDescription, ...(projectId ? { projectId } : {}) }),
+  deleteSkill: (name: string) => request<void>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  /** B-056: the full definition of one flow, with its source and yaml. */
+  flowDetail: (name: string, projectId?: string) => request<FlowDetailWire>(`/api/flows/${encodeURIComponent(name)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  /** B-056: save a flow to ~/.aidev/flows (yaml text, kept verbatim). */
+  saveFlow: (yaml: string) => post<FlowDetailWire>('/api/flows', { yaml }),
+  /** B-065/B-070: roster = Settings defaults + built-in flow agents + agents.yaml; 422 when a file is invalid. */
+  agents: (projectId?: string) => request<{ agents: RosterAgent[] }>(`/api/agents${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`).then((r) => r.agents),
+  flows: (projectId?: string) => request<FlowsResult>(`/api/flows${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
   task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),
   createTask: (body: {
@@ -59,8 +86,16 @@ export const api = {
     approvePlan: boolean;
     approvePR: boolean;
     maxIterations?: number | null;
+    /** B-072: token cap for this session. */
+    budgetCap?: number | null;
     implementer?: AgentChoicePayload;
     reviewer?: AgentChoicePayload;
+    /** B-055: flow name; omitted = Auto (the Decider chooses). */
+    flow?: string;
+    /** B-056: an edited flow definition (instead of `flow`). */
+    flowOverride?: FlowDraft;
+    /** B-064b: `coordinator` = an epic (409 `coordinator_disabled` / `coordinator_slots`). */
+    kind?: 'session' | 'coordinator';
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
@@ -75,12 +110,12 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'defaultBudgetCap' | 'allowFlowsWithoutReview' | 'coordinatorEnabled' | 'coordinatorMaxTurns' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
   models: () => request<ModelView[]>('/api/models'),
   checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
   summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),
   gateStats: (projectId?: string) => request<GateStatsResult>(`/api/harness/gates${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   gateDefs: (projectId: string) => request<GateDefsResult>(`/api/projects/${encodeURIComponent(projectId)}/gates`),
   testGate: (projectId: string, gate: string) => post<GateSelfTestResult>(`/api/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/test`),
-  authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
+  authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus; copilot?: AuthStatus }>('/api/auth-status'),
 };

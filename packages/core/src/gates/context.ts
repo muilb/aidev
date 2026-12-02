@@ -28,7 +28,9 @@ export interface GateContextResult {
 export interface GateContextV2 {
   version: typeof GATE_CONTEXT_VERSION;
   task: { id: string; description: string | null };
-  /** Same as `stage` until flows exist (B-051). */
+  /** Name of the task's flow (B-051); absent when the caller gave none. */
+  flow?: string;
+  /** Id of the flow step being run (B-051); the stage when the caller gave none. */
   step: string;
   stage: string;
   iteration: number;
@@ -37,6 +39,8 @@ export interface GateContextV2 {
   /** The sha the task branch started from; `git diff <base_ref>` gives the task's changes. */
   base_ref: string | null;
   changed_files: FileStat[];
+  /** Files the flow's `repro` steps wrote (B-053); absent when the flow has none. `{{changed_tests}}` of the expect gates. */
+  repro_files?: string[];
   plan: string | null;
   review: ReviewResult | null;
   /** Results of the stages already run in this iteration (latest attempt), in order. */
@@ -46,11 +50,14 @@ export interface GateContextV2 {
 export interface GateContextInput {
   taskId: string;
   description?: string | undefined;
+  flow?: string | undefined;
+  step?: string | undefined;
   stage: string;
   iteration: number;
   worktree: string;
   baseRef?: string | undefined;
   changedFiles: FileStat[];
+  reproFiles?: string[] | undefined;
   plan?: string | undefined;
   review?: ReviewResult | undefined;
   previous: { stage: string; result: GateResult }[];
@@ -62,12 +69,14 @@ export function buildGateContext(input: GateContextInput): GateContextV2 {
   return {
     version: GATE_CONTEXT_VERSION,
     task: { id: input.taskId, description: redactOrNull(input.description) },
-    step: input.stage,
+    ...(input.flow !== undefined ? { flow: input.flow } : {}),
+    step: input.step ?? input.stage,
     stage: input.stage,
     iteration: input.iteration,
     worktree: input.worktree,
     base_ref: input.baseRef ?? null,
     changed_files: input.changedFiles.map((f) => ({ path: redactSecrets(f.path), added: f.added, removed: f.removed })),
+    ...(input.reproFiles ? { repro_files: input.reproFiles.map((p) => redactSecrets(p)) } : {}),
     plan: redactOrNull(input.plan),
     review: input.review
       ? { verdict: input.review.verdict, findings: input.review.findings.map((f) => ({ ...f, message: redactSecrets(f.message) })) }

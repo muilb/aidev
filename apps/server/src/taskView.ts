@@ -1,9 +1,10 @@
-import { loadGatesConfig, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Task } from '@aidev/core';
+import { effectiveBudgetCap, loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
+import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
 import type { SettingsStore } from './settings.js';
 
-export type AgentSource = 'task' | 'settings' | 'env' | 'default';
+export type AgentSource = 'task' | 'skill' | 'settings' | 'env' | 'default';
 export interface EffectiveAgent {
   provider: string;
   model: string | null;
@@ -16,8 +17,12 @@ export interface EffectiveAgents {
   reviewer: EffectiveAgent;
 }
 
-/** B-007: the agent each role runs with: task > Settings default (only when its provider matches) > env > built-in. */
-export function effectiveAgents(task: Task, settings: SettingsStore, env: NodeJS.ProcessEnv): EffectiveAgents {
+/**
+ * B-007/B-031: the agent each role runs with: task > skill `agents.<role>` > Settings default (only when its provider
+ * matches) > env > built-in. `skill` is the skill the task uses (explicit or resolved), if any. A skill's model/effort
+ * apply only to its own provider (or, when it names none, when the task picked no provider), like at run time.
+ */
+export function effectiveAgents(task: Task, settings: SettingsStore, env: NodeJS.ProcessEnv, skill?: Skill): EffectiveAgents {
   const s = settings.get();
   const saved = settings.saved();
   const role = (
@@ -25,22 +30,25 @@ export function effectiveAgents(task: Task, settings: SettingsStore, env: NodeJS
     def: { provider: string; model?: string; effort?: string },
     isSaved: boolean,
     fixedProvider: string | null,
+    sk: { provider?: string; model?: string; effort?: string } = {},
   ): EffectiveAgent => {
     let provider: string;
     let ps: AgentSource;
-    if (fixedProvider) [provider, ps] = [fixedProvider, taskSel.provider ? 'task' : 'default'];
+    if (fixedProvider) [provider, ps] = [fixedProvider, taskSel.provider ? 'task' : sk.provider ? 'skill' : 'default'];
     else if (taskSel.provider) [provider, ps] = [taskSel.provider, 'task'];
+    else if (sk.provider) [provider, ps] = [sk.provider, 'skill'];
     else [provider, ps] = [def.provider, isSaved ? 'settings' : env.AIDEV_REVIEWER?.trim() ? 'env' : 'default'];
     const settingsApplies = def.provider === provider && isSaved;
-    const pick = (t: string | null, d: string | undefined): [string | null, AgentSource] =>
-      t ? [t, 'task'] : settingsApplies && d ? [d, 'settings'] : [null, 'default'];
-    const [model, ms] = pick(taskSel.model, def.model);
-    const [effort, es] = pick(taskSel.effort, def.effort);
+    const skillApplies = (sk.provider ?? (taskSel.provider ? undefined : provider)) === provider;
+    const pick = (t: string | null, k: string | undefined, d: string | undefined): [string | null, AgentSource] =>
+      t ? [t, 'task'] : skillApplies && k ? [k, 'skill'] : settingsApplies && d ? [d, 'settings'] : [null, 'default'];
+    const [model, ms] = pick(taskSel.model, sk.model, def.model);
+    const [effort, es] = pick(taskSel.effort, sk.effort, def.effort);
     return { provider, model, effort, source: { provider: ps, model: ms, effort: es } };
   };
   return {
-    implementer: role({ provider: task.implementerProvider, model: task.implementerModel, effort: task.implementerEffort }, s.defaultImplementer, saved.defaultImplementer, 'claude'),
-    reviewer: role({ provider: task.reviewerProvider, model: task.reviewerModel, effort: task.reviewerEffort }, s.defaultReviewer, saved.defaultReviewer, null),
+    implementer: role({ provider: task.implementerProvider, model: task.implementerModel, effort: task.implementerEffort }, s.defaultImplementer, saved.defaultImplementer, 'claude', skill?.agents?.implementer),
+    reviewer: role({ provider: task.reviewerProvider, model: task.reviewerModel, effort: task.reviewerEffort }, s.defaultReviewer, saved.defaultReviewer, null, skill?.agents?.reviewer),
   };
 }
 
@@ -50,10 +58,14 @@ export interface TaskView extends Task {
   /** The approval this task is waiting for right now, if any. */
   pendingApproval: 'plan' | 'pr' | null;
   queued: boolean;
-  /** task override > gates.yaml `loop.max_iterations` > the app default (D-23). */
+  /** task override > skill `maxIterations` (B-031) > gates.yaml `loop.max_iterations` > the app default (D-23). */
   effectiveMaxIterations: number;
+  /** B-072: token cap in force (task > skill > Settings); null = no limit. */
+  effectiveBudgetCap: number | null;
   /** B-007: provider/model/effort each role runs with, with the source of every field. */
   effectiveAgents: EffectiveAgents;
+  /** B-054: the flow the task runs: `override` (`flowDef` holds it), else the stored name, else `standard`. A queued task left to the Decider shows `standard` until it starts. */
+  flow: string;
   /**
    * B-021: why the task cannot be resumed into each state (a ResumeBlocker code), null = allowed.
    * From Orchestrator.resumeCheck: synchronous, so it does not check `head_changed`/`empty_diff`
@@ -63,11 +75,41 @@ export interface TaskView extends Task {
   /** B-023: `#seq` of the task this one was forked from (`forkedFrom` is its id, `forkPoint` the commit sha); null = not a fork. */
   forkedFromSeq: number | null;
   resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
+  /** B-030: the stepper of the summary (same shape, `stepsFor`), computed from state/plan/iteration only (no audit read). For FAILED/STOPPED the failed step is a guess (`guessLastActive`). */
+  steps: SummaryStep[];
+  /** B-058: what the task depends on (`after` / `stack`). */
+  dependsOn: TaskDepRef[];
+  /** B-058: dependencies not PR_CREATED yet (`{taskId, seq, state, kind}`): why a queued task has not started or a running one is paused. */
+  waitingOn: WaitingOn[];
+  /** B-058: running but held at a step boundary until `waitingOn` is empty. */
+  paused: boolean;
+  /** B-063: the tasks a coordinator created (its `split` approvals); empty for other tasks. */
+  children: { id: string; seq: number; state: TaskState }[];
 }
 
-export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined }): Promise<TaskView> {
-  const p = orch.pendingApproval();
-  let effective = task.maxIterations ?? undefined;
+/**
+ * B-055: stepper entries of the task's flow. `flowDef` is parsed; a named flow other than `standard` is loaded like at run time
+ * (built-in, global, then the committed copy in the worktree; a queued task reads the repo's working directory). `standard`
+ * and anything unreadable give undefined = the six fixed steps, so the list never fails and `standard` costs nothing extra.
+ */
+export async function taskStepKeys(task: Task, project: Project | undefined, env: NodeJS.ProcessEnv, allowFlowsWithoutReview: boolean): Promise<StepKey[] | undefined> {
+  try {
+    if (task.flowDef) {
+      const r = parseFlow(JSON.parse(task.flowDef), 'flowOverride', { allowFlowsWithoutReview });
+      return r.flow ? flowStepKeys(r.flow) : undefined;
+    }
+    if (!task.flow || task.flow === 'standard') return undefined;
+    return flowStepKeys(await loadFlow(task.flow, { env, repoPath: task.worktreePath ?? project?.path, allowFlowsWithoutReview }));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined; skillOf?: (task: Task, project: Project | undefined) => Promise<Skill | undefined> }): Promise<TaskView> {
+  const skill = await agentCtx.skillOf?.(task, project).catch(() => undefined);
+  // B-025: several tasks can wait for an approval at the same time.
+  const p = orch.pendingApprovals().find((a) => a.taskId === task.id);
+  let effective = task.maxIterations ?? skill?.maxIterations;
   if (effective === undefined) {
     try {
       // Started tasks: the config the task actually uses (worktree = committed files). Queued: HEAD of the repo, not the working copy.
@@ -80,15 +122,23 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
       // no readable gates.yaml: the default applies
     }
   }
+  const stepKeys = await taskStepKeys(task, project, agentCtx.env, agentCtx.settings.get().allowFlowsWithoutReview);
   return {
     ...task,
     projectName: project?.name ?? null,
     projectPath: project?.path ?? null,
-    pendingApproval: p && p.taskId === task.id ? p.kind : null,
+    pendingApproval: p ? p.kind : null,
     queued: orch.queuedTaskIds().includes(task.id),
     effectiveMaxIterations: effective ?? defaultMax,
-    effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env),
+    effectiveBudgetCap: effectiveBudgetCap(task, skill, agentCtx.settings.get().defaultBudgetCap),
+    effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env, skill),
+    flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
+    steps: stepsFor(task.state, guessLastActive(task, stepKeys), task.approvePlan, task.iteration, stepKeys),
+    dependsOn: orch.dependencies(task.id),
+    waitingOn: orch.waitingOn(task.id),
+    paused: orch.pausedTaskIds().includes(task.id),
+    children: orch.children(task.id).map((c) => ({ id: c.id, seq: c.seq, state: c.state })),
   };
 }

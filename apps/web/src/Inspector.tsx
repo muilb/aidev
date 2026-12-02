@@ -1,9 +1,11 @@
 import { DiffView, Findings, GATE_NAMES, Timeline, statusIcon } from './Timeline';
 import { agentName, formatDuration, iterationTitle } from './lib/format';
-import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, reviewRounds } from './lib/timeline';
+import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, relativeText, reviewRounds, reviewTitle } from './lib/timeline';
 import type { InspectorTab, TimelineModel } from './lib/timeline';
+import type { SwimEvent, SwimStep } from './lib/swimlane';
+import { Swimlane } from './Swimlane';
 
-const TAB_LABELS: Record<InspectorTab, string> = { diff: 'Diff', plan: 'Plan', gates: 'Gates', review: 'Review', logs: 'Logs' };
+const TAB_LABELS: Record<InspectorTab, string> = { diff: 'Diff', plan: 'Plan', gates: 'Gates', review: 'Review', flow: 'Flow', logs: 'Logs' };
 
 function DiffTab({ model }: { model: TimelineModel }) {
   const diff = latestDiff(model);
@@ -21,6 +23,7 @@ function DiffTab({ model }: { model: TimelineModel }) {
 }
 
 function GatesTab({ model }: { model: TimelineModel }) {
+  const wt = model.worktree;
   const rounds = gateRounds(model);
   if (rounds.length === 0) return <p className="muted small">No gate has run yet.</p>;
   return (
@@ -39,10 +42,10 @@ function GatesTab({ model }: { model: TimelineModel }) {
                 <div key={i} className="insp-gate" data-testid="inspector-gate" data-gate={g.gate} data-status={g.status}>
                   <div className="gate-head">
                     <span aria-label={g.status}>{statusIcon(g.status)}</span> <strong>{g.gate}</strong>
-                    <span className="muted">{g.summary}</span>
+                    <span className="muted">{relativeText(g.summary, wt)}</span>
                     {g.durationMs !== undefined && <span className="muted small">{formatDuration(g.durationMs)}</span>}
                   </div>
-                  {g.findings.length > 0 && <Findings findings={g.findings} />}
+                  {g.findings.length > 0 && <Findings findings={g.findings} worktree={wt} />}
                 </div>
               ))}
             </div>
@@ -54,6 +57,7 @@ function GatesTab({ model }: { model: TimelineModel }) {
 }
 
 function ReviewTab({ model, reviewer }: { model: TimelineModel; reviewer?: string }) {
+  const wt = model.worktree;
   const rounds = reviewRounds(model);
   if (rounds.length === 0) return <p className="muted small">No review yet.</p>;
   return (
@@ -61,10 +65,11 @@ function ReviewTab({ model, reviewer }: { model: TimelineModel; reviewer?: strin
       {rounds.map(({ iteration, review }) => (
         <section key={review.id} className="insp-round">
           <h4>
-            {iterationTitle(iteration)} · {agentName('reviewer', review.providerId, reviewer)}{' '}
+            {iterationTitle(iteration)} · {reviewTitle(review, agentName('reviewer', review.providerId, reviewer)).replace(/^Review by /, '')}{' '}
             {review.parseError ? '❌ could not be parsed' : review.verdict === 'pass' ? '✅ pass' : '❌ fail'}
           </h4>
-          {review.parseError ? <p className="small">{review.parseError}</p> : <Findings findings={review.findings} />}
+          {review.error && <p className="small">{relativeText(review.error, wt)}</p>}
+          {review.parseError ? <p className="small">{relativeText(review.parseError, wt)}</p> : <Findings findings={review.findings} worktree={wt} />}
         </section>
       ))}
     </div>
@@ -77,12 +82,19 @@ export function Inspector({
   reviewer,
   tab,
   onTab,
+  flowSteps,
+  flowEvents,
+  taskId,
 }: {
   model: TimelineModel;
   plan: string | null;
   reviewer?: string;
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
+  /** B-071: the flow of the task and its audit events (the Flow tab). */
+  flowSteps?: SwimStep[];
+  flowEvents?: SwimEvent[];
+  taskId?: string;
 }) {
   const badges = inspectorBadges(model, plan);
   return (
@@ -105,9 +117,10 @@ export function Inspector({
       </div>
       <div className="insp-body" role="tabpanel" data-testid="inspector-panel">
         {tab === 'diff' && <DiffTab model={model} />}
-        {tab === 'plan' && (plan ? <pre className="pre plan" data-testid="inspector-plan">{plan}</pre> : <p className="muted small">No plan yet.</p>)}
+        {tab === 'plan' && (plan ? <pre className="pre plan" data-testid="inspector-plan">{relativeText(plan, model.worktree)}</pre> : <p className="muted small">No plan yet.</p>)}
         {tab === 'gates' && <GatesTab model={model} />}
         {tab === 'review' && <ReviewTab model={model} reviewer={reviewer} />}
+        {tab === 'flow' && (flowSteps ? <Swimlane steps={flowSteps} events={flowEvents ?? []} taskId={taskId} /> : <p className="muted small">Loading the flow…</p>)}
         {tab === 'logs' && <Timeline model={model} reviewer={reviewer} />}
       </div>
     </aside>

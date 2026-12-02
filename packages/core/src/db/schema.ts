@@ -106,6 +106,19 @@ const MIGRATIONS: string[] = [
   CREATE INDEX cross_events_kind_status ON cross_events(kind, status, id);
   CREATE INDEX cross_events_status ON cross_events(status, id);
   `,
+  // 9: task dependencies (B-058): `task_id` does not start (or, once running, pauses at its next step boundary)
+  // until `depends_on` is PR_CREATED. kind `after` = only order; `stack` = also start the worktree from
+  // the last commit of `depends_on`'s branch.
+  `
+  CREATE TABLE task_deps (
+    task_id     TEXT NOT NULL,
+    depends_on  TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('after', 'stack')),
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (task_id, depends_on)
+  );
+  CREATE INDEX task_deps_depends_on ON task_deps(depends_on);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

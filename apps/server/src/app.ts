@@ -8,6 +8,7 @@ import {
   type OrchestratorDeps,
   ProjectStore,
   ScriptGateRunner,
+  TaskDepStore,
   TaskStore,
   aidevHome,
   createDecider,
@@ -119,6 +120,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       allowFlowsWithoutReview: () => settings.get().allowFlowsWithoutReview,
       // B-057: overlap detection between sessions of one project.
       crossEvents: new CrossEventStore(db),
+      // B-058: task dependencies (after/stack).
+      taskDeps: new TaskDepStore(db),
   };
   const saved = settings.get();
   const orchestrator = new Orchestrator(deps, {

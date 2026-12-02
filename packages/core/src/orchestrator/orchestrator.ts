@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
-import type { CrossEventStore, NewTaskInput, Task } from '../db/stores.js';
-import { OverlapDetector } from './crossSession.js';
+import type { CrossEvent, CrossEventStore, NewTaskInput, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
+import { OverlapDetector, closesCycle, lastCommitSha, startOrder } from './crossSession.js';
 import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
 import { isTerminalState } from '../types.js';
-import type { OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, SlotsListener, SlotsView } from './events.js';
+import type { CrossEventAction, OrchestratorEvent, OrchestratorEventBody, OrchestratorListener, SlotsListener, SlotsView, TaskDepRef, WaitingOn } from './events.js';
 import { KeyedSemaphores } from './semaphore.js';
 import { DEFAULT_MAX_PATCH_CHARS } from './prompts.js';
 import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
@@ -29,6 +29,8 @@ export type { ApprovalDecision, ApprovalKind, ResumeOptions } from './taskRunner
 export interface OrchestratorDeps extends TaskRunnerDeps {
   /** `cross_events` (B-057). Absent → no cross-session detection (overlap). */
   crossEvents?: CrossEventStore;
+  /** `task_deps` (B-058). Absent → no dependencies (addDependency throws `unsupported`). */
+  taskDeps?: TaskDepStore;
 }
 
 export interface OrchestratorConfig {
@@ -71,6 +73,43 @@ export class ResumeError extends Error {
     super(message);
     this.name = 'ResumeError';
   }
+}
+
+/** A dependency given with createTask / addDependency (B-058). */
+export interface DependencyInput {
+  taskId: string;
+  kind: TaskDepKind;
+}
+
+/**
+ * Thrown by the dependency API (B-058); `code` maps to HTTP: `not_found`/`not_a_dependency` 404; `stack_started`,
+ * `already_finished`, `not_open` 409; the rest 400.
+ */
+export class DependencyError extends Error {
+  constructor(
+    readonly code:
+      | 'not_found'
+      | 'unknown_dependency'
+      | 'cycle'
+      | 'multiple_stack'
+      | 'stack_cross_project'
+      | 'stack_started'
+      | 'already_finished'
+      | 'not_a_dependency'
+      | 'not_open'
+      | 'invalid_decision'
+      | 'unsupported',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'DependencyError';
+  }
+}
+
+/** Body of Orchestrator.decideCrossEvent (B-058). `first`: the task that goes first (default: the one that started first). */
+export interface CrossEventDecision {
+  action: CrossEventAction;
+  first?: string;
 }
 
 /** Options of Orchestrator.forkTask (B-023). Agent overrides replace the whole role, like POST /api/tasks. */
@@ -125,6 +164,8 @@ export class Orchestrator {
   private shuttingDown = false;
   /** What every TaskRunner gets from this orchestrator. */
   private readonly host: TaskRunnerHost;
+  /** B-058: running tasks held at a step boundary, with the check that releases each one. */
+  private readonly paused = new Map<string, () => void>();
   /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
   private readonly overlaps?: OverlapDetector;
 
@@ -149,6 +190,8 @@ export class Orchestrator {
       record: (body, actor) => this.record(body, actor),
       isShuttingDown: () => this.shuttingDown,
       acquireAgentSlot: (providerId, signal) => this.agentSlots.acquire(providerId, signal),
+      pauseGate: (taskId, signal) => this.pauseGate(taskId, signal),
+      stackBase: (taskId) => this.stackBase(taskId),
     };
     if (deps.crossEvents) {
       this.overlaps = new OverlapDetector({
@@ -194,10 +237,19 @@ export class Orchestrator {
     this.kick();
   }
 
-  /** Create a task in CREATED and queue it (D-06). */
-  createTask(input: NewTaskInput): Task {
+  /**
+   * Create a task in CREATED and queue it (D-06). `dependsOn` (B-058): checked before anything is created
+   * (DependencyError); the task starts only once every dependency is PR_CREATED.
+   */
+  createTask(input: NewTaskInput, opts: { dependsOn?: DependencyInput[] } = {}): Task {
     if (!this.deps.projects.get(input.projectId)) throw new Error(`project not found: ${input.projectId}`);
     if (input.maxIterations != null && input.maxIterations < 1) throw new Error('maxIterations must be >= 1');
+    const dependsOn = [...new Map((opts.dependsOn ?? []).map((d) => [d.taskId, d])).values()];
+    const checked: DependencyInput[] = [];
+    for (const d of dependsOn) {
+      this.checkDependency(input.projectId, undefined, d, checked);
+      checked.push(d);
+    }
     const task = this.deps.tasks.create(input);
     this.record(
       {
@@ -216,9 +268,177 @@ export class Orchestrator {
     if (task.forkedFrom && task.forkPoint) {
       this.record({ type: 'task_forked', taskId: task.id, from: task.forkedFrom, fromSeq: this.deps.tasks.get(task.forkedFrom)?.seq ?? null, sha: task.forkPoint }, 'user');
     }
+    for (const d of dependsOn) this.storeDependency(task.id, d);
     this.queue.push(task.id);
     this.kick();
     return task;
+  }
+
+  // ---------------------------------------------------------------- dependencies (B-058)
+
+  /** What `taskId` depends on, oldest first. */
+  dependencies(taskId: string): TaskDepRef[] {
+    return (this.deps.taskDeps?.list({ taskId }) ?? []).map((d) => ({ dependsOn: d.dependsOn, kind: d.kind }));
+  }
+
+  /**
+   * The dependencies of `taskId` that are not PR_CREATED yet (B-058): a queued task does not start and a running
+   * one is held at its next step boundary while this is not empty. A FAILED/STOPPED dependency keeps it waiting
+   * (until resumed to PR_CREATED, or until the user removes the dependency).
+   */
+  waitingOn(taskId: string): WaitingOn[] {
+    const out: WaitingOn[] = [];
+    for (const d of this.deps.taskDeps?.list({ taskId }) ?? []) {
+      const t = this.deps.tasks.get(d.dependsOn);
+      if (t && t.state !== 'PR_CREATED') out.push({ taskId: t.id, seq: t.seq, state: t.state, kind: d.kind });
+    }
+    return out;
+  }
+
+  /** Running tasks held at a step boundary by an unmet dependency (B-058). */
+  pausedTaskIds(): string[] {
+    return [...this.paused.keys()];
+  }
+
+  /**
+   * Make `taskId` depend on `dep.taskId` (B-058; an existing pair changes kind). `stack` only for a task that has
+   * not started (else `stack_started`: fork the other task instead, B-023) and within one project. A running
+   * task given an unmet dependency is held at its next step boundary.
+   */
+  addDependency(taskId: string, dep: DependencyInput, opts: { crossEventId?: number } = {}): TaskDepRef[] {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new DependencyError('not_found', `task not found: ${taskId}`);
+    if (task.state === 'PR_CREATED') throw new DependencyError('already_finished', `task #${task.seq} is already PR_CREATED`);
+    const others = this.dependencies(taskId)
+      .filter((d) => d.dependsOn !== dep.taskId)
+      .map((d) => ({ taskId: d.dependsOn, kind: d.kind }));
+    this.checkDependency(task.projectId, task, dep, others);
+    this.storeDependency(taskId, dep, opts.crossEventId);
+    this.depsChanged();
+    return this.dependencies(taskId);
+  }
+
+  /** Remove a dependency (B-058); a task waiting only for it starts / continues. */
+  removeDependency(taskId: string, dependsOn: string): TaskDepRef[] {
+    const store = this.depStore();
+    if (!this.deps.tasks.get(taskId)) throw new DependencyError('not_found', `task not found: ${taskId}`);
+    const removed = store.list({ taskId }).find((d) => d.dependsOn === dependsOn);
+    if (!removed || !store.remove(taskId, dependsOn)) throw new DependencyError('not_a_dependency', `task ${taskId} does not depend on ${dependsOn}`);
+    const deps = this.dependencies(taskId);
+    this.record({ type: 'deps_changed', taskId, removed: { dependsOn, kind: removed.kind }, deps }, 'user');
+    this.depsChanged();
+    return deps;
+  }
+
+  /**
+   * Decide an open cross-session event (B-058). `ignore` → `dismissed`. `sequence` / `stack` (exactly two tasks):
+   * the second task gets an `after` / `stack` dependency on the first (`first`, default startOrder: the one
+   * that started first), so a running second task is held at its next step boundary until the first is
+   * PR_CREATED → `resolved`. The decision is stored on the row and audited (`cross_event_decided`).
+   */
+  decideCrossEvent(id: number, decision: CrossEventDecision): CrossEvent {
+    const store = this.deps.crossEvents;
+    if (!store) throw new DependencyError('unsupported', 'cross-session events are not enabled');
+    const row = store.get(id);
+    if (!row) throw new DependencyError('not_found', `cross event not found: ${id}`);
+    if (row.status !== 'open') throw new DependencyError('not_open', `cross event ${id} is already ${row.status}`);
+    const { action } = decision;
+    let stored: Record<string, unknown> = { action };
+    let first: string | undefined;
+    if (action === 'sequence' || action === 'stack') {
+      if (row.taskIds.length !== 2) throw new DependencyError('invalid_decision', `${action} needs exactly two tasks; this event has ${row.taskIds.length}`);
+      if (decision.first !== undefined && !row.taskIds.includes(decision.first)) throw new DependencyError('invalid_decision', `first must be one of ${row.taskIds.join(', ')}`);
+      const pair = row.taskIds as [string, string];
+      const [f, second] = decision.first !== undefined ? [decision.first, pair.find((t) => t !== decision.first)!] : startOrder(this.deps.audit, this.deps.tasks, pair);
+      const kind: TaskDepKind = action === 'stack' ? 'stack' : 'after';
+      this.addDependency(second, { taskId: f, kind }, { crossEventId: id });
+      first = f;
+      stored = { action, first: f, second, kind };
+    } else if (action !== 'ignore') {
+      throw new DependencyError('invalid_decision', `unknown action: ${String(action)}`);
+    }
+    const updated = store.update(id, { status: action === 'ignore' ? 'dismissed' : 'resolved', decision: stored });
+    for (const taskId of row.taskIds) {
+      this.record({ type: 'cross_event_decided', taskId, crossEventId: id, kind: row.kind, action, taskIds: row.taskIds, ...(first ? { first } : {}) }, 'user');
+    }
+    return updated;
+  }
+
+  private depStore(): TaskDepStore {
+    if (!this.deps.taskDeps) throw new DependencyError('unsupported', 'task dependencies are not enabled');
+    return this.deps.taskDeps;
+  }
+
+  /** `task` undefined = a task being created (nothing depends on it yet, so no cycle; not started). `others`: its other deps. */
+  private checkDependency(projectId: string, task: Task | undefined, dep: DependencyInput, others: readonly DependencyInput[]): void {
+    const store = this.depStore();
+    if (dep.kind !== 'after' && dep.kind !== 'stack') throw new DependencyError('unknown_dependency', `unknown dependency kind: ${String(dep.kind)}`);
+    const target = this.deps.tasks.get(dep.taskId);
+    if (!target) throw new DependencyError('unknown_dependency', `task not found: ${dep.taskId}`);
+    if (task && closesCycle(store.list(), task.id, target.id)) {
+      throw new DependencyError('cycle', `task #${task.seq} cannot depend on #${target.seq}: that would make a dependency cycle`);
+    }
+    if (dep.kind !== 'stack') return;
+    if (target.projectId !== projectId) throw new DependencyError('stack_cross_project', `#${target.seq} belongs to another project; stack works within one repository`);
+    if (others.some((d) => d.kind === 'stack')) throw new DependencyError('multiple_stack', 'a task can be stacked on one task only');
+    if (task && (task.state !== 'CREATED' || this.runners.has(task.id))) {
+      throw new DependencyError('stack_started', `task #${task.seq} has already started; fork #${target.seq} instead (POST /api/tasks/${target.id}/fork)`);
+    }
+  }
+
+  private storeDependency(taskId: string, dep: DependencyInput, crossEventId?: number): void {
+    this.depStore().set(taskId, dep.taskId, dep.kind);
+    const deps = this.dependencies(taskId);
+    this.record({ type: 'deps_changed', taskId, added: { dependsOn: dep.taskId, kind: dep.kind }, deps, ...(crossEventId !== undefined ? { crossEventId } : {}) }, 'user');
+  }
+
+  /** A dependency was added/removed: release held tasks whose dependencies are now met, start queued ones. */
+  private depsChanged(): void {
+    this.releasePaused();
+    this.kick();
+  }
+
+  private releasePaused(): void {
+    for (const release of [...this.paused.values()]) release();
+  }
+
+  /** TaskRunnerHost.pauseGate: hold `taskId` while it waits for a dependency; undefined (no tick) when it does not. */
+  private pauseGate(taskId: string, signal: AbortSignal): Promise<void> | undefined {
+    const waiting = this.waitingOn(taskId);
+    if (waiting.length === 0) return undefined;
+    this.record({ type: 'task_paused', taskId, waitingOn: waiting }, 'system');
+    return new Promise<void>((resolve, reject) => {
+      const done = () => {
+        this.paused.delete(taskId);
+        signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        done();
+        reject(signal.reason);
+      };
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.paused.set(taskId, () => {
+        if (this.waitingOn(taskId).length > 0) return;
+        done();
+        this.record({ type: 'task_unpaused', taskId }, 'system');
+        resolve();
+      });
+    });
+  }
+
+  /** TaskRunnerHost.stackBase: the last commit (and PR base branch) of the task `taskId` is stacked on. */
+  private stackBase(taskId: string): { baseRef: string; baseBranch?: string } | undefined {
+    const dep = this.deps.taskDeps?.list({ taskId }).find((d) => d.kind === 'stack');
+    const on = dep && this.deps.tasks.get(dep.dependsOn);
+    if (!on) return undefined;
+    const sha = lastCommitSha(this.deps.audit, on.id) ?? on.baseRef;
+    if (!sha) return undefined;
+    // Like a fork (D-118, Q13b): the PR goes to the original base branch, not to aidev/<on>.
+    const created = this.deps.audit.list({ taskId: on.id }).find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
+    const baseBranch = created?.baseBranch;
+    this.record({ type: 'task_stacked', taskId, on: on.id, onSeq: on.seq, sha, ...(baseBranch ? { baseBranch } : {}) }, 'system');
+    return { baseRef: sha, ...(baseBranch ? { baseBranch } : {}) };
   }
 
   /**
@@ -438,9 +658,12 @@ export class Orchestrator {
     return [...this.queue];
   }
 
-  /** Resolves when no task is running and the queue is empty (or, after shutdown(), when no task is running). */
+  /**
+   * Resolves when no task is running and nothing queued can start: the queue is empty or holds only tasks waiting
+   * for a dependency (B-058); after shutdown(), when no task is running.
+   */
   whenIdle(): Promise<void> {
-    if (this.runners.size === 0 && (this.queue.length === 0 || this.shuttingDown)) return Promise.resolve();
+    if (this.runners.size === 0 && (this.shuttingDown || this.queue.every((id) => this.waitingOn(id).length > 0))) return Promise.resolve();
     return new Promise((res) => this.idleWaiters.push(res));
   }
 
@@ -483,16 +706,17 @@ export class Orchestrator {
    */
   private kick(): void {
     while (!this.shuttingDown && this.runners.size < this.config.maxParallel) {
+      // B-058: a task waiting for a dependency stays queued without holding back the tasks behind it.
       const i = this.queue.findIndex((id) => {
         const projectId = this.deps.tasks.get(id)?.projectId;
-        return projectId === undefined || this.projectRunning(projectId) < this.config.maxPerProject;
+        return (projectId === undefined || this.projectRunning(projectId) < this.config.maxPerProject) && this.waitingOn(id).length === 0;
       });
       if (i < 0) break;
       const [taskId] = this.queue.splice(i, 1);
       this.start(taskId!);
     }
     this.emitSlots();
-    if (this.runners.size === 0 && (this.queue.length === 0 || this.shuttingDown)) {
+    if (this.runners.size === 0 && (this.shuttingDown || this.queue.every((id) => this.waitingOn(id).length > 0))) {
       const waiters = this.idleWaiters;
       this.idleWaiters = [];
       waiters.forEach((w) => w());
@@ -582,6 +806,8 @@ export class Orchestrator {
         // a faulty listener must not break the run
       }
     }
+    // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
+    if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
     // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
     if (this.overlaps) {
       try {

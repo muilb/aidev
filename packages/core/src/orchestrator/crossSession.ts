@@ -92,3 +92,49 @@ export class OverlapDetector {
     }
   }
 }
+
+// ---------------------------------------------------------------- dependencies (B-058)
+
+/**
+ * Whether adding "`taskId` depends on `dependsOn`" closes a cycle: `dependsOn` is `taskId` itself, or already
+ * (transitively) depends on it. `edges` = every stored dependency.
+ */
+export function closesCycle(edges: readonly { taskId: string; dependsOn: string }[], taskId: string, dependsOn: string): boolean {
+  const next = new Map<string, string[]>();
+  for (const e of edges) next.set(e.taskId, [...(next.get(e.taskId) ?? []), e.dependsOn]);
+  const seen = new Set<string>();
+  const stack = [dependsOn];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (id === taskId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stack.push(...(next.get(id) ?? []));
+  }
+  return false;
+}
+
+/**
+ * Order of two tasks for a `sequence`/`stack` decision without an explicit `first` (B-058): the task that
+ * started first (its first `task_state` out of CREATED in the audit log) goes first; a task that has not
+ * started counts as later; ties (neither started) → lower `seq`. Returns `[first, second]`.
+ */
+export function startOrder(audit: Pick<AuditLog, 'list'>, tasks: Pick<TaskStore, 'get'>, ids: readonly [string, string]): [string, string] {
+  const startedAt = (id: string) =>
+    audit.list({ taskId: id }).find((e) => e.type === 'task_state' && (e.payload as { from?: string }).from === 'CREATED')?.id ?? Number.POSITIVE_INFINITY;
+  const [a, b] = ids;
+  const sa = startedAt(a);
+  const sb = startedAt(b);
+  if (sa !== sb) return sa < sb ? [a, b] : [b, a];
+  return (tasks.get(a)?.seq ?? 0) <= (tasks.get(b)?.seq ?? 0) ? [a, b] : [b, a];
+}
+
+/** The last commit with a sha recorded for a task (`commit` events), if any. */
+export function lastCommitSha(audit: Pick<AuditLog, 'list'>, taskId: string): string | undefined {
+  return audit
+    .list({ taskId })
+    .filter((e) => e.type === 'commit')
+    .map((e) => (e.payload as { sha: string | null }).sha)
+    .filter((s): s is string => !!s)
+    .at(-1);
+}

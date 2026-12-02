@@ -1,8 +1,9 @@
-import { AgentsConfigError, FlowsConfigError, loadAgents, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, FlowsConfigError, loadAgents, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { DependsOnBody, dependencyHttpError, registerDepRoutes } from './deps.js';
 import { flowErrors, flowSummary, unknownFlowGates } from './flows.js';
 import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
@@ -44,6 +45,8 @@ const CreateTaskBody = z.object({
   // B-054: a flow by name, or a whole definition for this task; not both.
   flow: z.string().trim().min(1).nullish(),
   flowOverride: z.record(z.string(), z.unknown()).nullish(),
+  // B-058: tasks this one waits for (PR_CREATED); `stack` also starts its worktree from that task's branch.
+  dependsOn: DependsOnBody.optional(),
 });
 const ResumeBody = z.object({
   from: z.enum(['REVIEWING', 'IMPLEMENTING']),
@@ -65,7 +68,7 @@ const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -252,7 +255,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort }, undefined, chosenSkill);
     if (blocked) return reply.code(422).send(blocked);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
-    const task = orchestrator.createTask({
+    const taskInput = {
       projectId: body.projectId,
       description: body.description,
       skill,
@@ -269,7 +272,13 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       reviewerEffort: rev.effort,
       flow: flowChoice.flow,
       flowDef: flowChoice.flowDef,
-    });
+    };
+    let task: Task;
+    try {
+      task = orchestrator.createTask(taskInput, { dependsOn: body.dependsOn });
+    } catch (e) {
+      throw e instanceof DependencyError ? dependencyHttpError(e) : e;
+    }
     // Recorded right after creation (still synchronous, so before the task's first event).
     if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
     void reply.code(201);
@@ -304,6 +313,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code });
     }
   });
+
+  registerDepRoutes(app, ctx); // B-058: /api/tasks/:id/deps, /api/cross-events (deps.ts)
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));
 

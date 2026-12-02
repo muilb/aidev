@@ -72,7 +72,15 @@ export interface AuthStatus {
   apiKeyEnv?: string;
 }
 
+export interface AgentDefault {
+  provider: 'claude' | 'codex';
+  model?: string;
+  effort?: string;
+}
+
 export interface SettingsData {
+  defaultImplementer: AgentDefault;
+  defaultReviewer: AgentDefault;
   defaultMaxIterations: number;
   denylist: string[];
   apiKeys: { name: string; present: boolean }[];

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
-import { parseReviewer, SettingsAwareClaudeProvider } from './providers.js';
+import type { AgentProvider, AgentRunInput } from '@aidev/core';
+import { applyAgentDefaults, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
 
 const LOCAL = { origin: 'http://localhost:5173' };
 
@@ -177,6 +178,50 @@ describe('real-mode wiring (no SDK calls)', () => {
       await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { denylist: ['terraform\\s+destroy'] } });
       expect(await check('terraform destroy -auto-approve')).toBe('deny');
       expect(await check('ls -la')).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('agent defaults wiring (B-002, no SDK calls)', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-def-'));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+  const input = (extra: Partial<AgentRunInput> = {}): AgentRunInput => ({ cwd: tmp, prompt: 'x', signal: new AbortController().signal, ...extra });
+
+  it('applyAgentDefaults fills only missing fields and only for the matching provider', () => {
+    const def = { provider: 'codex' as const, model: 'gpt-5-codex', effort: 'high' };
+    expect(applyAgentDefaults(input(), def, 'codex')).toMatchObject({ model: 'gpt-5-codex', effort: 'high' });
+    expect(applyAgentDefaults(input({ model: 'm', effort: 'low' }), def, 'codex')).toMatchObject({ model: 'm', effort: 'low' });
+    expect(applyAgentDefaults(input(), def, 'claude')).not.toHaveProperty('model');
+    const none = applyAgentDefaults(input(), { provider: 'codex' }, 'codex');
+    expect(none).not.toHaveProperty('model');
+    expect(none).not.toHaveProperty('effort');
+  });
+
+  it('the Codex reviewer wrapper passes the current Settings default to the provider on each turn', async () => {
+    const { app, ctx } = await buildApp({ env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp }, fakeMode: null, webDist: null });
+    try {
+      const seen: AgentRunInput[] = [];
+      const inner: AgentProvider = { id: 'codex', run: async function* (i) { seen.push(i); } };
+      const wrapped = new SettingsAwareCodexProvider(ctx.settings, 'reviewer', inner);
+      const drain = async (i: AgentRunInput) => { for await (const _ of wrapped.run(i)) void _; };
+      await drain(input());
+      expect(seen[0]).not.toHaveProperty('model');
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'codex', model: 'gpt-5-codex' } } });
+      await drain(input());
+      expect(seen[1]!.model).toBe('gpt-5-codex');
+      await drain(input({ model: 'explicit' }));
+      expect(seen[2]!.model).toBe('explicit');
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultReviewer: { provider: 'codex' } } });
+      await drain(input());
+      expect(seen[3]).not.toHaveProperty('model');
+      // the Claude wrappers read their own role's default
+      await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { defaultImplementer: { provider: 'claude', model: 'opus', effort: 'max' } } });
+      expect((ctx.deps.implementer as SettingsAwareClaudeProvider).defaults()).toEqual({ provider: 'claude', model: 'opus', effort: 'max' });
     } finally {
       await app.close();
     }

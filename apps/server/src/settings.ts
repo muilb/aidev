@@ -1,14 +1,68 @@
 import type { Db } from '@aidev/core';
 
+export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
+export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
+
+/** Effort values the SDKs accept (D-96); a provider ignores anything else. */
+export const EFFORTS: Record<AgentProviderId, readonly string[]> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+};
+
+/** Default agent for a role. Absent `model`/`effort` = do not pass (the SDK picks). */
+export interface AgentDefault {
+  provider: AgentProviderId;
+  model?: string;
+  effort?: string;
+}
+
+export const MAX_MODEL_LENGTH = 200;
+
 /** Settings stored in the DB (D-11: API keys are never stored). */
 export interface AppSettings {
+  /** Default implementer agent (B-002). */
+  defaultImplementer: AgentDefault;
+  /** Default reviewer agent; `provider` has no effect until B-006 (the reviewer follows AIDEV_REVIEWER). */
+  defaultReviewer: AgentDefault;
   /** App-wide default for `max_iterations` (D-23: task > gates.yaml > this). */
   defaultMaxIterations: number;
   /** Extra G0 denylist entries: case-insensitive regular expression sources. */
   denylist: string[];
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { defaultMaxIterations: 5, denylist: [] };
+export const DEFAULT_SETTINGS: AppSettings = {
+  defaultMaxIterations: 5,
+  denylist: [],
+  defaultImplementer: { provider: 'claude' },
+  defaultReviewer: { provider: 'codex' },
+};
+
+/** Validates one agent default; empty `model`/`effort` strings mean "not set". */
+export function parseAgentDefault(v: unknown, field: string): { value?: AgentDefault; error?: string } {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { error: `${field} must be an object` };
+  const o = v as Record<string, unknown>;
+  if (typeof o.provider !== 'string' || !(AGENT_PROVIDERS as readonly string[]).includes(o.provider)) {
+    return { error: `${field}.provider must be one of: ${AGENT_PROVIDERS.join(', ')}` };
+  }
+  const provider = o.provider as AgentProviderId;
+  const out: AgentDefault = { provider };
+  if (o.model !== undefined && o.model !== null) {
+    if (typeof o.model !== 'string') return { error: `${field}.model must be a string` };
+    const m = o.model.trim();
+    if (m.length > MAX_MODEL_LENGTH) return { error: `${field}.model is too long (max ${MAX_MODEL_LENGTH} characters)` };
+    if (/[\s\u0000-\u001f]/.test(m)) return { error: `${field}.model must not contain whitespace or control characters` };
+    if (m) out.model = m;
+  }
+  if (o.effort !== undefined && o.effort !== null) {
+    if (typeof o.effort !== 'string') return { error: `${field}.effort must be a string` };
+    const e = o.effort.trim();
+    if (e) {
+      if (!EFFORTS[provider].includes(e)) return { error: `${field}.effort for ${provider} must be one of: ${EFFORTS[provider].join(', ')}` };
+      out.effort = e;
+    }
+  }
+  return { value: out };
+}
 
 export const MAX_ITERATIONS_LIMIT = 50;
 
@@ -23,6 +77,12 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
       return { error: `defaultMaxIterations must be an integer between 1 and ${MAX_ITERATIONS_LIMIT}` };
     }
     out.defaultMaxIterations = n;
+  }
+  for (const key of ['defaultImplementer', 'defaultReviewer'] as const) {
+    if (p[key] === undefined) continue;
+    const r = parseAgentDefault(p[key], key);
+    if (r.error) return { error: r.error };
+    out[key] = r.value!;
   }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
@@ -49,11 +109,15 @@ export class SettingsStore {
 
   get(): AppSettings {
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [] };
+    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { ...DEFAULT_SETTINGS.defaultReviewer } };
     for (const r of rows) {
       try {
         const v: unknown = JSON.parse(r.value);
         if (r.key === 'defaultMaxIterations' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultMaxIterations = v;
+        if (r.key === 'defaultImplementer' || r.key === 'defaultReviewer') {
+          const parsed = parseAgentDefault(v, r.key);
+          if (parsed.value) s[r.key] = parsed.value;
+        }
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {
         // ignore a corrupt row; the default applies

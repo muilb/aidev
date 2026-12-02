@@ -779,3 +779,26 @@ describe('Orchestrator — provider per task (B-006)', () => {
     expect(claudeImpl.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
   });
 });
+
+describe('Orchestrator — model_unavailable from the fake (B-009)', () => {
+  it('reviewer model the provider has no access to → FAILED/model_unavailable after plan, implement, G1, G2', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS }, unavailableModels: ['rm'] },
+    });
+    const task = await h.run({ reviewerModel: 'rm' });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(task.endDetail).toMatch(/^model: .*does not have access to model `rm`/);
+    expect(h.states(task.id)).toEqual(['CREATED', 'PLANNING', 'G_PLAN', 'IMPLEMENTING', 'G1', 'G2', 'REVIEWING', 'FAILED']);
+    expect(h.gates.calls.map((c) => c.stage)).toEqual(['plan', 'g1', 'g2']);
+  });
+
+  it('a different reviewer model passes through to PR_CREATED', async () => {
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS }, unavailableModels: ['rm'] },
+    });
+    const task = await h.run({ reviewerModel: 'other' });
+    expect(task.state).toBe('PR_CREATED');
+  });
+});

@@ -48,6 +48,14 @@ export function parseFakeMode(raw: string | undefined): FakeMode | null {
   throw new Error(`AIDEV_FAKE must be one of: ${FAKE_MODES.join(', ')} (got "${v}")`);
 }
 
+/** `AIDEV_FAKE_UNAVAILABLE`: comma-separated model ids the fake provider reports as unavailable (B-009). */
+export function parseFakeUnavailable(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter((m) => m.length > 0);
+}
+
 export const REVIEWERS = ['codex', 'claude'] as const;
 export type ReviewerKind = (typeof REVIEWERS)[number];
 
@@ -152,10 +160,17 @@ class PerTaskFakeProvider implements AgentProvider {
   }
 }
 
-export function createProviders(opts: { fakeMode: FakeMode | null; fakeDelayMs?: number; settings: SettingsStore; reviewer?: ReviewerKind }): Providers {
+export function createProviders(opts: {
+  fakeMode: FakeMode | null;
+  fakeDelayMs?: number;
+  /** Fake mode only: models whose turns fail with `model:` (B-009). */
+  fakeUnavailableModels?: string[];
+  settings: SettingsStore;
+  reviewer?: ReviewerKind;
+}): Providers {
   if (opts.fakeMode) {
     const scenario = () => fakeScenario(opts.fakeMode!, { delayMs: opts.fakeDelayMs ?? 300 });
-    const make = () => new FakeProvider(scenario());
+    const make = () => new FakeProvider({ ...scenario(), unavailableModels: opts.fakeUnavailableModels ?? [] });
     return { implementer: new PerTaskFakeProvider(make), reviewer: new PerTaskFakeProvider(make), fakeMode: opts.fakeMode, reviewerKind: null };
   }
   const reviewerKind = opts.reviewer ?? 'codex';

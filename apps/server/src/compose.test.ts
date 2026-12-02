@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import type { AgentProvider, AgentRunInput } from '@aidev/core';
-import { applyAgentDefaults, createProviderResolver, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
+import { applyAgentDefaults, createProviderResolver, parseFakeUnavailable, parseReviewer, SettingsAwareClaudeProvider, SettingsAwareCodexProvider } from './providers.js';
 import { FakeProvider, fakeScenario, implementerProviderError, UnsupportedProviderError } from '@aidev/core';
 import type { SettingsStore } from './settings.js';
 
@@ -465,6 +465,58 @@ describe('B-006 review fixes (no SDK calls)', () => {
       expect(put.json()).toMatchObject({ defaultReviewer: { provider: 'claude' }, defaultReviewerSaved: true });
     } finally {
       await b.app.close();
+    }
+  });
+});
+
+describe('AIDEV_FAKE_UNAVAILABLE (B-009, no SDK calls)', () => {
+  let tmp: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-unav-'));
+    env = { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp };
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  it('parses a comma-separated list, trimming and dropping empty entries', () => {
+    expect(parseFakeUnavailable(undefined)).toEqual([]);
+    expect(parseFakeUnavailable('')).toEqual([]);
+    expect(parseFakeUnavailable(' gpt-5.4 , ,o3 ,')).toEqual(['gpt-5.4', 'o3']);
+  });
+
+  it('is read from the environment and given to both fake roles (fake mode only)', async () => {
+    const { app, ctx } = await buildApp({ env: { ...env, AIDEV_FAKE_UNAVAILABLE: ' gpt-5.4, o3 ' }, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const cwd = join(tmp, 'cwd');
+      mkdirSync(cwd, { recursive: true });
+      const collect = async (p: AgentProvider, model?: string) => {
+        const out: unknown[] = [];
+        const input: AgentRunInput = { cwd, prompt: 'hello', signal: new AbortController().signal, model };
+        for await (const e of p.run(input)) out.push(e);
+        return out;
+      };
+      for (const role of ['implementer', 'reviewer'] as const) {
+        const p = ctx.deps[role];
+        expect(await collect(p, 'o3')).toEqual([expect.objectContaining({ type: 'error' })]);
+        expect(((await collect(p, 'gpt-5.4'))[0] as { message: string }).message).toMatch(/^model: .*gpt-5\.4/);
+        expect(await collect(p, 'gpt-4.1')).toEqual([{ type: 'done', sessionId: expect.any(String), finalText: 'ok' }]);
+        expect(await collect(p, undefined)).toEqual([{ type: 'done', sessionId: expect.any(String), finalText: 'ok' }]);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('unset → no model is unavailable', async () => {
+    const { app, ctx } = await buildApp({ env, fakeMode: 'pass', fakeDelayMs: 0, webDist: null });
+    try {
+      const cwd = join(tmp, 'cwd');
+      mkdirSync(cwd, { recursive: true });
+      const out: unknown[] = [];
+      for await (const e of ctx.deps.reviewer.run({ cwd, prompt: 'hello', signal: new AbortController().signal, model: 'gpt-5.4' })) out.push(e);
+      expect(out).toEqual([{ type: 'done', sessionId: expect.any(String), finalText: 'ok' }]);
+    } finally {
+      await app.close();
     }
   });
 });

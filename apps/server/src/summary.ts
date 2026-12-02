@@ -228,3 +228,14 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
 
   return { state, iterations: finishedIterations ?? iteration, steps, tokens: { byTurn, byRole, total }, diff };
 }
+
+/**
+ * B-064: one-line summary of a child session for its coordinator's prompt, from the same audit-derived summary as `/summary`
+ * (stepper of the fixed six steps, tokens, last diff); never a transcript.
+ */
+export function childStepSummary(audit: { list(filter: { taskId: string; limit?: number }): SummaryEvent[] }, task: { id: string }): string {
+  const s = buildSummary(audit.list({ taskId: task.id, limit: 1_000_000 }));
+  const steps = s.steps.map((st) => `${st.key}:${st.status}`).join(',');
+  const tokens = s.tokens.total.inputTokens + s.tokens.total.outputTokens;
+  return `steps=${steps} tokens=${tokens}${s.diff ? ` diff=${s.diff.files}files/${s.diff.linesChanged}lines` : ''}`;
+}

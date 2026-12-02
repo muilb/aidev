@@ -70,6 +70,7 @@ const REASONS: Record<string, string> = {
   user_stop: 'Stopped by the user',
   pr_rejected: 'The PR was rejected',
   budget: 'The token budget was used up; the work so far is kept. Raise the budget to continue',
+  coordinator_done: 'The coordinator used its turns (or every session of the epic ended); its open proposals can still be approved or rejected',
 };
 
 export const KNOWN_REASONS = Object.keys(REASONS);

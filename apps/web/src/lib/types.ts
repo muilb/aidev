@@ -225,6 +225,9 @@ export interface SettingsData {
   defaultBudgetCap?: number | null;
   /** D-121c: accept flows with `review: none` (default off). */
   allowFlowsWithoutReview?: boolean;
+  /** B-064: coordinator tasks allowed (default false) and their turn cap (default 5). */
+  coordinatorEnabled?: boolean;
+  coordinatorMaxTurns?: number;
   /** D-104: models the user switched on (replaced as a whole on PUT). */
   enabledModels?: { provider: 'claude' | 'codex'; model: string }[];
   denylist: string[];

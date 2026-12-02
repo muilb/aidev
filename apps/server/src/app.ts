@@ -28,6 +28,7 @@ import { STATE_CHANGING_METHODS, isLocalHostHeader, isLocalOrigin } from './orig
 import { ModelChecker } from './modelCheck.js';
 import { createProviders, defaultReviewerProvider, parseFakeMode, parseFakeUnavailable, parseReviewer, type FakeMode, type Providers, type ReviewerKind } from './providers.js';
 import { registerRoutes } from './routes.js';
+import { childStepSummary } from './summary.js';
 import { defaultAgents } from './agents.js';
 import { SettingsStore, type AgentProviderId } from './settings.js';
 import type { SseConnection } from './sse.js';
@@ -53,6 +54,8 @@ export interface AppOptions {
   devPort?: number;
   /** Test hook: clock for the model-check cache (B-010). */
   now?: () => number;
+  /** B-064: coordinator debounce (ms). Default AIDEV_COORDINATOR_DEBOUNCE_MS or the core default (30 s). */
+  coordinatorDebounceMs?: number;
 }
 
 export interface AppContext {
@@ -129,6 +132,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       // B-063: coordinator proposals; a split creates all its tasks or none.
       proposals: new ProposalStore(db),
       transaction: (fn) => db.transaction(fn)(),
+      // B-064: the coordinator sees each child session's stepper (as `/summary`), never its transcript.
+      childSummary: (t) => childStepSummary(audit, t),
   };
   const saved = settings.get();
   const orchestrator = new Orchestrator(deps, {
@@ -138,6 +143,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     maxParallel: saved.maxParallel,
     maxPerProject: saved.maxPerProject,
     providerConcurrency: saved.providerConcurrency,
+    coordinatorMaxTurns: saved.coordinatorMaxTurns,
+    // B-064: tests and fake runs may shorten the debounce (AIDEV_COORDINATOR_DEBOUNCE_MS); default 30 s.
+    ...(opts.coordinatorDebounceMs !== undefined ? { coordinatorDebounceMs: opts.coordinatorDebounceMs } : env.AIDEV_COORDINATOR_DEBOUNCE_MS && Number.isFinite(Number(env.AIDEV_COORDINATOR_DEBOUNCE_MS)) ? { coordinatorDebounceMs: Number(env.AIDEV_COORDINATOR_DEBOUNCE_MS) } : {}),
   });
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).
   orchestrator.recover();

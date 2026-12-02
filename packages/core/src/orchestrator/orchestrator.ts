@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { CrossEvent, CrossEventStore, NewTaskInput, Proposal, ProposalStore, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
 import { parseProposalPayload, splitOrder } from './proposals.js';
+import { DEFAULT_COORDINATOR_DEBOUNCE_MS, DEFAULT_COORDINATOR_MAX_TURNS } from './coordinator.js';
 import type { HandoffEventPayload } from './crossSession.js';
 import { HandoffDetector, OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
 import { isTestFile } from '../gates/integrity.js';
@@ -71,6 +72,10 @@ export interface OrchestratorConfig {
    * without an entry is unlimited. Waiting for a slot does not count toward `agentTimeoutMs` (D-18).
    */
   providerConcurrency?: Record<string, number>;
+  /** B-064: turns per coordinator task (Settings `coordinatorMaxTurns`). Default 5. */
+  coordinatorMaxTurns?: number;
+  /** B-064: quiet time after a child session changed state before the coordinator's next turn. Default 30 000 ms. */
+  coordinatorDebounceMs?: number;
 }
 
 /** The limits Orchestrator.setLimits can change at runtime (B-026). */
@@ -234,6 +239,11 @@ export class Orchestrator {
   private readonly handoffs?: HandoffDetector;
   /** B-059: base syncs requested for running tasks, taken by the runner at its next eligible step boundary. */
   private readonly baseSyncs = new Map<string, BaseSyncRequest>();
+  /**
+   * B-064: each running coordinator: `dirty` = a child changed state and no wait took it yet; `timer` = the debounce in progress;
+   * `wake` = the waiting coordinator's resolve.
+   */
+  private readonly coordinators = new Map<string, { dirty: boolean; timer?: ReturnType<typeof setTimeout>; wake?: () => void }>();
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -249,6 +259,8 @@ export class Orchestrator {
       maxParallel: positiveInt(config.maxParallel ?? 1, 'maxParallel'),
       maxPerProject: positiveInt(config.maxPerProject ?? 1, 'maxPerProject'),
       providerConcurrency: providerLimits(config.providerConcurrency ?? {}),
+      coordinatorMaxTurns: positiveInt(config.coordinatorMaxTurns ?? DEFAULT_COORDINATOR_MAX_TURNS, 'coordinatorMaxTurns'),
+      coordinatorDebounceMs: Math.max(0, config.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS),
     };
     this.agentSlots = new KeyedSemaphores(this.config.providerConcurrency);
     this.host = {
@@ -265,6 +277,13 @@ export class Orchestrator {
         return req;
       },
       takeHandoffs: (taskId, iteration) => this.takeHandoffs(taskId, iteration),
+      coordinator: {
+        children: (taskId) => this.children(taskId),
+        dependsOn: (taskId) => this.dependencies(taskId).flatMap((d) => this.deps.tasks.get(d.dependsOn) ?? []),
+        ...(this.deps.proposals ? { proposals: this.deps.proposals } : {}),
+        maxTurns: () => this.config.coordinatorMaxTurns,
+        waitForChange: (taskId, signal) => this.coordinatorWait(taskId, signal),
+      },
     };
     if (deps.crossEvents) {
       const detectorDeps = {
@@ -473,6 +492,50 @@ export class Orchestrator {
   /** The tasks created by (children of) a coordinator task, by seq. */
   children(taskId: string): Task[] {
     return this.deps.tasks.list({ parentTaskId: taskId });
+  }
+
+  /** B-064: change `coordinatorMaxTurns` (Settings); a running coordinator reads it at its next turn. */
+  setCoordinatorMaxTurns(n: number): void {
+    this.config.coordinatorMaxTurns = positiveInt(n, 'coordinatorMaxTurns');
+  }
+
+  /** B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait. */
+  private coordinatorWait(taskId: string, signal: AbortSignal): Promise<void> {
+    const c = this.coordinators.get(taskId);
+    if (!c) return Promise.reject(new Error(`coordinator ${taskId} is not running`));
+    if (c.dirty && !c.timer) {
+      c.dirty = false;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason);
+      const onAbort = () => {
+        c.wake = undefined;
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      c.wake = () => {
+        signal.removeEventListener('abort', onAbort);
+        c.wake = undefined;
+        c.dirty = false;
+        resolve();
+      };
+    });
+  }
+
+  /** B-064: `taskId` changed state; wake its coordinator after the debounce (each change restarts it). */
+  private childChanged(taskId: string): void {
+    if (this.coordinators.size === 0) return;
+    const parent = this.deps.tasks.get(taskId)?.parentTaskId;
+    const c = parent ? this.coordinators.get(parent) : undefined;
+    if (!c) return;
+    c.dirty = true;
+    if (c.timer) clearTimeout(c.timer);
+    c.timer = setTimeout(() => {
+      c.timer = undefined;
+      c.wake?.();
+    }, this.config.coordinatorDebounceMs);
+    c.timer.unref?.();
   }
 
   private proposalStore() {
@@ -839,7 +902,7 @@ export class Orchestrator {
    */
   resumeCheck(taskId: string, to: ResumeState): ResumeBlocker | null {
     const task = this.deps.tasks.get(taskId);
-    if (!task || this.runners.has(taskId) || this.queue.includes(taskId) || this.resuming.has(taskId)) return 'not_resumable_state';
+    if (!task || task.kind === 'coordinator' || this.runners.has(taskId) || this.queue.includes(taskId) || this.resuming.has(taskId)) return 'not_resumable_state';
     const history = this.deps.audit.list({ taskId });
     const stages: RecordedGateStage[] = history.filter((e) => e.type === 'gate_results').map((e) => e.payload as RecordedGateStage);
     // The state the task was in when it last ended (the `from` of its last move into a terminal state).
@@ -1055,9 +1118,10 @@ export class Orchestrator {
     if (this.kickHold > 0) return; // B-063: a split is being created; its caller kicks afterwards
     while (!this.shuttingDown && this.runners.size < this.config.maxParallel) {
       // B-058: a task waiting for a dependency stays queued without holding back the tasks behind it.
+      // B-064: a coordinator holds a maxParallel slot but not a project slot (it never writes; its children need that slot).
       const i = this.queue.findIndex((id) => {
-        const projectId = this.deps.tasks.get(id)?.projectId;
-        return (projectId === undefined || this.projectRunning(projectId) < this.config.maxPerProject) && this.waitingOn(id).length === 0;
+        const t = this.deps.tasks.get(id);
+        return (t === undefined || t.kind === 'coordinator' || this.projectRunning(t.projectId) < this.config.maxPerProject) && this.waitingOn(id).length === 0;
       });
       if (i < 0) break;
       const [taskId] = this.queue.splice(i, 1);
@@ -1094,8 +1158,9 @@ export class Orchestrator {
   private start(taskId: string): void {
     const runner = new TaskRunner(this.host, taskId);
     this.runners.set(taskId, runner);
-    const projectId = this.deps.tasks.get(taskId)?.projectId;
-    if (projectId !== undefined) this.runProjects.set(taskId, projectId);
+    const started = this.deps.tasks.get(taskId);
+    if (started && started.kind !== 'coordinator') this.runProjects.set(taskId, started.projectId);
+    if (started?.kind === 'coordinator') this.coordinators.set(taskId, { dirty: false });
     // Start asynchronously so createTask() returns before any transition happens.
     const run = Promise.resolve()
       .then(() => {
@@ -1111,6 +1176,9 @@ export class Orchestrator {
         this.runners.delete(taskId);
         this.runs.delete(taskId);
         this.runProjects.delete(taskId);
+        const c = this.coordinators.get(taskId);
+        if (c?.timer) clearTimeout(c.timer);
+        this.coordinators.delete(taskId);
         this.kick();
       });
     this.runs.set(taskId, run);
@@ -1157,6 +1225,7 @@ export class Orchestrator {
     if (body.type === 'task_finished') this.baseSyncs.delete(body.taskId); // B-059: a sync not applied by the end is dropped
     // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
     if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
+    if (body.type === 'task_state') this.childChanged(body.taskId);
     // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
     if (this.overlaps) {
       try {

@@ -51,6 +51,8 @@ const CreateTaskBody = z.object({
   flowOverride: z.record(z.string(), z.unknown()).nullish(),
   // B-058: tasks this one waits for (PR_CREATED); `stack` also starts its worktree from that task's branch.
   dependsOn: DependsOnBody.optional(),
+  // B-064: `coordinator` = an epic coordinator (read-only turns that only propose; Settings `coordinatorEnabled`).
+  kind: z.enum(['session', 'coordinator']).optional(),
 });
 const ResumeBody = z.object({
   from: z.enum(['REVIEWING', 'IMPLEMENTING']),
@@ -73,7 +75,7 @@ const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -260,6 +262,14 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/tasks', async (req, reply) => {
     const body = parseBody(CreateTaskBody, req.body);
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
+    const coordinator = body.kind === 'coordinator';
+    // B-064 (Q24): off by default; a coordinator runs no flow, so it takes no flow, skill or dependencies.
+    if (coordinator && !settings.get().coordinatorEnabled) {
+      return reply.code(409).send({ error: 'the coordinator is turned off; enable it in Settings (coordinatorEnabled) first', code: 'coordinator_disabled' });
+    }
+    if (coordinator && (body.flow || body.flowOverride || body.dependsOn?.length || (body.skill && body.skill.trim().toLowerCase() !== 'auto'))) {
+      throw new HttpError(400, 'a coordinator task takes no flow, flowOverride, skill or dependsOn');
+    }
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
     const chosenSkill = skill ? await skills.get(skill, projects.get(body.projectId)!.path) : undefined;
@@ -290,6 +300,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       reviewerEffort: rev.effort,
       flow: flowChoice.flow,
       flowDef: flowChoice.flowDef,
+      ...(coordinator ? { kind: 'coordinator' as const } : {}),
     };
     let task: Task;
     try {
@@ -632,6 +643,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const next = settings.update(r.value!);
     orchestrator.setDefaultMaxIterations(next.defaultMaxIterations);
     orchestrator.setDefaultBudgetCap(next.defaultBudgetCap);
+    orchestrator.setCoordinatorMaxTurns(next.coordinatorMaxTurns);
     orchestrator.setLimits({ maxParallel: next.maxParallel, maxPerProject: next.maxPerProject, providerConcurrency: next.providerConcurrency });
     return settingsView();
   });

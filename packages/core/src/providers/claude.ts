@@ -8,7 +8,7 @@
  *    denied. `bypassPermissions` is not used (it also disables Claude Code's own checks and is
  *    refused when running as root).
  *  - G0 is a `PreToolUse` hook (fail closed: `onFailure: 'block'`).
- *  - Plan and review phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
+ *  - Plan, review and coordinate (B-064) phases (D-26 marker): read-only tools only (no writes, no shell), D-89/D-95.
  *    Review prompts also ask for structured output with the SPEC §4 schema (`outputFormat`).
  *  - Skill/flow scope (B-035): `input.writeScopes` goes to G0 (`write_scope`); `input.bash === false` removes the
  *    shell tools (as in the plan phase) and G0 denies them too. Both together with an empty scope (`[[]]`, an `access: read`
@@ -208,7 +208,7 @@ export class ClaudeProvider implements AgentProvider {
     const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
     const noShell = input.bash === false;
     // B-066: nothing writable (`writeScopes` with an empty list) and no shell = a read-only agent: the plan-phase tool set.
-    const readOnly = phase === 'plan' || phase === 'review' || (noShell && (input.writeScopes ?? []).some((l) => l.length === 0));
+    const readOnly = phase === 'plan' || phase === 'review' || phase === 'coordinate' || (noShell && (input.writeScopes ?? []).some((l) => l.length === 0));
     const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : noShell ? configured.filter((t) => !CLAUDE_SHELL_TOOLS.includes(t)) : configured;
     const disallowed = readOnly ? [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] : noShell ? [...CLAUDE_SHELL_TOOLS] : undefined;
     const guard = createG0Guard({

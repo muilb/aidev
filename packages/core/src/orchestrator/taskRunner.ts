@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { flowAgentIssues, flowUsesAgents, loadRoster } from '../agents/flowAgents.js';
 import type { AgentConfig, ResolvedAgent } from '../agents/types.js';
 import type { AuditLog } from '../audit/auditLog.js';
-import type { ProjectStore, Task, TaskStore } from '../db/stores.js';
+import type { ProjectStore, ProposalStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepFail, type StepResult } from '../flows/interpreter.js';
 import { DEFAULT_FLOW, loadFlow, loadFlowAt, loadFlowAtSync, loadFlows } from '../flows/loader.js';
@@ -26,6 +26,7 @@ import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
+import { childLine, runCoordinatorLoop } from './coordinator.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
@@ -63,6 +64,8 @@ export interface TaskRunnerDeps {
    * then defaults ∪ `~/.aidev/agents.yaml` ∪ the `.aidev/agents.yaml` committed in the worktree (at `baseRef` on a resume).
    */
   agentDefaults?: () => Record<string, AgentConfig>;
+  /** B-064: extra summary of a child session for the coordinator prompt (the server's stepper, `/summary`); never a transcript. */
+  childSummary?: (task: Task) => string | undefined;
 }
 
 /** The part of the orchestrator config a run reads (all defaults already applied). */
@@ -113,6 +116,17 @@ export interface TaskRunnerHost {
    * Called once per implement round, right before its prompt is built.
    */
   takeHandoffs?(taskId: string, iteration: number): HandoffSection[];
+  /** B-064: what a coordinator task needs from its owner; absent → a coordinator task ends FAILED `config_error`. */
+  coordinator?: {
+    children(taskId: string): Task[];
+    /** The tasks `taskId` waits for (its dependencies). */
+    dependsOn(taskId: string): Task[];
+    proposals?: ProposalStore;
+    /** `coordinatorMaxTurns`, read at every turn. */
+    maxTurns(): number;
+    /** Resolves after a child of `taskId` changed state (debounced, or at once if one did since the last wait); rejects on abort. */
+    waitForChange(taskId: string, signal: AbortSignal): Promise<void>;
+  };
 }
 
 /**
@@ -556,7 +570,7 @@ export class TaskRunner {
     this.ctx = ctx;
     let end: TaskEnd | undefined;
     try {
-      await (resume ? this.resumeTask(ctx, resume) : this.runTask(ctx));
+      await (resume ? this.resumeTask(ctx, resume) : task.kind === 'coordinator' ? this.coordinatorTask(ctx) : this.runTask(ctx));
     } catch (e) {
       // D-86: on shutdown leave the task in its current state; recover() marks it interrupted.
       if (this.host.isShuttingDown()) return; // `finally` below still releases the gate session
@@ -1219,6 +1233,70 @@ export class TaskRunner {
     });
   }
 
+
+  /**
+   * B-064: a `kind: coordinator` task runs no flow (`coordinator.ts`). It gets its own worktree (from the repo HEAD, never
+   * committed to) so its read-only turns cannot touch the user's checkout and a snapshot before/after each turn is reliable.
+   */
+  private async coordinatorTask(ctx: RunContext): Promise<void> {
+    const { deps } = this;
+    const { task } = ctx;
+    const co = this.host.coordinator;
+    this.transition(ctx, 'PLANNING');
+    const project = deps.projects.get(task.projectId);
+    if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
+    const store = co?.proposals;
+    if (!co || !store) throw new TaskEnd('FAILED', 'config_error', 'coordinator proposals are not enabled');
+    const signal = ctx.stop.signal;
+    const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path }, { signal }));
+    ctx.handle = handle;
+    deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd, baseRef: handle.baseRef });
+    this.record({ type: 'workspace_created', taskId: task.id, branch: handle.branch, cwd: handle.cwd, baseRef: handle.baseRef, ...(handle.baseBranch ? { baseBranch: handle.baseBranch } : {}) }, 'system');
+    this.checkStopped(ctx);
+    await runCoordinatorLoop({
+      taskId: task.id,
+      epic: task.description,
+      maxTurns: () => co.maxTurns(),
+      childLines: () => co.children(task.id).map((c) => childLine(c, co.dependsOn(c.id), deps.childSummary?.(c))),
+      allChildrenEnded: () => {
+        const kids = co.children(task.id);
+        return kids.length > 0 && kids.every((c) => isTerminalState(c.state));
+      },
+      proposals: () => store.list({ coordinatorTaskId: task.id }),
+      createProposal: (p) => store.create({ coordinatorTaskId: task.id, kind: p.kind, payload: p.payload }),
+      enter: (state, turn) => {
+        ctx.iteration = turn;
+        if (ctx.state !== state) this.transition(ctx, state);
+        else deps.tasks.update(task.id, { iteration: turn });
+      },
+      checkBudget: () => this.checkBudget(ctx),
+      turn: async (prompt, sessionId) => {
+        const before = await this.snapshot(ctx);
+        // Read-only twice over: the `coordinate` phase gets the plan tool set (D-89), and an empty write scope + no shell for G0.
+        const r = await this.runAgent(ctx, 'implementer', 'coordinate', prompt, sessionId, { writeScopes: [[]], bash: false });
+        const d = diffSnapshots(before, await this.snapshot(ctx));
+        const changed = [...d.added, ...d.modified, ...d.removed].sort();
+        if (changed.length > 0) {
+          const findings = changed.map((f) => ({ file: f, line: 0, severity: 'major' as const, message: `${f} was changed by the coordinator, which must not modify files.`, source: 'aidev' }));
+          this.record({ type: 'step_guard_failed', taskId: task.id, iteration: ctx.iteration, step: 'coordinate', guard: 'read_only', findings }, 'system');
+          await this.restoreWorktree(ctx, 'step_guard');
+        }
+        return { ...r, changed };
+      },
+      waitForChange: async () => {
+        try {
+          await co.waitForChange(task.id, signal);
+        } catch (e) {
+          this.checkStopped(ctx);
+          throw e;
+        }
+      },
+      record: (body, actor) => this.record(body, actor),
+      done: (detail) => {
+        throw new TaskEnd('STOPPED', 'coordinator_done', detail);
+      },
+    });
+  }
 
   // ---------------------------------------------------------------- step functions (one per flow step kind, D-123)
 

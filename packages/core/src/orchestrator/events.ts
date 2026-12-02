@@ -157,6 +157,18 @@ export type OrchestratorEventBody =
    */
   | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string }
   /**
+   * B-064: a coordinator turn (`turn` = its 1-based number, also `tasks.iteration`) stored these proposals (status `open`, for the user
+   * to approve or reject); `rationales[i]` belongs to `ids[i]` (null = none given). Only recorded when at least one was stored.
+   */
+  | { type: 'proposals_created'; taskId: string; turn: number; ids: number[]; rationales: (string | null)[] }
+  /** B-064: the reply of a coordinator turn (attempt 1, or the retry 2) was not valid `{proposals: [...]}`; `issues` say why. */
+  | { type: 'coordinator_output_invalid'; taskId: string; turn: number; attempt: number; issues: string[] }
+  /**
+   * B-064: a coordinator turn ended without proposals: `invalid_output` (still invalid after the retry) or `read_only` (files changed
+   * during the turn; discarded). The coordinator goes back to waiting; the turn still counts toward `coordinatorMaxTurns`.
+   */
+  | { type: 'coordinator_turn_failed'; taskId: string; turn: number; reason: 'invalid_output' | 'read_only'; detail: string }
+  /**
    * B-059: the user asked to sync the task onto its advanced base (`POST /api/tasks/:id/sync-base`); applied at the next
    * eligible step boundary. `to` is the tip the harness just fetched (or, stacked on A, A's last audited commit).
    * `confirmedFiles`: test files / `.aidev/**` changed in `from..to` that the user confirmed (`{confirm: true}`).

@@ -222,6 +222,19 @@ describe('ClaudeProvider options', () => {
     expect(sdk.calls[1]!.options.disallowedTools).toBeUndefined();
   });
 
+  it('coordinate phase (B-064): the plan tool set, no shell, no write tools, no edit hook', async () => {
+    sdk.script = async function* () {
+      yield fx.success('s', '{"proposals":[]}');
+    };
+    await collect(new ClaudeProvider().run({ cwd: wt, prompt: `${phaseMarker('coordinate', 2)}\nCoordinate`, signal: new AbortController().signal, onEdit: async () => [] }));
+    const o = sdk.calls[0]!.options;
+    expect(o.tools).toEqual(['Read', 'Glob', 'Grep', 'TodoWrite']);
+    expect(o.allowedTools).toEqual(o.tools);
+    expect(o.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'NotebookEdit', 'Bash', 'PowerShell']));
+    expect(o.hooks?.PostToolUse).toBeUndefined();
+    expect(o.outputFormat).toBeUndefined();
+  });
+
   it('bash: false removes the shell tools from the implement turn (B-035)', async () => {
     sdk.script = async function* (o) {
       const r = await callPreToolUse(o, 'Bash', { command: 'ls' }, 'b1');

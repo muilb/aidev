@@ -40,6 +40,10 @@ export interface AppSettings {
   providerConcurrency: Record<string, number>;
   /** Accept flows with `review: none` (B-054, D-121c); default off. */
   allowFlowsWithoutReview: boolean;
+  /** B-064 (Q24): coordinator tasks (`POST /api/tasks {kind: 'coordinator'}`) may run; default off (409 `coordinator_disabled`). */
+  coordinatorEnabled: boolean;
+  /** B-064: agent turns per coordinator task (1–MAX_COORDINATOR_TURNS), default 5. */
+  coordinatorMaxTurns: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -53,7 +57,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxPerProject: 1,
   providerConcurrency: {},
   allowFlowsWithoutReview: false,
+  coordinatorEnabled: false,
+  coordinatorMaxTurns: 5,
 };
+
+/** Upper bound of coordinatorMaxTurns. */
+export const MAX_COORDINATOR_TURNS = 50;
+const turnCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_COORDINATOR_TURNS;
 
 /** Upper bound of maxParallel, maxPerProject and each providerConcurrency entry. */
 export const MAX_SLOTS = 16;
@@ -167,6 +177,14 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     if (typeof p.allowFlowsWithoutReview !== 'boolean') return { error: 'allowFlowsWithoutReview must be a boolean' };
     out.allowFlowsWithoutReview = p.allowFlowsWithoutReview;
   }
+  if (p.coordinatorEnabled !== undefined) {
+    if (typeof p.coordinatorEnabled !== 'boolean') return { error: 'coordinatorEnabled must be a boolean' };
+    out.coordinatorEnabled = p.coordinatorEnabled;
+  }
+  if (p.coordinatorMaxTurns !== undefined) {
+    if (!turnCount(p.coordinatorMaxTurns)) return { error: `coordinatorMaxTurns must be an integer between 1 and ${MAX_COORDINATOR_TURNS}` };
+    out.coordinatorMaxTurns = p.coordinatorMaxTurns;
+  }
   if (p.denylist !== undefined) {
     if (!Array.isArray(p.denylist) || p.denylist.some((x) => typeof x !== 'string')) return { error: 'denylist must be an array of strings' };
     const list = [...new Set((p.denylist as string[]).map((x) => x.trim()).filter((x) => x !== ''))];
@@ -240,6 +258,8 @@ export class SettingsStore {
           if (parsed.value) s.providerConcurrency = parsed.value;
         }
         if (r.key === 'allowFlowsWithoutReview' && typeof v === 'boolean') s.allowFlowsWithoutReview = v;
+        if (r.key === 'coordinatorEnabled' && typeof v === 'boolean') s.coordinatorEnabled = v;
+        if (r.key === 'coordinatorMaxTurns' && turnCount(v)) s.coordinatorMaxTurns = v;
         if (r.key === 'denylist' && Array.isArray(v)) s.denylist = v.filter((x): x is string => typeof x === 'string');
       } catch {
         // ignore a corrupt row; the default applies

@@ -101,6 +101,8 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-062 | Web: Live board v1 | M7 | M | B-061 | done |
 | B-063 | Coordinator: `parent_task_id`, bảng đề xuất, API duyệt | M7 | M | B-058 | done |
 | B-064 | Coordinator: lượt chạy chỉ đọc sinh đề xuất `split`/`depends_on`/`brief` | M7 | M | B-063, B-006 | todo |
+| B-064a | Coordinator (core + API): phase `coordinate`, vòng coordinator, fake, `kind: coordinator` | M7 | M | B-063, B-006 | todo |
+| B-064b | Coordinator: dải coordinator trên Live board (session con, nhãn phụ thuộc, Approve/Reject) | M7 | S | B-064a | todo |
 | B-065 | `agents.yaml`: loader, kiểm tra, `GET /api/agents` | M8 | M | B-006 | done |
 | B-066 | Bước flow tham chiếu agent; ép `access: read` và `allow_write` theo agent | M8 | M | B-065, B-051, B-035, B-041 | done |
 | B-067 | Bước review nhiều agent + cách gộp | M8 | M | B-066 | done |
@@ -619,6 +621,9 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Nghiệm thu:** fake mode: epic → 2 đề xuất `split`; output không hợp lệ → thử lại 1 lần rồi dừng (như review, SPEC §4); coordinator không có tool ghi (G_PLAN-kiểu snapshot kiểm tra lại).
 - **Test:** `core/test/orchestrator.test.ts`, `core/test/providers/claude.test.ts`.
 - **Ghi chú:** coordinator là một session đặc biệt chiếm slot và quota (Q24).
+- **Tách (vượt cỡ):**
+  - **B-064a** — core + API: phase `coordinate` (ClaudeProvider: bộ tool phase plan), `orchestrator/coordinator.ts` (vòng lượt, debounce, trần `coordinatorMaxTurns`, snapshot trước/sau, end reason `coordinator_done`), fake `fakeCoordinator`, Settings `coordinatorEnabled`/`coordinatorMaxTurns`, `POST /api/tasks {kind: 'coordinator'}` (409 `coordinator_disabled` khi tắt), event `proposals_created`. Test: `core/test/coordinator.test.ts`, `core/test/providers/claude.test.ts`, `server/src/coordinator.test.ts`.
+  - **B-064b** — Board: dải coordinator (`/api/board` trả coordinator + session con + đề xuất mở; `web/lib/board.ts` hàm thuần + test; nút Approve/Reject gọi API B-063). File: `apps/server/src/board.ts`, `apps/web/src/lib/{board,api,types}.ts`, `apps/web/src/pages/Board.tsx`.
 
 ---
 

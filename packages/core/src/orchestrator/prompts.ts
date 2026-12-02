@@ -127,6 +127,42 @@ export function reviewRetryPrompt(input: { iteration: number; error: string }): 
   ].join('\n\n');
 }
 
+/** B-064: the reply a coordinator turn must give (each `payload` as checked by `parseProposalPayload`). */
+export const COORDINATE_JSON_SCHEMA =
+  '{"proposals":[{"kind":"split|depends_on|stack|brief","payload":{},"rationale":"why (optional)"}]}\n' +
+  'payload by kind:\n' +
+  '- split: {"tasks":[{"key":"a","description":"…","skill":"(optional)","flow":"(optional)","dependsOn":["other key of this split"]}]} (1–10 parts)\n' +
+  '- depends_on: {"taskId":"<session id>","dependsOn":"<session id>"} (the first waits for the second)\n' +
+  '- stack: {"taskId":"<session id that has not started>","on":"<session id>"}\n' +
+  '- brief: {"text":"a note for the user"}';
+
+/**
+ * B-064: one coordinator turn. `children` / `proposals` are short summaries (never transcripts), one line each.
+ * The coordinator only reads; everything it suggests waits for the user.
+ */
+export function coordinatePrompt(input: { epic: string; turn: number; maxTurns: number; children: string[]; proposals: string[] }): string {
+  return [
+    phaseMarker('coordinate', input.turn),
+    'You coordinate an epic that is split into sessions (each session is one task run by another agent). ' +
+      'You may read the repository, but you must NOT modify any file or run any command. ' +
+      'You never execute anything yourself: every proposal you make is shown to the user, who approves or rejects it.',
+    `## Epic\n${input.epic}`,
+    `## Turn\n${input.turn} of at most ${input.maxTurns}.`,
+    `## Sessions of this epic\n${input.children.length ? input.children.join('\n') : '(none yet: propose a split of the epic)'}`,
+    `## Proposals so far\n${input.proposals.length ? input.proposals.join('\n') : '(none)'}`,
+    'Do not repeat a proposal that is still open. Reply {"proposals":[]} when nothing needs to change.',
+    `Reply with ONLY a JSON object matching this schema, no prose:\n${COORDINATE_JSON_SCHEMA}`,
+  ].join('\n\n');
+}
+
+export function coordinateRetryPrompt(input: { turn: number; error: string }): string {
+  return [
+    phaseMarker('coordinate', input.turn),
+    `Your previous reply was not valid (${input.error}).`,
+    `Reply again with ONLY a JSON object matching this schema, no prose and no code fences:\n${COORDINATE_JSON_SCHEMA}`,
+  ].join('\n\n');
+}
+
 /** B-060: approved handoff findings of other sessions, applied once to the next implement prompt of a task. */
 export interface HandoffSection {
   fromSeq: number | null;

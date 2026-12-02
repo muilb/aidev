@@ -54,7 +54,7 @@ export interface FakeProviderOptions {
    * Turns per phase. An array is consumed one turn per call; the last turn repeats once exhausted.
    * Used when the prompt has a phase marker for which a script exists.
    */
-  phases?: Partial<Record<AgentPhase, FakeTurn | FakeTurn[]>>;
+  phases?: Partial<Record<AgentPhase, FakeTurn | FakeTurn[] | FakeScriptFn>>;
   /**
    * Fallback (array: per call, last repeats) or full control (function: called for every call,
    * takes precedence over `phases`).
@@ -187,6 +187,7 @@ export class FakeProvider implements AgentProvider {
     if (typeof script === 'function') return script(call);
     if (call.phase && phases?.[call.phase] !== undefined) {
       const p = phases[call.phase]!;
+      if (typeof p === 'function') return p(call);
       return (Array.isArray(p) ? pick(p, call.phaseIndex) : p) ?? {};
     }
     if (Array.isArray(script)) return pick(script, call.index) ?? {};
@@ -203,6 +204,40 @@ export function reviewJson(
     verdict,
     findings: findings.map((f, i) => ({ id: f.id ?? `F${i + 1}`, file: f.file ?? '', line: f.line ?? 0, severity: f.severity, message: f.message })),
   });
+}
+
+/** B-064: an epic containing this marker makes the fake coordinator reply with invalid proposals (and again on the retry). */
+export const FAKE_INVALID_PROPOSALS = '[fake:invalid-proposals]';
+
+/** Build a coordinator reply (`{proposals: [...]}`, B-064). */
+export function coordinateJson(proposals: { kind: string; payload: unknown; rationale?: string }[]): string {
+  return JSON.stringify({ proposals });
+}
+
+/**
+ * B-064: the fake coordinator. Turn 1 proposes two `split`s (an API part with a UI part after it; a docs part); later turns
+ * propose nothing. With FAKE_INVALID_PROPOSALS in the epic every reply (the retry too) is invalid. Writes nothing.
+ */
+export function fakeCoordinator(): FakeScriptFn {
+  let invalid = false;
+  return (call) => {
+    if (call.prompt.includes(FAKE_INVALID_PROPOSALS)) invalid = true;
+    const usage = { inputTokens: 200, outputTokens: 60 };
+    if (invalid) return { usage, finalText: coordinateJson([{ kind: 'split', payload: { tasks: [{ key: 'a', description: 'x', dependsOn: ['missing'] }] } }]) };
+    if ((call.iteration ?? 1) > 1) return { usage, finalText: coordinateJson([]) };
+    return {
+      events: [{ type: 'message', text: 'Reading the repository and the epic…' }],
+      usage,
+      finalText: coordinateJson([
+        {
+          kind: 'split',
+          payload: { tasks: [{ key: 'api', description: 'Add the API endpoint of the epic' }, { key: 'ui', description: 'Add the UI for the new endpoint', dependsOn: ['api'] }] },
+          rationale: 'The UI needs the endpoint first.',
+        },
+        { kind: 'split', payload: { tasks: [{ key: 'docs', description: 'Document the new feature' }] }, rationale: 'Docs can go in parallel.' },
+      ]),
+    };
+  };
 }
 
 export interface FakeScenarioOptions {
@@ -234,7 +269,9 @@ const bugfixTest = (failing: boolean): string =>
 function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProviderOptions {
   const writeFiles = opts.writeFiles ?? true;
   let repro = 0;
-  const script: FakeScriptFn = (call): FakeTurn => {
+  const coordinate = fakeCoordinator();
+  const script: FakeScriptFn = (call): FakeTurn | Promise<FakeTurn> => {
+    if (call.phase === 'coordinate') return coordinate(call);
     if (call.phase === 'review') return { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };
     if (call.phase === 'plan') return { usage: { inputTokens: 120, outputTokens: 40 }, finalText: '1. Reproduce\n2. Fix' };
     if (call.prompt.includes('## Reproduce the bug')) {
@@ -271,6 +308,7 @@ function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProvider
  *                      src/greeting.txt so it passes, review pass
  *  - 'bugfix-retry':   like 'bugfix', but the first repro test passes (not a reproduction): must-fail sends the task
  *                      back to repro
+ * Every scenario answers the `coordinate` phase with `fakeCoordinator()` (B-064).
  */
 export function fakeScenario(name: FakeScenarioName, opts: FakeScenarioOptions = {}): FakeProviderOptions {
   if (name === 'bugfix' || name === 'bugfix-retry') return bugfixScenario(name === 'bugfix-retry', opts);
@@ -291,12 +329,13 @@ export function fakeScenario(name: FakeScenarioName, opts: FakeScenarioOptions =
   });
   const reviewPass: FakeTurn = { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };
   if (name === 'pass') {
-    return { delayMs: opts.delayMs, phases: { plan, implement: implement(1, 'hello\n'), review: reviewPass } };
+    return { delayMs: opts.delayMs, phases: { plan, implement: implement(1, 'hello\n'), review: reviewPass, coordinate: fakeCoordinator() } };
   }
   return {
     delayMs: opts.delayMs,
     phases: {
       plan,
+      coordinate: fakeCoordinator(),
       implement: [implement(1, 'helo\n'), implement(2, 'hello\n')],
       review: [
         {

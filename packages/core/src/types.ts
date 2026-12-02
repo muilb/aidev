@@ -95,6 +95,8 @@ export const END_REASONS = [
   'pr_rejected',
   /** The token budget (`budgetCap`) is used up; checked between agent turns, resumable with a higher cap (B-072). */
   'budget',
+  /** B-064: a coordinator task used its last turn (`coordinatorMaxTurns`); its proposals stay for the user to decide. */
+  'coordinator_done',
 ] as const;
 export type EndReason = (typeof END_REASONS)[number];
 

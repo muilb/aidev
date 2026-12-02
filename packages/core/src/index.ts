@@ -33,6 +33,7 @@ export * from './orchestrator/prompts.js';
 export * from './orchestrator/semaphore.js';
 export * from './orchestrator/crossSession.js';
 export * from './orchestrator/proposals.js';
+export * from './orchestrator/coordinator.js';
 export * from './orchestrator/budget.js';
 
 // In-memory fakes (tests, UI e2e before real implementations exist)

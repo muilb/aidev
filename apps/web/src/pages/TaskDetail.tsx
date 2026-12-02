@@ -4,6 +4,7 @@ import { depLabel } from '../lib/board';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
 import { Inspector } from '../Inspector';
+import { stepsFromFlowDef } from '../lib/swimlane';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
@@ -107,6 +108,16 @@ export function TaskDetailPage() {
   const meta = useMeta();
   const summary = useLoad(() => api.summary(id), [id]);
   const [tab, setTab] = useState<InspectorTab>('diff');
+  // B-071: the Flow tab reads the audit history and the flow definition (override JSON, or the named flow).
+  const history = useLoad(() => api.history(id), [id]);
+  const reloadHistory = history.reload;
+  useEffect(() => {
+    if (tab !== 'flow') return;
+    const t = setTimeout(reloadHistory, 400);
+    return () => clearTimeout(t);
+  }, [model.lastId, tab, reloadHistory]);
+  const flowName = task.data?.flowDef ? undefined : (task.data?.flow ?? 'standard');
+  const flowDetail = useLoad(() => (flowName ? api.flowDetail(flowName, task.data?.projectId) : Promise.resolve(undefined)), [flowName, task.data?.projectId]);
   const [stopError, setStopError] = useState<string>();
   const [stopping, setStopping] = useState(false);
   const atBottom = useRef(true);
@@ -287,7 +298,7 @@ export function TaskDetailPage() {
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />
         </div>
-        <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} />
+        <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} taskId={t.id} flowSteps={stepsFromFlowDef(t.flowDef) ?? flowDetail.data?.flow.steps} flowEvents={history.data} />
       </div>
       {showJump && live && (
         <div className="jump-bar">

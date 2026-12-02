@@ -1,5 +1,6 @@
 import { ApiError } from './api';
 import { STEP_LABELS } from './stepper';
+import type { SwimEvent, SwimStep } from './swimlane';
 import type { Slots } from './sessions';
 import type { SummaryStepKey, SummaryStepStatus, WaitingOnRef } from './types';
 
@@ -19,6 +20,9 @@ export interface BoardSession {
   pendingApproval?: 'plan' | 'pr';
   queued: boolean;
   waitingOn?: WaitingOnRef[];
+  /** B-071: full step list of the flow and the reduced audit of the task (swimlane). */
+  flowSteps?: SwimStep[];
+  audit?: SwimEvent[];
 }
 
 export interface BoardEvent {

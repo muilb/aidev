@@ -499,3 +499,19 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .board-step.current { font-weight: 700; border-color: currentColor; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px currentColor; }
 .board-event-files { list-style: none; margin: 0; padding: 0; }
 .board-log li { font-size: 0.85rem; }
+
+/* B-071 swimlane */
+.swimlane { display: flex; flex-direction: column; gap: 8px; }
+.swim-scroll { overflow-x: auto; }
+.swim-table { border-collapse: separate; border-spacing: 3px; font-size: 0.8rem; }
+.swim-table th { font-weight: 600; color: var(--muted); text-align: center; padding: 2px 6px; white-space: nowrap; }
+.swim-table th.swim-rowhead { text-align: right; padding-right: 8px; color: var(--text); }
+.swim-cell { min-width: 64px; text-align: center; padding: 4px 8px; border-radius: 6px; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.swim-cell.cell-none { background: transparent; }
+.swim-cell.cell-done { background: var(--ok-bg); color: var(--ok); }
+.swim-cell.cell-fail { background: var(--bad-bg); color: var(--bad); }
+.swim-cell.cell-running { background: var(--run-bg); color: var(--run); font-weight: 700; }
+.swim-cell.cell-needs-you { background: var(--wait-bg); color: var(--wait); font-weight: 700; }
+.swim-cell.is-next { outline: 2px dashed var(--border); outline-offset: -2px; }
+.swim-foot { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+.board-swim > summary { cursor: pointer; font-size: 0.85rem; color: var(--muted); }

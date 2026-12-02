@@ -318,8 +318,8 @@ export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, wo
 
 /* ---- Inspector data (B-017) ---- */
 
-export type InspectorTab = 'diff' | 'plan' | 'gates' | 'review' | 'logs';
-export const INSPECTOR_TABS: InspectorTab[] = ['diff', 'plan', 'gates', 'review', 'logs'];
+export type InspectorTab = 'diff' | 'plan' | 'gates' | 'review' | 'flow' | 'logs';
+export const INSPECTOR_TABS: InspectorTab[] = ['diff', 'plan', 'gates', 'review', 'flow', 'logs'];
 
 type GateItem = Extract<TimelineItem, { kind: 'gate' }>;
 type ReviewItem = Extract<TimelineItem, { kind: 'review' }>;
@@ -365,6 +365,7 @@ export function inspectorBadges(model: TimelineModel, plan: string | null): Reco
     plan: plan ? 1 : undefined,
     gates: gates > 0 ? gates : undefined,
     review: reviews.length > 0 ? reviews[0]!.review.findings.length : undefined,
+    flow: undefined,
     logs: undefined,
   };
 }

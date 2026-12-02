@@ -1,4 +1,4 @@
-import { gateLocks, parseGateLockKey, type Task } from '@aidev/core';
+import { gateLocks, loadFlow, parseFlow, parseGateLockKey, type Task } from '@aidev/core';
 import type { AppContext } from './app.js';
 import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
@@ -21,8 +21,66 @@ export interface BoardSession {
   agents: { implementer: { provider: string; model: string | null }; reviewer: { provider: string; model: string | null } };
   pendingApproval?: 'plan' | 'pr';
   queued: boolean;
+  /** B-071: every step of the task's flow in order (D-135 keeps only six display keys; the swimlane needs them all). */
+  flowSteps: BoardFlowStep[];
+  /** B-071: the task's audit events reduced to what the swimlane reads (`reduceAuditEvent`), newest SWIM_EVENT_LIMIT. */
+  audit: BoardAuditEvent[];
   /** Present when the task view carries dependencies (B-058). */
   waitingOn?: unknown;
+}
+
+export interface BoardFlowStep {
+  id: string;
+  kind: string;
+  title?: string;
+  stage?: string;
+  gates?: string[];
+  on_fail?: string;
+  point?: string;
+  agent?: string;
+}
+
+export interface BoardAuditEvent {
+  id: number;
+  ts: string;
+  type: string;
+  actor: string;
+  data: Record<string, unknown>;
+}
+
+export const SWIM_EVENT_LIMIT = 400;
+
+/** B-071: the payload fields of an audit event the swimlane uses; null = the event type is not needed. Bodies (prompts, diffs, agent events) are dropped. */
+export function reduceAuditEvent(type: string, p: Record<string, any>): Record<string, unknown> | null {
+  switch (type) {
+    case 'task_created':
+      return { approvePlan: p.approvePlan, approvePR: p.approvePR };
+    case 'task_state':
+      return { to: p.to, iteration: p.iteration };
+    case 'agent_prompt':
+      return { role: p.role, providerId: p.providerId, phase: p.phase, iteration: p.iteration, ...(typeof p.agent === 'string' ? { agent: p.agent } : {}) };
+    case 'gate_results':
+      return { stage: p.stage, iteration: p.iteration, attempt: p.attempt, status: Array.isArray(p.results) && p.results.every((r: { status?: string }) => r.status === 'pass') ? 'pass' : 'fail' };
+    case 'review':
+      return { iteration: p.iteration, attempt: p.attempt, providerId: p.providerId, verdict: p.review?.verdict, parseError: Boolean(p.parseError) };
+    case 'awaiting_approval':
+      return { kind: p.kind };
+    case 'approval':
+      return { kind: p.kind, approved: p.approved };
+    case 'pr_created':
+    case 'task_resumed':
+      return {};
+    case 'skill_selected':
+      return { auto: p.auto, choice: p.choice ? { source: p.choice.source, confidence: p.choice.confidence } : undefined };
+    case 'flow_selected':
+      return { choice: p.choice ? { source: p.choice.source, confidence: p.choice.confidence } : undefined };
+    case 'finding_check':
+      return { resolution: p.resolution ? { source: p.resolution.source, confidence: p.resolution.confidence } : undefined };
+    case 'decider_error':
+      return { call: p.call };
+    default:
+      return null;
+  }
 }
 
 export interface BoardEvent {
@@ -59,6 +117,30 @@ export interface Board {
   harnessLog: BoardLogEntry[];
 }
 
+/** Full step list of the task's flow (override, named, or `standard`); [] when it cannot be read. Cached per call by `cache`. */
+async function flowStepsOf(ctx: AppContext, t: Task, cache: Map<string, Promise<BoardFlowStep[]>>): Promise<BoardFlowStep[]> {
+  const allow = ctx.settings.get().allowFlowsWithoutReview;
+  const repoPath = t.worktreePath ?? ctx.projects.get(t.projectId)?.path;
+  const key = t.flowDef ? `def:${t.id}` : `${t.flow ?? 'standard'}|${repoPath ?? ''}`;
+  let hit = cache.get(key);
+  if (!hit) {
+    hit = (async () => {
+      try {
+        const def = t.flowDef ? parseFlow(JSON.parse(t.flowDef), 'flowOverride', { allowFlowsWithoutReview: allow }).flow : await loadFlow(t.flow ?? 'standard', { env: ctx.env, repoPath, allowFlowsWithoutReview: allow });
+        return (def?.steps ?? []).map((s) => {
+          const st = s as unknown as Record<string, unknown>;
+          const gates = Array.isArray(st.gates) ? (st.gates as unknown[]).map((g) => (typeof g === 'string' ? g : String((g as { name?: string }).name))) : undefined;
+          return { id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(typeof st.stage === 'string' ? { stage: st.stage } : {}), ...(gates ? { gates } : {}), ...(typeof st.on_fail === 'string' ? { on_fail: st.on_fail } : {}), ...(typeof st.point === 'string' ? { point: st.point } : {}), ...(typeof st.agent === 'string' ? { agent: st.agent } : {}) };
+        });
+      } catch {
+        return [];
+      }
+    })();
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
 const agentOf = (a: EffectiveAgent) => ({ provider: a.provider, model: a.model });
 
 export async function buildBoard(ctx: AppContext, projectId: string | undefined, toView: (t: Task) => Promise<TaskView>): Promise<Board> {
@@ -69,6 +151,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     .filter((t) => active.has(t.id))
     .sort((a, b) => a.seq - b.seq);
   const sessions: BoardSession[] = [];
+  const flowCache = new Map<string, Promise<BoardFlowStep[]>>();
   for (const t of rows) {
     const v = await toView(t);
     const cur = v.steps.find((s) => s.status === 'running' || s.status === 'waiting');
@@ -84,6 +167,14 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
       steps: v.steps,
       agents: { implementer: agentOf(v.effectiveAgents.implementer), reviewer: agentOf(v.effectiveAgents.reviewer) },
       queued: v.queued,
+      flowSteps: await flowStepsOf(ctx, t, flowCache),
+      audit: ctx.audit
+        .list({ taskId: t.id, limit: 1_000_000 })
+        .flatMap((e) => {
+          const data = reduceAuditEvent(e.type, (e.payload ?? {}) as Record<string, unknown>);
+          return data ? [{ id: e.id, ts: e.ts, type: e.type, actor: e.actor, data }] : [];
+        })
+        .slice(-SWIM_EVENT_LIMIT),
     };
     if (v.pendingApproval) s.pendingApproval = v.pendingApproval;
     const w = (v as unknown as { waitingOn?: unknown }).waitingOn;

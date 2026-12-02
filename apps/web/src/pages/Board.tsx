@@ -26,10 +26,12 @@ import {
 } from '../lib/board';
 import { formatDateTime } from '../lib/format';
 import { sessionTitle, slotsText } from '../lib/sessions';
+import { latestHandoff } from '../lib/swimlane';
+import { Swimlane } from '../Swimlane';
 
 const POLL_MS = 5000;
 
-function SessionRow({ s }: { s: BoardSession }) {
+function SessionRow({ s, events }: { s: BoardSession; events: BoardEvent[] }) {
   const cur = currentStepOf(s);
   return (
     <li className="board-row" data-testid="board-session" data-task-id={s.taskId} data-seq={s.seq} data-group={sessionGroup(s)} data-current-step={cur ?? ''}>
@@ -52,6 +54,12 @@ function SessionRow({ s }: { s: BoardSession }) {
           </li>
         ))}
       </ol>
+      {s.flowSteps && s.flowSteps.length > 0 && (
+        <details className="board-swim" data-testid="board-swimlane-toggle">
+          <summary>Swimlane</summary>
+          <Swimlane steps={s.flowSteps} events={s.audit ?? []} handoff={latestHandoff(events, s.taskId)} taskId={s.taskId} />
+        </details>
+      )}
     </li>
   );
 }
@@ -145,7 +153,7 @@ export function BoardPage() {
               ) : (
                 <ul className="board-rows" data-testid="board-sessions">
                   {sessions.map((s) => (
-                    <SessionRow key={s.taskId} s={s} />
+                    <SessionRow key={s.taskId} s={s} events={b.events} />
                   ))}
                 </ul>
               )}

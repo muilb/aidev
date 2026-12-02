@@ -2,8 +2,10 @@ import { DiffView, Findings, GATE_NAMES, Timeline, statusIcon } from './Timeline
 import { agentName, formatDuration, iterationTitle } from './lib/format';
 import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, relativeText, reviewRounds } from './lib/timeline';
 import type { InspectorTab, TimelineModel } from './lib/timeline';
+import type { SwimEvent, SwimStep } from './lib/swimlane';
+import { Swimlane } from './Swimlane';
 
-const TAB_LABELS: Record<InspectorTab, string> = { diff: 'Diff', plan: 'Plan', gates: 'Gates', review: 'Review', logs: 'Logs' };
+const TAB_LABELS: Record<InspectorTab, string> = { diff: 'Diff', plan: 'Plan', gates: 'Gates', review: 'Review', flow: 'Flow', logs: 'Logs' };
 
 function DiffTab({ model }: { model: TimelineModel }) {
   const diff = latestDiff(model);
@@ -79,12 +81,19 @@ export function Inspector({
   reviewer,
   tab,
   onTab,
+  flowSteps,
+  flowEvents,
+  taskId,
 }: {
   model: TimelineModel;
   plan: string | null;
   reviewer?: string;
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
+  /** B-071: the flow of the task and its audit events (the Flow tab). */
+  flowSteps?: SwimStep[];
+  flowEvents?: SwimEvent[];
+  taskId?: string;
 }) {
   const badges = inspectorBadges(model, plan);
   return (
@@ -110,6 +119,7 @@ export function Inspector({
         {tab === 'plan' && (plan ? <pre className="pre plan" data-testid="inspector-plan">{relativeText(plan, model.worktree)}</pre> : <p className="muted small">No plan yet.</p>)}
         {tab === 'gates' && <GatesTab model={model} />}
         {tab === 'review' && <ReviewTab model={model} reviewer={reviewer} />}
+        {tab === 'flow' && (flowSteps ? <Swimlane steps={flowSteps} events={flowEvents ?? []} taskId={taskId} /> : <p className="muted small">Loading the flow…</p>)}
         {tab === 'logs' && <Timeline model={model} reviewer={reviewer} />}
       </div>
     </aside>

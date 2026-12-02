@@ -60,6 +60,10 @@ export type OrchestratorEventBody =
       iteration: number;
       previousEnd: { reason: EndReason | null; detail: string | null };
       reviewer?: ResumeAgentOverride;
+      /** User guidance for the first implement round after the resume, redacted (B-020). */
+      note?: string;
+      /** New iteration cap given with the resume (B-020). */
+      maxIterations?: number;
     }
   | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string; baseBranch?: string }
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }

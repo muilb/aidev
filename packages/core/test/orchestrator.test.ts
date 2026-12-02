@@ -5,6 +5,7 @@ import {
   END_REASONS,
   FakeProvider,
   GatesConfigError,
+  MAX_RESUME_NOTE_CHARS,
   ResumeError,
   UnsupportedProviderError,
   implementerProviderError,
@@ -931,7 +932,7 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
 
     h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } } });
     const t = await h.run();
-    await expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING' }), 'unsupported');
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'G1' as never }), 'unsupported');
     rmSync(t.worktreePath!, { recursive: true, force: true });
     expect(h.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('no_worktree');
     await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'no_worktree');
@@ -1045,6 +1046,130 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     h.orchestrator.approvePR(t.id);
     await h.orchestrator.whenIdle();
     expect(h.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+  });
+
+  // ---------------------------------------------------------------- resume from IMPLEMENTING (B-020)
+
+  const implCalls = () => h.implementer.calls.filter((c) => c.phase === 'implement');
+  const impl = (n: number) => ({ files: { 'src/a.ts': `export const a = ${n};\n` }, finalText: `round ${n}` });
+
+  it('B-020: a stuck task resumes into IMPLEMENTING with a note: prompt has the note and the old findings, no double IMPLEMENTING move', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2), impl(3), impl(4)] } },
+      // Round 3 repeats the findings of rounds 1-2: it is not compared with the round before the resume.
+      reviewer: { phases: { review: [failReview('a must be 2'), failReview('a must be 2'), failReview('a must be 2'), PASS] } },
+    });
+    const stuck = await h.run();
+    expect(stuck).toMatchObject({ state: 'FAILED', endReason: 'stuck', iteration: 2 });
+    expect(h.orchestrator.resumeCheck(stuck.id, 'IMPLEMENTING')).toBeNull();
+
+    const note = 'Use the helper in src/util.ts. api_key=sk-verysecretvalue123';
+    const task = await resumeAndWait(stuck.id, { from: 'IMPLEMENTING', note });
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 4, endReason: null });
+    const calls = implCalls();
+    expect(calls.map((c) => c.iteration)).toEqual([1, 2, 3, 4]);
+    expect(calls[2]!.prompt).toContain('## User guidance');
+    expect(calls[2]!.prompt).toContain('Use the helper in src/util.ts.');
+    expect(calls[2]!.prompt).not.toContain('sk-verysecretvalue123');
+    expect(calls[2]!.prompt).toContain('a must be 2');
+    expect(calls[2]!.sessionId).toBeUndefined();
+    // Only the first round after the resume gets the note.
+    expect(calls[3]!.prompt).not.toContain('User guidance');
+    expect(calls[1]!.prompt).not.toContain('User guidance');
+
+    const after = afterResume(task.id);
+    expect(after[0]).toMatchObject({
+      type: 'task_resumed',
+      payload: { from: 'FAILED', to: 'IMPLEMENTING', iteration: 2, previousEnd: { reason: 'stuck' }, note: expect.stringContaining('[REDACTED]') },
+    });
+    const moves = after.filter((e) => e.type === 'task_state').map((e) => e.payload as { from: string; to: string });
+    expect(moves[0]).toMatchObject({ from: 'FAILED', to: 'IMPLEMENTING' });
+    expect(moves.filter((m) => m.from === 'IMPLEMENTING' && m.to === 'IMPLEMENTING')).toEqual([]);
+    expect(moves.slice(0, 3).map((m) => m.to)).toEqual(['IMPLEMENTING', 'G1', 'G2']);
+    expect(h.workspace.pullRequests).toHaveLength(1);
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('B-020: gate findings of the last round are restored (and a G2 failure does not block IMPLEMENTING)', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2)] } },
+      reviewer: { phases: { review: PASS } },
+      gates: { stages: { g2: [[gateFail('test', 'red bar in a.test')], [gatePass('test')]] } },
+    });
+    const failed = await h.run({ maxIterations: 1 });
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 1 });
+    // REVIEWING-only blocker (gates_not_passed) does not apply to IMPLEMENTING.
+    expect(h.orchestrator.resumeCheck(failed.id, 'REVIEWING')).toBe('gates_not_passed');
+    expect(h.orchestrator.resumeCheck(failed.id, 'IMPLEMENTING')).toBeNull();
+    const task = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect(implCalls()[1]!.prompt).toContain('red bar in a.test');
+    expect(implCalls()[1]!.prompt).not.toContain('User guidance');
+  });
+
+  it('B-020: review findings of the last failed round are restored, and checked again before the next review', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2)] } },
+      reviewer: { phases: { review: [failReview('a must be 2'), PASS] } },
+    });
+    const failed = await h.run({ maxIterations: 1 });
+    expect(failed.endReason).toBe('max_iterations');
+    const task = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(implCalls()[1]!.prompt).toContain('a must be 2');
+    expect(afterResume(task.id).some((e) => e.type === 'finding_check')).toBe(true);
+  });
+
+  it('B-020: max_iterations keeps counting; an exhausted cap grants one more round, or a new cap can be given', async () => {
+    const failing = () =>
+      resumable({
+        provider: { phases: { plan: PLAN, implement: [IMPL, impl(2), impl(3), impl(4)] } },
+        reviewer: { phases: { review: [failReview('first'), failReview('second'), failReview('third'), failReview('fourth')] } },
+      });
+    h = failing();
+    const failed = await h.run({ maxIterations: 1 });
+    expect(failed).toMatchObject({ endReason: 'max_iterations', iteration: 1 });
+    const one = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    expect(one).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 2, maxIterations: 1 });
+    h.close();
+
+    h = failing();
+    const f2 = await h.run({ maxIterations: 1 });
+    await expectCode(() => h.orchestrator.resume(f2.id, { from: 'IMPLEMENTING', maxIterations: 1 }), 'invalid_max_iterations');
+    const three = await resumeAndWait(f2.id, { from: 'IMPLEMENTING', maxIterations: 3 });
+    expect(three).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3, maxIterations: 3 });
+    expect(implCalls().map((c) => c.iteration)).toEqual([1, 2, 3]);
+    expect(afterResume(f2.id)[0]!.payload).toMatchObject({ maxIterations: 3 });
+  });
+
+  it('B-020: common blockers still apply to IMPLEMENTING; note is validated', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } }, gates: { stages: { g1: G1_OK } } });
+    const noBaseline = await h.run();
+    await expectCode(() => h.orchestrator.resume(noBaseline.id, { from: 'IMPLEMENTING' }), 'no_baseline');
+    h.close();
+
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateFail('integrity', 'test deleted')]] } } });
+    const integ = await h.run({ maxIterations: 1 });
+    await expectCode(() => h.orchestrator.resume(integ.id, { from: 'IMPLEMENTING' }), 'integrity_failed');
+    h.close();
+
+    h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } } });
+    const t = await h.run();
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING', note: 'x'.repeat(MAX_RESUME_NOTE_CHARS + 1) }), 'invalid_note');
+    rmSync(t.worktreePath!, { recursive: true, force: true });
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING' }), 'no_worktree');
+    expect(h.audit.list({ taskId: t.id }).some((e) => e.type === 'task_resumed')).toBe(false);
+  });
+
+  it('B-020: integrity env_error (unverified) only allows IMPLEMENTING; a blank note is ignored', async () => {
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateEnvError('integrity')], [gateEnvError('integrity')], [gateEnvError('integrity')], [gatePass('integrity')]] } } });
+    const env = await h.run();
+    expect(env.endReason).toBe('gate_env_error');
+    expect(h.orchestrator.resumeCheck(env.id, 'REVIEWING')).toBe('integrity_unverified');
+    const task = await resumeAndWait(env.id, { from: 'IMPLEMENTING', note: '   ' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(afterResume(env.id)[0]!.payload).not.toHaveProperty('note');
+    expect(implCalls().at(-1)!.prompt).not.toContain('User guidance');
   });
 });
 

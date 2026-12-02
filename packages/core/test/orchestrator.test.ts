@@ -1487,17 +1487,18 @@ describe('Orchestrator — scheduler limits (B-026)', () => {
   });
 
   it('time spent waiting for a provider slot does not count toward the agent turn timeout (D-18)', async () => {
-    // Every turn takes ~150 ms (< 200 ms timeout); the second task waits ~150 ms for the slot before each turn.
+    // Every turn takes ~100 ms (< 190 ms timeout, ~90 ms margin for a loaded test machine); the second task waits ~100 ms
+    // for the slot before each turn, so wait + turn (~200 ms) would exceed the timeout if the wait were counted.
     h = createHarness({
       provider: {
         id: 'claude',
         phases: {
-          plan: { finalText: '1. do it', delayMs: 150 },
-          implement: { files: { 'src/a.ts': 'export const a = 1;\n' }, finalText: 'done', delayMs: 75 },
-          review: { finalText: reviewJson('pass'), delayMs: 150 },
+          plan: { finalText: '1. do it', delayMs: 100 },
+          implement: { files: { 'src/a.ts': 'export const a = 1;\n' }, finalText: 'done', delayMs: 50 },
+          review: { finalText: reviewJson('pass'), delayMs: 100 },
         },
       },
-      config: { maxParallel: 2, agentTimeoutMs: 200, providerConcurrency: { claude: 1 } },
+      config: { maxParallel: 2, agentTimeoutMs: 190, providerConcurrency: { claude: 1 } },
     });
     const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
     const b = h.orchestrator.createTask({ projectId: project('b').id, description: 'b' });

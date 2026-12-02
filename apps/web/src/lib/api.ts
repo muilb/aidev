@@ -67,6 +67,6 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: { defaultMaxIterations: number; denylist: string[] }) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
   authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
 };

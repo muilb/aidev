@@ -290,6 +290,29 @@ describe('server (fake mode)', () => {
     expect((await app.inject({ method: 'GET', url: '/api/meta', headers: { origin: 'https://evil.example' } })).statusCode).toBe(200);
   });
 
+  it('agent defaults: round-trip, trimming, empty = unset, validation (B-002)', async () => {
+    const s0 = await getJson('/api/settings');
+    expect(s0.defaultImplementer).toEqual({ provider: 'claude' });
+    expect(s0.defaultReviewer).toEqual({ provider: 'codex' });
+    const put = async (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+    const r = await put({ defaultReviewer: { provider: 'codex', model: ' gpt-5-codex ', effort: 'high' }, defaultImplementer: { provider: 'claude', model: 'claude-opus-4-1', effort: 'xhigh' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ defaultReviewer: { provider: 'codex', model: 'gpt-5-codex', effort: 'high' }, defaultImplementer: { provider: 'claude', model: 'claude-opus-4-1', effort: 'xhigh' } });
+    expect((await getJson('/api/settings')).defaultReviewer).toEqual({ provider: 'codex', model: 'gpt-5-codex', effort: 'high' });
+    expect(ctx.settings.get().defaultMaxIterations).toBe(5);
+    // empty strings clear model/effort
+    const cleared = await put({ defaultReviewer: { provider: 'codex', model: '', effort: '  ' } });
+    expect(cleared.json().defaultReviewer).toEqual({ provider: 'codex' });
+    // validation
+    expect((await put({ defaultReviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: 'codex' })).statusCode).toBe(400);
+    expect((await put({ defaultImplementer: { provider: 'claude', effort: 'ultra' } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: { provider: 'codex', effort: 'ultra' } })).statusCode).toBe(200);
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 'a b' } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 'x'.repeat(201) } })).statusCode).toBe(400);
+    expect((await put({ defaultReviewer: { provider: 'codex', model: 5 } })).statusCode).toBe(400);
+  });
+
   it('settings round-trip and validation; API keys are presence only', async () => {
     const s0 = await getJson('/api/settings');
     expect(s0).toMatchObject({ defaultMaxIterations: 5, denylist: [] });

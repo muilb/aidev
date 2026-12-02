@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import { taskToFormValues, fromParam } from './cloneTask';
+import { cloneRoute, errorHint, extractModelName } from './format';
+
+const REAL = 'model: codex: Project `proj_TEST` does not have access to model `gpt-5.4`';
+
+describe('errorHint', () => {
+  it('model: prefix gives a model hint with the model name and both actions', () => {
+    const h = errorHint(REAL, { taskId: 't1' });
+    expect(h).toMatchObject({ kind: 'model', model: 'gpt-5.4', link: '/settings' });
+    expect(h!.text).toContain('gpt-5.4');
+    expect(h!.actions).toEqual([
+      { kind: 'settings', label: 'Open Settings', to: '/settings' },
+      { kind: 'clone', label: 'New session with same settings', to: '/new?from=t1' },
+    ]);
+  });
+  it('end_reason model_unavailable is enough, even without the prefix or a model name', () => {
+    expect(errorHint('something odd', { endReason: 'model_unavailable', taskId: 't2' })).toMatchObject({ kind: 'model' });
+    expect(errorHint('', { endReason: 'model_unavailable' })?.model).toBeUndefined();
+    expect(errorHint('something odd', { endReason: 'agent_error' })).toBeUndefined();
+  });
+  it('no clone action without a task id (timeline lines)', () => {
+    expect(errorHint(REAL)!.actions.map((a) => a.kind)).toEqual(['settings']);
+  });
+  it('quota and auth hints keep working', () => {
+    expect(errorHint('quota: usage limit reached', { taskId: 't3' })).toMatchObject({ kind: 'quota', actions: [{ kind: 'clone', to: '/new?from=t3' }] });
+    expect(errorHint('quota: usage limit reached')!.actions).toEqual([]);
+    expect(errorHint('auth: not logged in', { taskId: 't3' })).toMatchObject({ kind: 'auth', link: '/settings' });
+    expect(errorHint('auth: x')!.actions.map((a) => a.kind)).toEqual(['settings']);
+  });
+  it('unrelated or empty messages give nothing', () => {
+    expect(errorHint('something else')).toBeUndefined();
+    expect(errorHint(null)).toBeUndefined();
+    expect(errorHint(undefined, { taskId: 'x' })).toBeUndefined();
+  });
+  it('extractModelName handles both quote orders', () => {
+    expect(extractModelName('does not have access to model `gpt-5.4`')).toBe('gpt-5.4');
+    expect(extractModelName('the `foo-1` model does not exist')).toBe('foo-1');
+    expect(extractModelName('no name here')).toBeUndefined();
+  });
+  it('cloneRoute encodes the id', () => {
+    expect(cloneRoute('a b')).toBe('/new?from=a%20b');
+  });
+});
+
+describe('cloneTask', () => {
+  it('copies what the user chose, not resolved values', () => {
+    expect(taskToFormValues({ projectId: 'p', skill: null, description: 'd', approvePlan: true, approvePR: false, maxIterations: null })).toEqual({
+      projectId: 'p', skill: 'auto', description: 'd', approvePlan: true, approvePR: false, maxIterations: '',
+    });
+    expect(taskToFormValues({ projectId: 'p', skill: 'bugfix', description: 'd', approvePlan: false, approvePR: true, maxIterations: 3 })).toMatchObject({ skill: 'bugfix', approvePR: true, maxIterations: '3' });
+  });
+  it('reads the from param', () => {
+    expect(fromParam(new URLSearchParams('from=abc'))).toBe('abc');
+    expect(fromParam(new URLSearchParams('from=%20'))).toBeUndefined();
+    expect(fromParam(new URLSearchParams(''))).toBeUndefined();
+  });
+});

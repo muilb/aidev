@@ -2,7 +2,48 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
 import { api } from '../lib/api';
+import { EFFORT_OPTIONS, PROVIDER_LABEL, reviewerProviderNote, toAgentForm, toAgentPayload, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
 import type { AuthStatus } from '../lib/types';
+
+function AgentFields({ role, form, onChange, note }: { role: 'implementer' | 'reviewer'; form: AgentForm; onChange: (f: AgentForm) => void; note?: string }) {
+  return (
+    <fieldset className="stack" data-testid={`agent-${role}`}>
+      <legend>{role === 'implementer' ? 'Default implementer' : 'Default reviewer'}</legend>
+      <div className="grid-2">
+        <label>
+          <span>Provider</span>
+          <select data-testid={`agent-${role}-provider`} value={form.provider} onChange={(e) => onChange(withProvider(form, e.target.value as ProviderId))}>
+            {(Object.keys(PROVIDER_LABEL) as ProviderId[]).map((p) => (
+              <option key={p} value={p}>
+                {PROVIDER_LABEL[p]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Effort</span>
+          <select data-testid={`agent-${role}-effort`} value={form.effort} onChange={(e) => onChange({ ...form, effort: e.target.value })}>
+            <option value="">SDK default</option>
+            {EFFORT_OPTIONS[form.provider].map((x) => (
+              <option key={x} value={x}>
+                {x}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <label>
+        <span>Model</span>
+        <input data-testid={`agent-${role}-model`} type="text" value={form.model} onChange={(e) => onChange({ ...form, model: e.target.value })} placeholder="Leave empty to let the SDK choose" spellCheck={false} className="mono" />
+      </label>
+      {note && (
+        <small className="muted" data-testid={`agent-${role}-note`}>
+          {note}
+        </small>
+      )}
+    </fieldset>
+  );
+}
 
 const AUTH_LABEL: Record<AuthStatus['status'], string> = { ok: 'Logged in', missing: 'Not logged in', unknown: 'Cannot verify' };
 
@@ -47,6 +88,8 @@ export function SettingsPage() {
   const REVIEWER_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude', fake: 'Fake (scripted)' };
   const [maxIter, setMaxIter] = useState('5');
   const [deny, setDeny] = useState('');
+  const [impl, setImpl] = useState<AgentForm>(toAgentForm(undefined, 'claude'));
+  const [rev, setRev] = useState<AgentForm>(toAgentForm(undefined, 'codex'));
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -55,6 +98,8 @@ export function SettingsPage() {
     if (settings.data) {
       setMaxIter(String(settings.data.defaultMaxIterations));
       setDeny(settings.data.denylist.join('\n'));
+      setImpl(toAgentForm(settings.data.defaultImplementer, 'claude'));
+      setRev(toAgentForm(settings.data.defaultReviewer, 'codex'));
     }
   }, [settings.data]);
 
@@ -66,6 +111,8 @@ export function SettingsPage() {
     try {
       await api.saveSettings({
         defaultMaxIterations: Number(maxIter),
+        defaultImplementer: toAgentPayload(impl),
+        defaultReviewer: toAgentPayload(rev),
         denylist: deny.split('\n').map((l) => l.trim()).filter(Boolean),
       });
       setSaved(true);
@@ -113,6 +160,12 @@ export function SettingsPage() {
 
       <h2 className="section-title">Task defaults and safety</h2>
       <form className="card stack" onSubmit={save} data-testid="settings-form">
+        <p className="hint">
+          Model and effort are passed to the agent for every new turn unless the task sets its own. Leave a field empty to let the SDK choose. Applies from the next agent turn.
+          A model is used only when the provider matches the agent that runs.
+        </p>
+        <AgentFields role="implementer" form={impl} onChange={setImpl} />
+        <AgentFields role="reviewer" form={rev} onChange={setRev} note={reviewerProviderNote(rev.provider, reviewer)} />
         <label className="narrow">
           <span>Default max iterations</span>
           <input data-testid="setting-max-iterations" type="number" min={1} max={50} value={maxIter} onChange={(e) => setMaxIter(e.target.value)} required />

@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-114**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-115**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -54,7 +54,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-016 | Web: stepper + thanh trên của Session detail | M2 | M | B-015 | done |
 | B-017 | Web: inspector (Diff / Plan / Gates / Review / Logs) | M2 | M | B-014, B-016 | done |
 | B-018 | Nền cho resume: lưu baseline gate + session id, mở state machine | M2 | M | — | done |
-| B-019 | `Orchestrator.resume` từ REVIEWING | M2 | M | B-006, B-018 | todo |
+| B-019 | `Orchestrator.resume` từ REVIEWING | M2 | M | B-006, B-018 | done |
 | B-020 | Resume từ IMPLEMENTING + `note` chèn vào prompt | M2 | S | B-019 | todo |
 | B-021 | Server: `POST /api/tasks/:id/resume`, SSE sau resume, `resumable` | M2 | S | B-019 | todo |
 | B-022 | Web: nút Resume trên thẻ lỗi + ô nhập hướng dẫn | M2 | M | B-004, B-020, B-021 | todo |

@@ -8,6 +8,7 @@ import {
   type OrchestratorDeps,
   ProjectStore,
   ScriptGateRunner,
+  ProposalStore,
   TaskDepStore,
   TaskStore,
   aidevHome,
@@ -122,6 +123,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       crossEvents: new CrossEventStore(db),
       // B-058: task dependencies (after/stack).
       taskDeps: new TaskDepStore(db),
+      // B-063: coordinator proposals; a split creates all its tasks or none.
+      proposals: new ProposalStore(db),
+      transaction: (fn) => db.transaction(fn)(),
   };
   const saved = settings.get();
   const orchestrator = new Orchestrator(deps, {

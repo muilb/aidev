@@ -119,6 +119,25 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX task_deps_depends_on ON task_deps(depends_on);
   `,
+  // 10: coordinator (B-063): a task can have a parent (a coordinator task's children) and a kind
+  // (`session` = an ordinary task, `coordinator` = proposes work, never writes). `proposals` = what a
+  // coordinator suggests; nothing runs until the user approves (status open -> approved | rejected | failed).
+  `
+  ALTER TABLE tasks ADD COLUMN parent_task_id TEXT;
+  ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'session';
+  CREATE INDEX tasks_parent ON tasks(parent_task_id);
+  CREATE TABLE proposals (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    coordinator_task_id TEXT NOT NULL,
+    kind                TEXT NOT NULL CHECK (kind IN ('split', 'depends_on', 'stack', 'handoff', 'brief')),
+    payload             TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'rejected', 'failed')),
+    decision            TEXT,
+    created_at          TEXT NOT NULL,
+    decided_at          TEXT
+  );
+  CREATE INDEX proposals_task ON proposals(coordinator_task_id, id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

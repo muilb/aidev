@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import type { CrossEvent, CrossEventStore, NewTaskInput, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
+import type { CrossEvent, CrossEventStore, NewTaskInput, Proposal, ProposalStore, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
+import { parseProposalPayload, splitOrder } from './proposals.js';
 import { OverlapDetector, closesCycle, lastCommitSha, startOrder } from './crossSession.js';
 import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
@@ -32,6 +33,10 @@ export interface OrchestratorDeps extends TaskRunnerDeps {
   crossEvents?: CrossEventStore;
   /** `task_deps` (B-058). Absent → no dependencies (addDependency throws `unsupported`). */
   taskDeps?: TaskDepStore;
+  /** `proposals` (B-063). Absent → approveProposal / rejectProposal throw `unsupported`. */
+  proposals?: ProposalStore;
+  /** Run `fn` in one DB transaction (B-063: a split creates all its tasks or none); absent → `fn` runs as is. */
+  transaction?: <T>(fn: () => T) => T;
 }
 
 export interface OrchestratorConfig {
@@ -142,6 +147,20 @@ export class ForkError extends Error {
  * is below its limit, so a task can start before older tasks of a busy project (not strict FIFO). Each run is a TaskRunner; every step is written to the audit log and emitted to
  * subscribers (one synchronous `record`, so the audit hash chain stays linear while runs interleave).
  */
+/**
+ * Thrown by Orchestrator.approveProposal / rejectProposal (B-063); `code` maps to HTTP: `not_found` 404;
+ * `not_open`, `unsupported` 409; `invalid_payload` 400 (the proposal is then marked `failed`).
+ */
+export class ProposalError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ProposalError';
+  }
+}
+
 export class Orchestrator {
   private readonly listeners = new Set<OrchestratorListener>();
   private readonly queue: string[] = [];
@@ -167,6 +186,8 @@ export class Orchestrator {
   private readonly host: TaskRunnerHost;
   /** B-058: running tasks held at a step boundary, with the check that releases each one. */
   private readonly paused = new Map<string, () => void>();
+  /** > 0 while approveProposal creates a split: no task may start before all of them exist (B-063). */
+  private kickHold = 0;
   /** B-057: fed every recorded event; absent without `deps.crossEvents`. */
   private readonly overlaps?: OverlapDetector;
 
@@ -363,6 +384,155 @@ export class Orchestrator {
       this.record({ type: 'cross_event_decided', taskId, crossEventId: id, kind: row.kind, action, taskIds: row.taskIds, ...(first ? { first } : {}) }, 'user');
     }
     return updated;
+  }
+
+  // ---------------------------------------------------------------- coordinator proposals (B-063)
+
+  /** The tasks created by (children of) a coordinator task, by seq. */
+  children(taskId: string): Task[] {
+    return this.deps.tasks.list({ parentTaskId: taskId });
+  }
+
+  private proposalStore() {
+    if (!this.deps.proposals) throw new ProposalError('unsupported', 'coordinator proposals are not enabled');
+    return this.deps.proposals;
+  }
+
+  private openProposal(id: number): Proposal {
+    const row = this.proposalStore().get(id);
+    if (!row) throw new ProposalError('not_found', `proposal not found: ${id}`);
+    if (row.status !== 'open') throw new ProposalError('not_open', `proposal ${id} is already ${row.status}`);
+    return row;
+  }
+
+  private atomic<T>(fn: () => T): T {
+    return this.deps.transaction ? this.deps.transaction(fn) : fn();
+  }
+
+  /** Record `proposal_decided` (actor `user`) on the coordinator task and on every other affected task. */
+  private recordProposalDecided(p: Proposal, action: 'approve' | 'reject' | 'fail', extra: { createdTaskIds?: string[]; reason?: string; affected?: string[] } = {}): void {
+    const body = {
+      proposalId: p.id,
+      kind: p.kind,
+      action,
+      coordinatorTaskId: p.coordinatorTaskId,
+      ...(extra.createdTaskIds ? { createdTaskIds: extra.createdTaskIds } : {}),
+      ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+    };
+    const ids = [...new Set([p.coordinatorTaskId, ...(extra.createdTaskIds ?? []), ...(extra.affected ?? [])])];
+    for (const taskId of ids) if (this.deps.tasks.get(taskId)) this.record({ type: 'proposal_decided', taskId, ...body }, 'user');
+  }
+
+  /**
+   * Approve an open proposal of a coordinator (B-063): the harness does what it says, nothing else does.
+   * - `split`: creates every part as a task of the coordinator's project (`parentTaskId` = coordinator, `after`
+   *   dependencies between the parts by key), all or none; nothing exists until it is approved.
+   * - `depends_on` / `stack`: addDependency (D-137: `stack` only for a task that has not started, else the
+   *   DependencyError `stack_started`; such an error leaves the proposal open).
+   * - `brief`: only marks it read. `handoff`: ProposalError `unsupported` (B-060), proposal stays open.
+   * The payload is whatever an agent wrote: an invalid one, or one naming missing / foreign tasks, marks the
+   * proposal `failed` and throws ProposalError `invalid_payload`.
+   */
+  approveProposal(id: number): Proposal {
+    const store = this.proposalStore();
+    const row = this.openProposal(id);
+    if (row.kind === 'handoff') throw new ProposalError('unsupported', 'handoff proposals are not supported yet (B-060)');
+    const fail = (reason: string): never => {
+      store.decide(id, 'failed', { reason });
+      this.recordProposalDecided(store.get(id)!, 'fail', { reason });
+      throw new ProposalError('invalid_payload', reason);
+    };
+    const coordinator = this.deps.tasks.get(row.coordinatorTaskId);
+    if (!coordinator) return fail(`coordinator task not found: ${row.coordinatorTaskId}`);
+    const parsed = parseProposalPayload(row.kind, row.payload);
+    if (!parsed.ok) return fail(parsed.issues.join('; '));
+    const own = (taskId: string, field: string): Task => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t) return fail(`${field}: task not found: ${taskId}`);
+      if (t.projectId !== coordinator.projectId) return fail(`${field}: task ${taskId} belongs to another project`);
+      return t;
+    };
+    const decided = (decision: unknown, extra: { createdTaskIds?: string[]; affected?: string[] } = {}): Proposal => {
+      store.decide(id, 'approved', decision);
+      const done = store.get(id)!;
+      this.recordProposalDecided(done, 'approve', extra);
+      return done;
+    };
+    const v = parsed.value;
+    switch (v.kind) {
+      case 'brief':
+        return decided({ acknowledged: true });
+      case 'depends_on': {
+        const target = own(v.payload.taskId, 'taskId');
+        own(v.payload.dependsOn, 'dependsOn');
+        return this.atomic(() => {
+          this.addDependency(target.id, { taskId: v.payload.dependsOn, kind: 'after' });
+          return decided({ taskId: target.id, dependsOn: v.payload.dependsOn, kind: 'after' }, { affected: [target.id] });
+        });
+      }
+      case 'stack': {
+        const target = own(v.payload.taskId, 'taskId');
+        own(v.payload.on, 'on');
+        return this.atomic(() => {
+          this.addDependency(target.id, { taskId: v.payload.on, kind: 'stack' });
+          return decided({ taskId: target.id, on: v.payload.on, kind: 'stack' }, { affected: [target.id] });
+        });
+      }
+      case 'split': {
+        const order = splitOrder(v.payload.tasks)!;
+        const created: string[] = [];
+        this.kickHold++;
+        try {
+          const result = this.atomic(() => {
+            const ids = new Map<string, string>();
+            for (const part of order) {
+              const task = this.createTask(
+                {
+                  projectId: coordinator.projectId,
+                  description: part.description,
+                  skill: part.skill ?? null,
+                  flow: part.flow ?? null,
+                  approvePlan: coordinator.approvePlan,
+                  approvePR: coordinator.approvePR,
+                  parentTaskId: coordinator.id,
+                },
+                { dependsOn: (part.dependsOn ?? []).map((k) => ({ taskId: ids.get(k)!, kind: 'after' as const })) },
+              );
+              created.push(task.id);
+              ids.set(part.key, task.id);
+            }
+            return decided({ createdTaskIds: created, keys: Object.fromEntries(ids) }, { createdTaskIds: created });
+          });
+          return result;
+        } catch (e) {
+          // Rolled back: the tasks are gone from the DB, so they must not start.
+          for (const taskId of created) {
+            const i = this.queue.indexOf(taskId);
+            if (i >= 0) this.queue.splice(i, 1);
+          }
+          throw e;
+        } finally {
+          this.kickHold--;
+          this.kick();
+        }
+      }
+      default:
+        return fail('unsupported proposal kind');
+    }
+  }
+
+  /** Reject an open proposal (any kind): nothing is created or changed; audited like an approval (`action: reject`). */
+  rejectProposal(id: number, reason?: string): Proposal {
+    const store = this.proposalStore();
+    const row = this.openProposal(id);
+    const why = reason?.trim() ? reason.trim() : undefined;
+    return this.atomic(() => {
+      store.decide(id, 'rejected', why !== undefined ? { reason: why } : {});
+      const done = store.get(id)!;
+      const target = (row.payload as { taskId?: unknown } | null)?.taskId;
+      this.recordProposalDecided(done, 'reject', { ...(why !== undefined ? { reason: why } : {}), affected: typeof target === 'string' ? [target] : [] });
+      return done;
+    });
   }
 
   private depStore(): TaskDepStore {
@@ -707,6 +877,7 @@ export class Orchestrator {
    * fewer than `maxPerProject` tasks (B-026). Wakes whenIdle() waiters once nothing runs; emits slots_changed.
    */
   private kick(): void {
+    if (this.kickHold > 0) return; // B-063: a split is being created; its caller kicks afterwards
     while (!this.shuttingDown && this.runners.size < this.config.maxParallel) {
       // B-058: a task waiting for a dependency stays queued without holding back the tasks behind it.
       const i = this.queue.findIndex((id) => {

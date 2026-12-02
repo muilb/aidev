@@ -1,4 +1,4 @@
-import { loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type WaitingOn } from '@aidev/core';
+import { loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
@@ -81,6 +81,8 @@ export interface TaskView extends Task {
   waitingOn: WaitingOn[];
   /** B-058: running but held at a step boundary until `waitingOn` is empty. */
   paused: boolean;
+  /** B-063: the tasks a coordinator created (its `split` approvals); empty for other tasks. */
+  children: { id: string; seq: number; state: TaskState }[];
 }
 
 /**
@@ -133,5 +135,6 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     dependsOn: orch.dependencies(task.id),
     waitingOn: orch.waitingOn(task.id),
     paused: orch.pausedTaskIds().includes(task.id),
+    children: orch.children(task.id).map((c) => ({ id: c.id, seq: c.seq, state: c.state })),
   };
 }

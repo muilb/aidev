@@ -1,0 +1,63 @@
+import { DependencyError, ProposalError, type Proposal } from '@aidev/core';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { AppContext } from './app.js';
+import { dependencyHttpError } from './deps.js';
+
+const RejectBody = z.object({ reason: z.string().max(2000).optional() }).strict();
+
+function httpError(status: number, message: string, extra?: Record<string, unknown>): Error {
+  return Object.assign(new Error(message), { statusCode: status, ...(extra ? { extra } : {}) });
+}
+
+/** A ProposalError / DependencyError as an HTTP error (the app's error handler sends `{error, code, hint?}`). */
+function call<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof DependencyError) throw dependencyHttpError(e);
+    if (e instanceof ProposalError) {
+      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_payload' ? 400 : 409;
+      throw httpError(status, e.message, { code: e.code });
+    }
+    throw e;
+  }
+}
+
+function proposalId(raw: string): number {
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id < 1) throw httpError(404, 'proposal not found', { code: 'not_found' });
+  return id;
+}
+
+/**
+ * B-063 routes (coordinator proposals; nothing is executed until the user approves):
+ * - `GET /api/tasks/:id/proposals?status=` → `{proposals: Proposal[]}` (oldest first; 404 for an unknown task);
+ * - `POST /api/proposals/:id/approve` → `{proposal, createdTasks?}`; `createdTasks` = ids of the tasks a `split` created;
+ * - `POST /api/proposals/:id/reject {reason?}` → `{proposal}`.
+ * Errors `{error, code}`: 404 not_found; 409 not_open (already decided), unsupported (`handoff`, B-060),
+ * and the DependencyError codes of a depends_on/stack that cannot apply (stack_started, already_finished...);
+ * 400 invalid_payload (the proposal is marked `failed`), cycle, bad body.
+ */
+export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): void {
+  const { orchestrator } = ctx;
+  const out = (p: Proposal) => {
+    const created = (p.decision as { createdTaskIds?: string[] } | null)?.createdTaskIds;
+    return { proposal: p, ...(p.status === 'approved' && created ? { createdTasks: created } : {}) };
+  };
+
+  app.get<{ Params: { id: string }; Querystring: { status?: string } }>('/api/tasks/:id/proposals', async (req) => {
+    if (!ctx.tasks.get(req.params.id)) throw httpError(404, 'task not found', { code: 'not_found' });
+    const status = req.query.status ? req.query.status.split(',') : [];
+    if (status.some((s) => !['open', 'approved', 'rejected', 'failed'].includes(s))) throw httpError(400, 'status must be open, approved, rejected or failed');
+    return { proposals: ctx.deps.proposals?.list({ coordinatorTaskId: req.params.id, ...(status.length ? { status: status as Proposal['status'][] } : {}) }) ?? [] };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/proposals/:id/approve', async (req) => out(call(() => orchestrator.approveProposal(proposalId(req.params.id)))));
+
+  app.post<{ Params: { id: string } }>('/api/proposals/:id/reject', async (req) => {
+    const r = RejectBody.safeParse(req.body ?? {});
+    if (!r.success) throw httpError(400, r.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    return out(call(() => orchestrator.rejectProposal(proposalId(req.params.id), r.data.reason)));
+  });
+}

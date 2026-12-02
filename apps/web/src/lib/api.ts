@@ -1,9 +1,12 @@
-import type { AuditRow, AuthStatus, Meta, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
+import type { AgentChoicePayload } from './models';
+import type { AuditRow, AuthStatus, Meta, ModelView, Project, SettingsData, SkillInfo, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Parsed JSON error body, when there was one. */
+    readonly body?: unknown,
   ) {
     super(message);
   }
@@ -26,7 +29,7 @@ async function request<T>(path: string, init?: RequestInit & { json?: unknown })
   }
   if (!res.ok) {
     const msg = (body as { error?: string } | undefined)?.error ?? (text.slice(0, 200) || res.statusText);
-    throw new ApiError(msg, res.status);
+    throw new ApiError(msg, res.status, body);
   }
   return body as T;
 }
@@ -55,6 +58,8 @@ export const api = {
     approvePlan: boolean;
     approvePR: boolean;
     maxIterations?: number | null;
+    implementer?: AgentChoicePayload;
+    reviewer?: AgentChoicePayload;
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
@@ -67,7 +72,9 @@ export const api = {
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),
-  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  saveSettings: (s: Partial<Pick<SettingsData, 'defaultMaxIterations' | 'denylist' | 'defaultImplementer' | 'defaultReviewer' | 'enabledModels'>>) => request<SettingsData>('/api/settings', { method: 'PUT', json: s }),
+  models: () => request<ModelView[]>('/api/models'),
+  checkModels: (ref?: { provider: string; model: string }) => post<{ checked: { provider: string; model: string }[]; models: ModelView[] }>('/api/models/check', ref),
   summary: (id: string) => request<TaskSummary>(`/api/tasks/${id}/summary`),
   authStatus: () => request<{ claude: AuthStatus; codex: AuthStatus }>('/api/auth-status'),
 };

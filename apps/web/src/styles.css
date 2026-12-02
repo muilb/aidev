@@ -361,3 +361,13 @@ details[open] > summary::before { content: '▼'; }
 }
 .gate-line-name { font-size: 0.85rem; }
 .tl-line .gate-chips { margin: 0; }
+
+/* models (B-011, B-012) */
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); display: inline-block; }
+.dot-ok { background: var(--ok); }
+.dot-bad { background: var(--bad); }
+.dot-idle { background: var(--idle); }
+.models-table td { vertical-align: middle; }
+.model-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn.small { padding: 3px 10px; font-size: 0.8rem; }
+@media (max-width: 720px) { .models-table { display: block; overflow-x: auto; } }

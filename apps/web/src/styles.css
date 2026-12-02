@@ -413,3 +413,35 @@ details[open] > summary::before { content: '▼'; }
   .recent, .side-nav { max-width: 100%; }
   .recent li:nth-child(n+6) { display: none; }
 }
+
+/* ---- Sessions page: needs you, filters, pipeline mini (B-030) ---- */
+.count-pill { display: inline-block; min-width: 1.3em; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--wait-bg); color: var(--wait); border: 1px solid var(--wait); font-size: 0.75rem; font-weight: 700; text-align: center; line-height: 1.4; }
+.notify-toggle { display: flex; align-items: flex-start; gap: 8px; padding: 0 10px; color: var(--muted); cursor: pointer; }
+.notify-toggle input { margin-top: 3px; }
+.notify-note { padding: 0 10px; }
+.needs-you { border-color: var(--wait); }
+.needs-you h2 { margin: 0 0 8px; font-size: 1.05rem; }
+.needs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.needs-item { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; }
+.needs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.needs-title { font-weight: 600; min-width: 0; flex: 1 1 200px; }
+.needs-body { display: flex; flex-direction: column; gap: 8px; }
+.needs-plan summary { cursor: pointer; font-size: 0.88rem; }
+.needs-plan .pre { max-height: 240px; overflow: auto; }
+.needs-comment { display: flex; flex-direction: column; gap: 4px; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.filter-bar label { display: flex; flex-direction: column; gap: 2px; }
+.pipe-mini { display: flex; gap: 2px; list-style: none; margin: 0; padding: 0; }
+.pipe-cell { font-size: 0.68rem; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); background: var(--surface); white-space: nowrap; }
+.pipe-done { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.pipe-running { color: var(--run); background: var(--run-bg); border-color: transparent; font-weight: 700; }
+.pipe-waiting { color: var(--wait); background: var(--wait-bg); border-color: transparent; font-weight: 700; }
+.pipe-failed { color: var(--bad); background: var(--bad-bg); border-color: transparent; font-weight: 700; }
+.pipe-skipped { opacity: 0.5; text-decoration: line-through; }
+.pipe-pending { opacity: 0.7; }
+.notify-toggle input { width: auto; flex: none; padding: 0; }
+@media (max-width: 720px) {
+  .notify-toggle { order: 6; flex: 1 1 100%; padding: 0; }
+  .notify-note { order: 7; flex: 1 1 100%; padding: 0; }
+}
+.notify-toggle { flex-direction: row; }

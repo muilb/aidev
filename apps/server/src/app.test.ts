@@ -680,6 +680,8 @@ describe('POST /api/tasks/:id/resume (B-021)', () => {
     const failed = (await getJson(`/api/tasks/${id}`)).task;
     expect(failed.endReason).toBe('model_unavailable');
     expect(failed.resumable).toEqual({ reviewing: null, implementing: null });
+    // B-030: `steps` in the task view (no audit read; the failed step of a FAILED task is inferred)
+    expect(failed.steps.map((s: { key: string; status: string }) => `${s.key}:${s.status}`)).toEqual(['plan:done', 'approval:skipped', 'implement:done', 'gates:done', 'review:failed', 'pr:pending']);
 
     expect((await post('/api/tasks/nope/resume', { from: 'REVIEWING' })).statusCode).toBe(404);
     expect((await post(`/api/tasks/${id}/resume`, { from: 'NOPE' })).statusCode).toBe(400);
@@ -710,6 +712,7 @@ describe('POST /api/tasks/:id/resume (B-021)', () => {
     const done = (await getJson(`/api/tasks/${id}`)).task;
     expect(done.reviewerModel).toBe('gpt-5-codex');
     expect(done.resumable).toEqual({ reviewing: 'not_resumable_state', implementing: 'not_resumable_state' });
+    expect(done.steps.every((s: { status: string }) => s.status === 'done' || s.status === 'skipped')).toBe(true);
     const again = await post(`/api/tasks/${id}/resume`, { from: 'REVIEWING' });
     expect(again.statusCode).toBe(409);
     expect(again.json().code).toBe('not_resumable_state');

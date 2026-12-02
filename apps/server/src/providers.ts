@@ -4,13 +4,24 @@
  *  - Real mode: ClaudeProvider (implementer) + CodexProvider (reviewer, read-only sandbox, D-16).
  *    The Settings denylist is passed to the Claude provider's G0 guard as `extraDenylist`;
  *    it is read at the start of every agent turn so edits apply to the next turn.
- *  - `AIDEV_REVIEWER=claude` (opt-in, D-95): Claude also reviews, in a separate read-only session,
- *    with the same Settings denylist. Default / `codex`: CodexProvider.
+ *  - Reviewer per task (B-006): `task.reviewerProvider ?? settings.defaultReviewer.provider`, where an
+ *    unsaved `defaultReviewer` falls back to `AIDEV_REVIEWER` (D-95), else `codex`. Claude reviews in a
+ *    separate read-only session with the same Settings denylist. The implementer is always Claude (Q15).
  *  - Fake mode (`AIDEV_FAKE=pass|fix-then-pass`): FakeProvider scenarios for both roles; gates,
  *    workspace, DB and audit stay real.
  */
-import { ClaudeProvider, CodexProvider, FakeProvider, fakeScenario, type AgentProvider, type AgentRunInput } from '@aidev/core';
-import type { AgentDefault, SettingsStore } from './settings.js';
+import {
+  ClaudeProvider,
+  CodexProvider,
+  FakeProvider,
+  UnsupportedProviderError,
+  fakeScenario,
+  implementerProviderError,
+  type AgentProvider,
+  type AgentRunInput,
+  type ResolveProvider,
+} from '@aidev/core';
+import { AGENT_PROVIDERS, type AgentDefault, type AgentProviderId, type SettingsStore } from './settings.js';
 
 export type AgentRole = 'implementer' | 'reviewer';
 
@@ -52,8 +63,40 @@ export interface Providers {
   implementer: AgentProvider;
   reviewer: AgentProvider;
   fakeMode: FakeMode | null;
-  /** Which real reviewer runs; null in fake mode. */
+  /** The reviewer used when a task chooses none and Settings has no saved default (AIDEV_REVIEWER); null in fake mode. */
   reviewerKind?: ReviewerKind | null;
+  /** Per-task provider choice (B-006); absent in fake mode, where both roles stay the fake scenario. */
+  resolve?: ResolveProvider;
+}
+
+/** Real providers by role and provider id. */
+export interface ProviderRegistry {
+  implementer: Partial<Record<AgentProviderId, AgentProvider>>;
+  reviewer: Partial<Record<AgentProviderId, AgentProvider>>;
+}
+
+/** The reviewer a task gets when it chooses none: saved Settings default, else AIDEV_REVIEWER, else codex (B-006). */
+export function defaultReviewerProvider(settings: SettingsStore): AgentProviderId {
+  return settings.get().defaultReviewer.provider;
+}
+
+/**
+ * Resolver for OrchestratorDeps.resolveProvider (B-006). Reviewer = task's choice ?? Settings default
+ * (see defaultReviewerProvider); implementer = task's choice ?? Settings default, and must be Claude (Q15).
+ * An id outside the registry → UnsupportedProviderError (the task ends FAILED `agent_error`).
+ */
+export function createProviderResolver(registry: ProviderRegistry, settings: SettingsStore): ResolveProvider {
+  return (role, providerId) => {
+    const s = settings.get();
+    const id = providerId ?? (role === 'reviewer' ? s.defaultReviewer.provider : s.defaultImplementer.provider);
+    if (role === 'implementer') {
+      const err = implementerProviderError(id);
+      if (err) throw new UnsupportedProviderError(role, id, err);
+    }
+    const provider = (AGENT_PROVIDERS as readonly string[]).includes(id) ? registry[role][id as AgentProviderId] : undefined;
+    if (!provider) throw new UnsupportedProviderError(role, id, `unknown ${role} provider "${id}" (expected one of: ${Object.keys(registry[role]).join(', ')})`);
+    return provider;
+  };
 }
 
 /** Builds a fresh ClaudeProvider per turn so the current denylist setting is honoured. */
@@ -117,6 +160,15 @@ export function createProviders(opts: { fakeMode: FakeMode | null; fakeDelayMs?:
   }
   const reviewerKind = opts.reviewer ?? 'codex';
   // Separate instances: the reviewer never shares state with the implementer (its own session, read-only review phase).
-  const reviewer = reviewerKind === 'claude' ? new SettingsAwareClaudeProvider(opts.settings, 'reviewer') : new SettingsAwareCodexProvider(opts.settings, 'reviewer');
-  return { implementer: new SettingsAwareClaudeProvider(opts.settings), reviewer, fakeMode: null, reviewerKind };
+  const registry: ProviderRegistry = {
+    implementer: { claude: new SettingsAwareClaudeProvider(opts.settings) },
+    reviewer: { claude: new SettingsAwareClaudeProvider(opts.settings, 'reviewer'), codex: new SettingsAwareCodexProvider(opts.settings, 'reviewer') },
+  };
+  return {
+    implementer: registry.implementer.claude!,
+    reviewer: registry.reviewer[reviewerKind]!,
+    fakeMode: null,
+    reviewerKind,
+    resolve: createProviderResolver(registry, opts.settings),
+  };
 }

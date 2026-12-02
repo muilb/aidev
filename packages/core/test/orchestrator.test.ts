@@ -3,7 +3,11 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   END_REASONS,
+  FakeProvider,
   GatesConfigError,
+  UnsupportedProviderError,
+  implementerProviderError,
+  type AgentProvider,
   fakeScenario,
   gateEnvError,
   gateFail,
@@ -682,5 +686,96 @@ describe('Orchestrator — integration review fixes', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(h.tasks.get(c.id)!.state).toBe('CREATED');
     await h.orchestrator.whenIdle();
+  });
+});
+
+describe('Orchestrator — provider per task (B-006)', () => {
+  const vendorFakes = () => ({
+    claudeImpl: new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } }),
+    claudeRev: new FakeProvider({ id: 'claude', phases: { review: PASS } }),
+    codexRev: new FakeProvider({ id: 'codex', phases: { review: PASS } }),
+  });
+
+  it('two tasks in a row with different reviewers use the right provider; audit actor = vendor (D-95)', async () => {
+    const f = vendorFakes();
+    const asked: [string, string | undefined][] = [];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      reviewer: { phases: { review: PASS } },
+      resolveProvider: (role, id) => {
+        asked.push([role, id]);
+        if (role === 'implementer') return f.claudeImpl;
+        return id === 'claude' ? f.claudeRev : f.codexRev;
+      },
+    });
+    const a = await h.run({ reviewerProvider: 'claude' });
+    const b = await h.run({ reviewerProvider: 'codex' });
+    const c = await h.run();
+    expect([a.state, b.state, c.state]).toEqual(['PR_CREATED', 'PR_CREATED', 'PR_CREATED']);
+    // Resolved once per role per run, with the task's own choice (undefined = default).
+    expect(asked).toEqual([
+      ['implementer', undefined], ['reviewer', 'claude'],
+      ['implementer', undefined], ['reviewer', 'codex'],
+      ['implementer', undefined], ['reviewer', undefined],
+    ]);
+    expect(f.claudeRev.calls.map((x) => x.phase)).toEqual(['review']);
+    expect(f.codexRev.calls.map((x) => x.phase)).toEqual(['review', 'review']);
+    expect(f.claudeImpl.calls.map((x) => x.phase)).toEqual(['plan', 'implement', 'plan', 'implement', 'plan', 'implement']);
+    // The fixed deps are not used once a resolver is given.
+    expect(h.implementer.calls).toHaveLength(0);
+    expect(h.reviewer.calls).toHaveLength(0);
+
+    const reviewActors = (taskId: string) =>
+      h.audit.list({ taskId }).filter((e) => (e.payload as { role?: string }).role === 'reviewer').map((e) => [e.actor, (e.payload as { providerId?: string }).providerId]);
+    expect(new Set(reviewActors(a.id).map((x) => x.join('/')))).toEqual(new Set(['claude/claude']));
+    expect(new Set(reviewActors(b.id).map((x) => x.join('/')))).toEqual(new Set(['codex/codex']));
+    // Claude implementer and Claude reviewer both record actor claude; role tells them apart.
+    const implActors = h.audit.list({ taskId: a.id }).filter((e) => (e.payload as { role?: string }).role === 'implementer').map((e) => e.actor);
+    expect(new Set(implActors)).toEqual(new Set(['claude']));
+    const review = ofType(h.events, 'review').filter((e) => e.taskId === a.id)[0]!;
+    expect(review.providerId).toBe('claude');
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('a review retry stays on the same resolved reviewer (resumes its own session)', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    const rev = new FakeProvider({ id: 'claude', phases: { review: [{ finalText: 'not json', sessionId: 'rev-1' }, PASS] } });
+    let n = 0;
+    h = createHarness({ resolveProvider: (role) => (n++, role === 'implementer' ? claudeImpl : rev) });
+    const task = await h.run({ reviewerProvider: 'claude' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(n).toBe(2);
+    expect(rev.calls.map((c) => c.sessionId)).toEqual([undefined, 'rev-1']);
+  });
+
+  it('implementer other than claude → FAILED agent_error with a clear message, before any prompt (Q15)', async () => {
+    expect(implementerProviderError('claude')).toBeUndefined();
+    expect(implementerProviderError(null)).toBeUndefined();
+    expect(implementerProviderError(undefined)).toBeUndefined();
+    expect(implementerProviderError('codex')).toMatch(/implementer provider "codex" is not supported: only claude can implement/);
+    let resolved = 0;
+    const p: AgentProvider = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    for (const resolveProvider of [undefined, () => (resolved++, p)]) {
+      h?.close();
+      h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } }, ...(resolveProvider ? { resolveProvider } : {}) });
+      const task = await h.run({ implementerProvider: 'codex' });
+      expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: implementerProviderError('codex') });
+      expect(h.implementer.calls).toHaveLength(0);
+      expect(h.audit.list({ taskId: task.id }).some((e) => e.type === 'agent_prompt')).toBe(false);
+    }
+    expect(resolved).toBe(0);
+  });
+
+  it('a resolver error (unknown provider) ends the task FAILED agent_error with its message', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    h = createHarness({
+      resolveProvider: (role, id) => {
+        if (role === 'implementer') return claudeImpl;
+        throw new UnsupportedProviderError(role, id ?? '', `unknown reviewer provider "${id}"`);
+      },
+    });
+    const task = await h.run({ reviewerProvider: 'copilot' });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'agent_error', endDetail: 'unknown reviewer provider "copilot"' });
+    expect(claudeImpl.calls.map((c) => c.phase)).toEqual(['plan', 'implement']);
   });
 });

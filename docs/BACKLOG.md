@@ -48,8 +48,8 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | todo |
 | B-011 | Web: màn hình Models & settings | M1 | M | B-008, B-010 | todo |
 | B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | todo |
-| B-013 | `lib/timeline.ts`: gom event thành turn | M2 | M | — | todo |
-| B-014 | Web: turn thu gọn + gate dạng chip | M2 | M | B-013 | todo |
+| B-013 | `lib/timeline.ts`: gom event thành turn | M2 | M | — | done |
+| B-014 | Web: turn thu gọn + gate dạng chip | M2 | M | B-013 | done |
 | B-015 | `GET /api/tasks/:id/summary` | M2 | M | — | todo |
 | B-016 | Web: stepper + thanh trên của Session detail | M2 | M | B-015 | todo |
 | B-017 | Web: inspector (Diff / Plan / Gates / Review / Logs) | M2 | M | B-014, B-016 | todo |
@@ -232,6 +232,7 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **File:** `apps/web/src/Timeline.tsx`, `styles.css`.
 - **Nghiệm thu:** fake mode `fix-then-pass`: trang task cao không quá ~2 màn hình khi mọi turn thu gọn; `data-testid` `agent-output`, `gate-result`, `tool-call`, `findings` vẫn tồn tại (có thể nằm trong phần mở rộng).
 - **Test:** logic đã test ở B-013; kiểm bằng fake mode.
+- **Kết quả (wave 1):** turn thu gọn + gate chip xong; fake `fix-then-pass` trang cao ~3.8 màn hình (1280×900), chưa đạt "≤ ~2 màn hình" — phần còn lại do B-017 (inspector) và thu gọn ghi chú state/info.
 
 #### B-015 — `GET /api/tasks/:id/summary` (M)
 - **Vì sao:** stepper và bảng Sessions cần dữ liệu tổng hợp, không để client tự cộng.

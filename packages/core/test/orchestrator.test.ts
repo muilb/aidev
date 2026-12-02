@@ -5,7 +5,9 @@ import {
   END_REASONS,
   FakeProvider,
   GatesConfigError,
+  InMemorySkillRegistry,
   MAX_RESUME_NOTE_CHARS,
+  Orchestrator,
   ResumeError,
   UnsupportedProviderError,
   implementerProviderError,
@@ -1223,5 +1225,180 @@ describe('Orchestrator — fork (B-023)', () => {
     h.orchestrator.stop(g.id);
     await h.orchestrator.whenIdle();
     expect(() => h.orchestrator.forkTask('missing')).toThrowError(expect.objectContaining({ code: 'not_found' }));
+  });
+});
+
+describe('Orchestrator — parallel (B-025)', () => {
+  type Phase = 'plan' | 'implement' | 'review';
+  /**
+   * FakeProvider script whose turns depend on the task (found from the worktree cwd = <root>/<taskId>):
+   * `per.get(taskId)?.[phase]` (array consumed per call, last repeats), else PLAN / IMPL / PASS.
+   */
+  function perTask(per: Map<string, Partial<Record<Phase, FakeTurn[]>>>, delayMs = 2) {
+    const counts = new Map<string, number>();
+    return {
+      delayMs,
+      script: (c: { cwd: string; phase?: string }): FakeTurn => {
+        const phase = (c.phase ?? 'plan') as Phase;
+        const id = [...per.keys()].find((k) => c.cwd.endsWith(k));
+        const list = id ? per.get(id)?.[phase] : undefined;
+        if (!list?.length) return { plan: PLAN, implement: IMPL, review: PASS }[phase];
+        const key = `${id}:${phase}`;
+        const n = counts.get(key) ?? 0;
+        counts.set(key, n + 1);
+        return list[Math.min(n, list.length - 1)]!;
+      },
+    };
+  }
+  const waitFor = (pred: (e: OrchestratorEvent) => boolean, count = 1) =>
+    new Promise<void>((res) => {
+      let seen = 0;
+      const off = h.orchestrator.subscribe((e) => {
+        if (pred(e) && ++seen >= count) {
+          off();
+          res();
+        }
+      });
+    });
+  const idx = (pred: (e: OrchestratorEvent) => boolean) => h.events.findIndex(pred);
+  const second = () => h.projects.create({ name: 'other', path: join(h.home, 'repo2') });
+
+  it('maxParallel 2: two tasks run at the same time, a third waits for a free slot; the audit chain verifies', async () => {
+    h = createHarness({ provider: { delayMs: 3, phases: { plan: PLAN, implement: IMPL, review: PASS } }, config: { maxParallel: 2 } });
+    const p2 = second();
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: p2.id, description: 'b' });
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'c' });
+    expect(h.orchestrator.runningTaskIds()).toEqual([a.id, b.id]);
+    expect(h.orchestrator.runningTaskId()).toBe(a.id);
+    expect(h.orchestrator.queuedTaskIds()).toEqual([c.id]);
+    await h.orchestrator.whenIdle();
+    for (const t of [a, b, c]) expect(h.tasks.get(t.id)!.state).toBe('PR_CREATED');
+    const start = (id: string) => idx((e) => e.type === 'task_state' && e.taskId === id && e.to === 'PLANNING');
+    const end = (id: string) => idx((e) => e.type === 'task_finished' && e.taskId === id);
+    // a and b overlap; c starts only after one of them finished.
+    expect(start(b.id)).toBeLessThan(end(a.id));
+    expect(start(a.id)).toBeLessThan(end(b.id));
+    expect(start(c.id)).toBeGreaterThan(Math.min(end(a.id), end(b.id)));
+    expect(h.audit.verify().ok).toBe(true);
+    expect(h.orchestrator.runningTaskIds()).toEqual([]);
+  });
+
+  it('stop one running task: it ends STOPPED, the other runs on to PR_CREATED', async () => {
+    const per = new Map<string, Partial<Record<Phase, FakeTurn[]>>>();
+    h = createHarness({ provider: perTask(per), config: { maxParallel: 2 } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b' });
+    per.set(a.id, { implement: [{ hang: true }] });
+    await waitFor((e) => e.type === 'agent_prompt' && e.taskId === a.id && e.phase === 'implement');
+    expect(h.orchestrator.runningTaskIds()).toContain(b.id);
+    expect(h.orchestrator.stop(a.id)).toBe(true);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(a.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(h.tasks.get(b.id)).toMatchObject({ state: 'PR_CREATED', endReason: null });
+    expect(ofType(h.events, 'task_finished').map((e) => [e.taskId, e.state]).sort()).toEqual([[a.id, 'STOPPED'], [b.id, 'PR_CREATED']].sort());
+  });
+
+  it('two tasks waiting for approval at the same time: both are listed and both can be approved', async () => {
+    h = createHarness({ provider: { delayMs: 1, phases: { plan: PLAN, implement: IMPL, review: PASS } }, config: { maxParallel: 2 } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a', approvePlan: true });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b', approvePR: true });
+    await Promise.all([waitFor((e) => e.type === 'awaiting_approval' && e.taskId === a.id), waitFor((e) => e.type === 'awaiting_approval' && e.taskId === b.id)]);
+    const pending = h.orchestrator.pendingApprovals();
+    expect([...pending].sort((x, y) => x.kind.localeCompare(y.kind))).toEqual([
+      { taskId: a.id, kind: 'plan' },
+      { taskId: b.id, kind: 'pr' },
+    ]);
+    expect(h.orchestrator.pendingApproval()).toEqual(pending[0]);
+    expect(() => h.orchestrator.approvePR(a.id)).toThrow(/not waiting/);
+    h.orchestrator.approvePR(b.id);
+    h.orchestrator.approvePlan(a.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
+    expect(h.tasks.get(b.id)!.state).toBe('PR_CREATED');
+    expect(h.orchestrator.pendingApprovals()).toEqual([]);
+  });
+
+  it('shutdown(): aborts every running task without a terminal state; a new orchestrator recovers them (D-86, D-07)', async () => {
+    h = createHarness({ provider: { phases: { plan: { hang: true } } }, config: { maxParallel: 2 } });
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b' });
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'c' });
+    await waitFor((e) => e.type === 'agent_prompt', 2);
+    await h.orchestrator.shutdown();
+    expect(h.tasks.get(a.id)!.state).toBe('PLANNING');
+    expect(h.tasks.get(b.id)!.state).toBe('PLANNING');
+    expect(h.tasks.get(c.id)!.state).toBe('CREATED');
+    expect(ofType(h.events, 'task_finished')).toHaveLength(0);
+    expect(h.gates.disposed).toBe(2);
+    expect(h.orchestrator.runningTaskIds()).toEqual([]);
+
+    const next = new Orchestrator(
+      {
+        tasks: h.tasks,
+        projects: h.projects,
+        audit: h.audit,
+        implementer: new FakeProvider({ phases: { plan: PLAN, implement: IMPL, review: PASS } }),
+        reviewer: new FakeProvider({ phases: { review: PASS } }),
+        gates: h.gates,
+        workspace: h.workspace,
+        decider: h.decider,
+        skills: new InMemorySkillRegistry([]),
+      },
+      { maxParallel: 2 },
+    );
+    expect(next.recover()).toEqual({ interrupted: [a.id, b.id], queued: [c.id] });
+    await next.whenIdle();
+    expect(h.tasks.get(a.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    expect(h.tasks.get(b.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    expect(h.tasks.get(c.id)!.state).toBe('PR_CREATED');
+    expect(h.audit.verify().ok).toBe(true);
+  });
+
+  it('shutdown() waits for the task in its PR step (D-92) while aborting the other one', async () => {
+    const per = new Map<string, Partial<Record<Phase, FakeTurn[]>>>();
+    h = createHarness({ provider: perTask(per, 0), workspace: { prDelayMs: 50 }, config: { maxParallel: 2 } });
+    const original = h.workspace.createPullRequest.bind(h.workspace);
+    let shutdown: Promise<void> | undefined;
+    h.workspace.createPullRequest = (handle, input, opts) => {
+      shutdown = h.orchestrator.shutdown();
+      return original(handle, input, opts);
+    };
+    const a = h.orchestrator.createTask({ projectId: h.project.id, description: 'a' });
+    const b = h.orchestrator.createTask({ projectId: second().id, description: 'b' });
+    per.set(b.id, { plan: [{ hang: true }] });
+    await waitFor((e) => e.type === 'task_finished' && e.taskId === a.id);
+    await shutdown;
+    expect(h.tasks.get(a.id)!.state).toBe('PR_CREATED');
+    expect(h.tasks.get(b.id)!.state).toBe('PLANNING');
+    expect(ofType(h.events, 'task_finished').map((e) => e.taskId)).toEqual([a.id]);
+    expect(h.orchestrator.runningTaskIds()).toEqual([]);
+  });
+
+  it('resume while another task is running: the resumed run takes the free slot and finishes', async () => {
+    const per = new Map<string, Partial<Record<Phase, FakeTurn[]>>>();
+    h = createHarness({ provider: perTask(per), gates: { stages: { g1: [[gatePass('integrity'), gatePass('lint')]] } }, config: { maxParallel: 2 } });
+    const init = h.gates.init.bind(h.gates);
+    h.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":"start"}' });
+    const t1 = h.orchestrator.createTask({ projectId: h.project.id, description: 'first' });
+    per.set(t1.id, { review: [{ error: 'model: codex: no access to model `x`' }, PASS] });
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t1.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+
+    const t2 = h.orchestrator.createTask({ projectId: second().id, description: 'second' });
+    per.set(t2.id, { implement: [{ hang: true }] });
+    await waitFor((e) => e.type === 'agent_prompt' && e.taskId === t2.id && e.phase === 'implement');
+    await h.orchestrator.resume(t1.id, { from: 'REVIEWING' });
+    expect(h.orchestrator.runningTaskIds()).toEqual([t2.id, t1.id]);
+    expect(h.orchestrator.resumeCheck(t1.id, 'REVIEWING')).toBe('not_resumable_state');
+    await waitFor((e) => e.type === 'task_finished' && e.taskId === t1.id);
+    expect(h.tasks.get(t1.id)).toMatchObject({ state: 'PR_CREATED', iteration: 1 });
+    await new Promise((r) => setTimeout(r, 5)); // the runner leaves the map right after task_finished
+    expect(h.orchestrator.runningTaskIds()).toEqual([t2.id]);
+    expect(h.tasks.get(t2.id)!.state).toBe('IMPLEMENTING');
+    h.orchestrator.stop(t2.id);
+    await h.orchestrator.whenIdle();
+    expect(h.tasks.get(t2.id)!.state).toBe('STOPPED');
+    expect(h.audit.verify().ok).toBe(true);
   });
 });

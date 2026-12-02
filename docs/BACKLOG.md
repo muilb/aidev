@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-110**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-111**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -45,7 +45,7 @@ Tổng: **73 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-007 | `POST /api/tasks` nhận `implementer`/`reviewer`; `TaskView` trả agent hiệu lực | M1 | S | B-002, B-006 | done |
 | B-008 | Danh mục model + `GET /api/models` + `enabledModels` | M1 | M | B-002 | done |
 | B-009 | Fake mode: `AIDEV_FAKE_UNAVAILABLE` | M1 | S | B-001, B-003 | done |
-| B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | todo |
+| B-010 | `POST /api/models/check` + cache 10 phút + 422 khi tạo task | M1 | M | B-007, B-008, B-009 | done |
 | B-011 | Web: màn hình Models & settings | M1 | M | B-008, B-010 | todo |
 | B-012 | Web: khối "Agents" ở New session | M1 | M | B-007, B-010 | todo |
 | B-013 | `lib/timeline.ts`: gom event thành turn | M2 | M | — | done |

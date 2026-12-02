@@ -95,6 +95,29 @@ export class ResumeError extends Error {
   }
 }
 
+/** Options of Orchestrator.forkTask (B-023). Agent overrides replace the whole role, like POST /api/tasks. */
+export interface ForkOptions {
+  /** Where the new worktree starts: the source's last commit with a sha (default), or the source's own base. */
+  at?: 'last_commit' | 'base';
+  description?: string;
+  implementer?: { provider: string | null; model: string | null; effort: string | null };
+  reviewer?: { provider: string | null; model: string | null; effort: string | null };
+  approvePlan?: boolean;
+  approvePR?: boolean;
+  maxIterations?: number | null;
+}
+
+/** Thrown by Orchestrator.forkTask; `code` is machine-readable (API 404/409). */
+export class ForkError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'no_commit' | 'no_base',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ForkError';
+  }
+}
+
 /** Thrown inside a run to end the task in a terminal state. */
 class TaskEnd extends Error {
   constructor(
@@ -219,9 +242,55 @@ export class Orchestrator {
       },
       'user',
     );
+    if (task.forkedFrom && task.forkPoint) {
+      this.record({ type: 'task_forked', taskId: task.id, from: task.forkedFrom, fromSeq: this.deps.tasks.get(task.forkedFrom)?.seq ?? null, sha: task.forkPoint }, 'user');
+    }
     this.queue.push(task.id);
     this.kick();
     return task;
+  }
+
+  /**
+   * Fork a task (B-023): a new task with the source's description, resolved skill, approvals, cap and raw
+   * agent selection (D-108), unless overridden. Its worktree/branch `aidev/<newId>` starts at the source's
+   * last commit with a sha (or the source's base), so the source need not be finished and is not touched.
+   * The new task runs its own PLANNING (the source plan is not reused) and captures its own gate baseline
+   * at start, i.e. against the fork point (D-103 applies per task); its PR base is the source's base branch.
+   */
+  forkTask(sourceId: string, opts: ForkOptions = {}): Task {
+    const src = this.deps.tasks.get(sourceId);
+    if (!src) throw new ForkError('not_found', `task not found: ${sourceId}`);
+    let sha: string | undefined;
+    if ((opts.at ?? 'last_commit') === 'base') {
+      sha = src.baseRef ?? undefined;
+      if (!sha) throw new ForkError('no_base', 'the task has not created its worktree yet, so it has no base to fork from');
+    } else {
+      sha = this.deps.audit
+        .list({ taskId: sourceId })
+        .filter((e) => e.type === 'commit')
+        .map((e) => (e.payload as { sha: string | null }).sha)
+        .filter((s): s is string => !!s)
+        .at(-1);
+      if (!sha) throw new ForkError('no_commit', 'the task has no commit yet; fork from its base instead');
+    }
+    const impl = opts.implementer ?? { provider: src.implementerProvider, model: src.implementerModel, effort: src.implementerEffort };
+    const rev = opts.reviewer ?? { provider: src.reviewerProvider, model: src.reviewerModel, effort: src.reviewerEffort };
+    return this.createTask({
+      projectId: src.projectId,
+      description: opts.description?.trim() || src.description,
+      skill: src.resolvedSkill ?? src.skill,
+      approvePlan: opts.approvePlan ?? src.approvePlan,
+      approvePR: opts.approvePR ?? src.approvePR,
+      maxIterations: opts.maxIterations !== undefined ? opts.maxIterations : src.maxIterations,
+      implementerProvider: impl.provider,
+      implementerModel: impl.model,
+      implementerEffort: impl.effort,
+      reviewerProvider: rev.provider,
+      reviewerModel: rev.model,
+      reviewerEffort: rev.effort,
+      forkedFrom: src.id,
+      forkPoint: sha,
+    });
   }
 
   /**
@@ -318,6 +387,12 @@ export class Orchestrator {
       baseRef: task.baseRef,
       ...(created?.baseBranch ? { baseBranch: created.baseBranch } : {}),
     };
+  }
+
+  /** `{baseBranch}` of a task's `workspace_created` event, or `{}`. */
+  private baseBranchOf(taskId: string): { baseBranch?: string } {
+    const created = this.deps.audit.list({ taskId }).find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
+    return created?.baseBranch ? { baseBranch: created.baseBranch } : {};
   }
 
   /** The vendor of the task's last reviewer turn (audit `providerId`), if any. */
@@ -582,7 +657,11 @@ export class Orchestrator {
     const project = deps.projects.get(task.projectId);
     if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${task.projectId}`);
     const signal = ctx.stop.signal;
-    const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path }, { signal }));
+    // A fork starts from its fork point and keeps the source's PR base branch (B-023, Q13b); the gate baseline below is
+    // captured on this worktree, i.e. integrity is measured against the fork point, not the source's base (D-103).
+    const source = task.forkedFrom && task.forkPoint ? deps.tasks.get(task.forkedFrom) : undefined;
+    const forkBase = source ? { baseRef: task.forkPoint!, ...this.baseBranchOf(source.id) } : {};
+    const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path, ...forkBase }, { signal }));
     ctx.handle = handle;
     deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd, baseRef: handle.baseRef });
     this.record(
@@ -616,7 +695,7 @@ export class Orchestrator {
     let feedback: string | undefined;
     for (;;) {
       if (ctx.state !== 'PLANNING') this.transition(ctx, 'PLANNING');
-      plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: task.description, skill: ctx.skill, feedback }))).finalText.trim();
+      plan = (await this.runAgent(ctx, 'implementer', 'plan', planPrompt({ task: source ? `${forkNote(source.seq, task.forkPoint!)}\n\n${task.description}` : task.description, skill: ctx.skill, feedback }))).finalText.trim();
       deps.tasks.update(task.id, { plan });
       this.transition(ctx, 'G_PLAN');
       const planResults = await this.runGateStage(ctx, gates, 'plan', { plan });
@@ -1212,4 +1291,9 @@ function agentChoice(
   effort: string | null,
 ): Partial<Record<'implementer' | 'reviewer', { provider: string | null; model: string | null; effort: string | null }>> {
   return provider || model || effort ? { [role]: { provider, model, effort } } : {};
+}
+
+/** Plan-prompt preamble of a forked task (B-023). */
+function forkNote(seq: number, sha: string): string {
+  return `Note: this task was forked from #${seq} at ${sha.slice(0, 12)}. The worktree already contains the changes committed up to that point; build on them and plan only the remaining work.`;
 }

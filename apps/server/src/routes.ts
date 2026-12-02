@@ -1,4 +1,4 @@
-import { GateSelfTestError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -43,6 +43,15 @@ const ResumeBody = z.object({
   from: z.enum(['REVIEWING', 'IMPLEMENTING']),
   note: z.string().max(20000).nullish(),
   reviewer: z.record(z.string(), z.unknown()).nullish(),
+  maxIterations: z.number().int().min(1).max(50).nullish(),
+});
+const ForkBody = z.object({
+  at: z.enum(['last_commit', 'base']).optional(),
+  description: z.string().trim().min(1).max(20000).optional(),
+  implementer: z.record(z.string(), z.unknown()).nullish(),
+  reviewer: z.record(z.string(), z.unknown()).nullish(),
+  approvePlan: z.boolean().optional(),
+  approvePR: z.boolean().optional(),
   maxIterations: z.number().int().min(1).max(50).nullish(),
 });
 /** ResumeError codes that are the caller's input, not the task's state. */
@@ -97,7 +106,7 @@ function parseTaskAgent(v: Record<string, unknown> | null | undefined, field: 'i
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { orchestrator, projects, tasks, audit, skills, settings, db, modelCheck } = ctx;
 
-  const agentCtx = { settings, env: ctx.env };
+  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq };
   const getTask = (id: string) => {
     const t = tasks.get(id);
     if (!t) throw new HttpError(404, 'task not found');
@@ -214,6 +223,35 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
     void reply.code(201);
     return { task: await view(task.id), warnings };
+  });
+
+  /**
+   * B-023: fork a task. Body `{at?: 'last_commit'|'base', description?, implementer?, reviewer?, approvePlan?, approvePR?, maxIterations?}`;
+   * what is not given is copied from the source (agents raw, D-108). 201 `{task}`; 404 unknown task, 400 bad body/agent,
+   * 422 model cached `unavailable` (D-110), 409 `{error, code: no_commit|no_base}`. The source task is not touched.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/fork', async (req, reply) => {
+    const src = getTask(req.params.id);
+    const body = parseBody(ForkBody, req.body);
+    const opts: ForkOptions = { at: body.at };
+    if (body.description) opts.description = body.description;
+    if (body.approvePlan !== undefined) opts.approvePlan = body.approvePlan;
+    if (body.approvePR !== undefined) opts.approvePR = body.approvePR;
+    if (body.maxIterations !== undefined) opts.maxIterations = body.maxIterations ?? null;
+    if (body.implementer) opts.implementer = parseTaskAgent(body.implementer, 'implementer', 'claude');
+    if (body.reviewer) opts.reviewer = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
+    const impl = opts.implementer ?? { provider: src.implementerProvider, model: src.implementerModel, effort: src.implementerEffort };
+    const rev = opts.reviewer ?? { provider: src.reviewerProvider, model: src.reviewerModel, effort: src.reviewerEffort };
+    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort });
+    if (blocked) return reply.code(422).send(blocked);
+    try {
+      const task = orchestrator.forkTask(src.id, opts);
+      void reply.code(201);
+      return { task: await view(task.id) };
+    } catch (e) {
+      if (!(e instanceof ForkError)) throw e;
+      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code });
+    }
   });
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));

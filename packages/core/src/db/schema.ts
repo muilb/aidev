@@ -76,6 +76,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
   ALTER TABLE tasks ADD COLUMN base_ref TEXT;
   `,
+  // 5: fork (B-023): the task this one was forked from and the commit its worktree started from.
+  `
+  ALTER TABLE tasks ADD COLUMN forked_from TEXT;
+  ALTER TABLE tasks ADD COLUMN fork_point TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

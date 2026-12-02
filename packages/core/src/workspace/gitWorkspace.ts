@@ -42,7 +42,7 @@ export class GitWorkspace implements Workspace {
     this.identity = options.fallbackIdentity ?? { name: 'aidev', email: 'aidev@localhost' };
   }
 
-  async create(input: { taskId: string; repoPath: string; baseRef?: string }, opts: WorkspaceCallOptions = {}): Promise<WorkspaceHandle> {
+  async create(input: { taskId: string; repoPath: string; baseRef?: string; baseBranch?: string }, opts: WorkspaceCallOptions = {}): Promise<WorkspaceHandle> {
     const { signal } = opts;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(input.taskId)) throw new Error(`invalid task id: ${input.taskId}`);
     const branch = `aidev/${input.taskId}`;
@@ -75,7 +75,9 @@ export class GitWorkspace implements Workspace {
     if (existsSync(cwd)) throw new Error(`worktree path already exists: ${cwd}`);
     // D-90: the PR base is the branch the work started from (explicit base if it names a branch, else HEAD's branch).
     let baseBranch: string | undefined;
-    if (input.baseRef && (await exec('git', ['show-ref', '--verify', '--quiet', `refs/heads/${input.baseRef}`], input.repoPath, { signal })).code === 0) {
+    if (input.baseBranch) {
+      baseBranch = input.baseBranch; // a fork keeps its source task's PR base (B-023, Q13b)
+    } else if (input.baseRef && (await exec('git', ['show-ref', '--verify', '--quiet', `refs/heads/${input.baseRef}`], input.repoPath, { signal })).code === 0) {
       baseBranch = input.baseRef;
     } else if (!input.baseRef) {
       const r = await exec('git', ['symbolic-ref', '-q', '--short', 'HEAD'], input.repoPath, { signal });

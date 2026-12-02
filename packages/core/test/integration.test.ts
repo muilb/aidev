@@ -359,3 +359,65 @@ loop: { max_iterations: 2 }
     expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
   });
 });
+
+describe('integration: fork (B-023)', () => {
+  const yaml = `gates:
+  quick: [{ name: extra, run: "node gates/extra.mjs", timeout: 30 }]
+`;
+  const forkEnv = () =>
+    setup(yaml, { phases: { plan: PLAN, implement: [{ files: { 'hello.txt': 'hello\n' } }, { files: { 'second.txt': 'two\n' } }, { files: { 'third.txt': 'three\n' } }], review: PASS } });
+
+  it('forks from the last commit: worktree has the source changes, the diff is only the new ones, PR base = the source base branch, source untouched', async () => {
+    const env = forkEnv();
+    const a = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello', approvePR: false });
+    await env.orchestrator.whenIdle();
+    const srcBefore = env.tasks.get(a.id)!;
+    expect(srcBefore.state).toBe('PR_CREATED');
+    const aSha = sh(env.repo, 'rev-parse', `aidev/${a.id}`);
+
+    const f = env.orchestrator.forkTask(a.id, { description: 'Add second' });
+    await env.orchestrator.whenIdle();
+    const fork = env.tasks.get(f.id)!;
+    expect(fork).toMatchObject({ state: 'PR_CREATED', forkedFrom: a.id, forkPoint: aSha, baseRef: aSha, description: 'Add second' });
+    expect(fork.branch).toBe(`aidev/${f.id}`);
+    // The worktree started from the source's commit; only the new file counts in the fork's diff.
+    expect(sh(env.repo, 'show', `aidev/${f.id}:hello.txt`)).toBe('hello');
+    expect(sh(env.repo, 'diff', '--name-only', `${aSha}..aidev/${f.id}`)).toBe('second.txt');
+    // Q13b: the PR base is the source's base branch (main), not aidev/<A>.
+    const created = ofType(env.events, 'workspace_created').filter((e) => e.taskId === f.id)[0]!;
+    expect(created).toMatchObject({ baseRef: aSha, baseBranch: 'main' });
+    expect(ofType(env.events, 'pr_created').find((e) => e.taskId === f.id)).toBeTruthy();
+    // Event on the new task, plan prompt mentions the fork, a fresh baseline was captured at the fork point.
+    expect(ofType(env.events, 'task_forked')).toEqual([expect.objectContaining({ taskId: f.id, from: a.id, fromSeq: srcBefore.seq, sha: aSha })]);
+    const planPrompt = ofType(env.events, 'agent_prompt').find((e) => e.taskId === f.id && e.phase === 'plan')!.prompt;
+    expect(planPrompt).toContain(`forked from #${srcBefore.seq} at ${aSha.slice(0, 12)}`);
+    expect(env.tasks.getGateBaseline(f.id)).toBeTruthy();
+    expect(env.tasks.getGateBaseline(f.id)).not.toBe(env.tasks.getGateBaseline(a.id));
+    // The source task did not change.
+    expect(env.tasks.get(a.id)).toEqual(srcBefore);
+    expect(sh(env.repo, 'rev-parse', `aidev/${a.id}`)).toBe(aSha);
+    expect(env.audit.verify().ok).toBe(true);
+  });
+
+  it('forks from the base: starts over from the source base, without its changes', async () => {
+    const env = forkEnv();
+    const a = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello', skill: null });
+    await env.orchestrator.whenIdle();
+    const f = env.orchestrator.forkTask(a.id, { at: 'base' });
+    await env.orchestrator.whenIdle();
+    const fork = env.tasks.get(f.id)!;
+    expect(fork).toMatchObject({ state: 'PR_CREATED', forkPoint: env.tasks.get(a.id)!.baseRef, description: 'Add hello' });
+    expect(sh(env.repo, 'diff', '--name-only', `${fork.baseRef}..aidev/${f.id}`)).toBe('second.txt');
+    expect(sh(env.repo, 'ls-tree', '--name-only', `aidev/${f.id}`).split('\n')).not.toContain('hello.txt');
+  });
+
+  it('unknown task → not_found; a task without commits → no_commit (base fork still works)', async () => {
+    const env = setup('gates: {}\n', { phases: { plan: PLAN, implement: { error: 'boom' }, review: PASS } });
+    expect(() => env.orchestrator.forkTask('nope')).toThrowError(expect.objectContaining({ code: 'not_found' }));
+    const a = env.orchestrator.createTask({ projectId: env.project.id, description: 'x' });
+    await env.orchestrator.whenIdle();
+    expect(() => env.orchestrator.forkTask(a.id)).toThrowError(expect.objectContaining({ code: 'no_commit' }));
+    expect(env.orchestrator.forkTask(a.id, { at: 'base' }).forkedFrom).toBe(a.id);
+    await env.orchestrator.whenIdle();
+  });
+});

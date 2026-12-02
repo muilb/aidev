@@ -62,6 +62,7 @@ export const api = {
     implementer?: AgentChoicePayload;
     reviewer?: AgentChoicePayload;
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
+  fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),

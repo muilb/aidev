@@ -44,6 +44,10 @@ export interface Task {
   implementerSessionId: string | null;
   /** Worktree base commit sha (D-46). */
   baseRef: string | null;
+  /** Id of the task this one was forked from (B-023); null for ordinary tasks. */
+  forkedFrom: string | null;
+  /** Commit sha the fork's worktree starts from (its `baseRef`); null for ordinary tasks. */
+  forkPoint: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -61,6 +65,8 @@ export interface NewTaskInput {
   reviewerProvider?: string | null;
   reviewerModel?: string | null;
   reviewerEffort?: string | null;
+  forkedFrom?: string | null;
+  forkPoint?: string | null;
 }
 
 export type TaskPatch = Partial<
@@ -106,6 +112,8 @@ interface TaskRow {
   reviewer_effort: string | null;
   implementer_session_id: string | null;
   base_ref: string | null;
+  forked_from: string | null;
+  fork_point: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -138,6 +146,8 @@ function toTask(r: TaskRow): Task {
     reviewerEffort: r.reviewer_effort,
     implementerSessionId: r.implementer_session_id,
     baseRef: r.base_ref,
+    forkedFrom: r.forked_from,
+    forkPoint: r.fork_point,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -150,7 +160,7 @@ function toTask(r: TaskRow): Task {
 const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations,
   state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
   implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-  implementer_session_id, base_ref, created_at, updated_at`;
+  implementer_session_id, base_ref, forked_from, fork_point, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -219,8 +229,8 @@ export class TaskStore {
       .prepare(
         `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
            implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-           state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+           forked_from, fork_point, state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -237,6 +247,8 @@ export class TaskStore {
         input.reviewerProvider ?? null,
         input.reviewerModel ?? null,
         input.reviewerEffort ?? null,
+        input.forkedFrom ?? null,
+        input.forkPoint ?? null,
         now,
         now,
       );

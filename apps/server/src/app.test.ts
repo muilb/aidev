@@ -683,3 +683,63 @@ describe('POST /api/tasks/:id/resume (B-021)', () => {
     expect(r.json()).toMatchObject({ code: 'not_resumable_state' });
   });
 });
+
+describe('POST /api/tasks/:id/fork (B-023)', () => {
+  let tmp: string;
+  let app: FastifyInstance;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'aidev-fork-'));
+    repo = makeRepo(join(tmp, 'repo'));
+    ({ app } = await buildApp({
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, AIDEV_FAKE_UNAVAILABLE: 'gpt-5.4' },
+      fakeMode: 'pass',
+      fakeDelayMs: 0,
+      webDist: null,
+    }));
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const post = (url: string, payload?: unknown) => app.inject({ method: 'POST', url, payload: payload as object, headers: LOCAL });
+  const getJson = async <T = any>(url: string): Promise<T> => (await app.inject({ method: 'GET', url })).json() as T;
+  const finished = (id: string) => until(async () => ['PR_CREATED', 'FAILED', 'STOPPED'].includes((await getJson(`/api/tasks/${id}`)).task.state) && (await getJson(`/api/tasks/${id}`)).task);
+
+  it('fork from last commit and from base; overrides; 404 / 400 / 422; source untouched', async () => {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const a = (await post('/api/tasks', { projectId, description: 'first', maxIterations: 3, reviewer: { provider: 'codex', model: 'gpt-5-codex' } })).json().task.id as string;
+    const src = await finished(a);
+    expect(src.state).toBe('PR_CREATED');
+    expect(src.forkedFrom).toBeNull();
+
+    const r = await post(`/api/tasks/${a}/fork`, { description: 'second', approvePlan: false });
+    expect(r.statusCode).toBe(201);
+    const t = r.json().task;
+    expect(t).toMatchObject({ description: 'second', forkedFrom: a, forkedFromSeq: src.seq, maxIterations: 3, reviewerModel: 'gpt-5-codex' });
+    expect(t.forkPoint).toMatch(/^[0-9a-f]{40}$/);
+    const done = await finished(t.id);
+    // The fake agent rewrites the same file, so a fork from the last commit has nothing new to commit (real git: see core integration test).
+    expect(done.baseRef).toBe(t.forkPoint);
+    const hist = (await getJson(`/api/tasks/${t.id}/history`)).events as { type: string; data: any }[];
+    expect(hist.find((e) => e.type === 'task_forked')!.data).toMatchObject({ from: a, sha: t.forkPoint, fromSeq: src.seq });
+    expect(hist.find((e) => e.type === 'workspace_created')!.data.baseBranch).toBe('main');
+
+    const b = await post(`/api/tasks/${a}/fork`, { at: 'base', implementer: { model: 'opus' }, maxIterations: 5 });
+    expect(b.statusCode).toBe(201);
+    expect(b.json().task).toMatchObject({ forkPoint: src.baseRef, implementerModel: 'opus', maxIterations: 5 });
+    expect((await finished(b.json().task.id)).state).toBe('PR_CREATED');
+
+    expect((await post('/api/tasks/nope/fork', {})).statusCode).toBe(404);
+    expect((await post(`/api/tasks/${a}/fork`, { at: 'middle' })).statusCode).toBe(400);
+    expect((await post(`/api/tasks/${a}/fork`, { reviewer: { provider: 'gemini' } })).statusCode).toBe(400);
+    // A model whose last check said unavailable blocks the fork (B-010, D-110).
+    expect((await post('/api/models/check', { provider: 'codex', model: 'gpt-5.4' })).statusCode).toBe(200);
+    const blocked = await post(`/api/tasks/${a}/fork`, { reviewer: { provider: 'codex', model: 'gpt-5.4' } });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ role: 'reviewer', model: 'gpt-5.4' });
+    expect((await getJson(`/api/tasks/${a}`)).task).toMatchObject({ state: 'PR_CREATED', updatedAt: src.updatedAt });
+  });
+});

@@ -725,7 +725,10 @@ export class Orchestrator {
     const provider = role === 'implementer' ? this.deps.implementer : this.deps.reviewer;
     const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
-    this.record({ type: 'agent_prompt', ...base, prompt }, actor);
+    // Per-task model/effort of this role (B-005); null → not passed, provider keeps its own default.
+    const model = (role === 'implementer' ? ctx.task.implementerModel : ctx.task.reviewerModel) ?? undefined;
+    const effort = (role === 'implementer' ? ctx.task.implementerEffort : ctx.task.reviewerEffort) ?? undefined;
+    this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}) }, actor);
 
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(new Error('agent timeout')), this.config.agentTimeoutMs);
@@ -743,7 +746,7 @@ export class Orchestrator {
     try {
       // Inside try: a synchronous throw from run() must still clear the timer and listeners.
       iterator = provider
-        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal })
+        .run({ cwd: ctx.handle!.cwd, prompt, sessionId: sessionId ?? (role === 'implementer' ? ctx.implementerSession : undefined), signal, model, effort })
         [Symbol.asyncIterator]();
       while (!done) {
         const r = await Promise.race([iterator.next(), aborted]);

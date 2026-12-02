@@ -207,6 +207,24 @@ describe('Orchestrator — other paths', () => {
     expect(reviewerEvents.length).toBeGreaterThan(0);
   });
 
+  it('per-task model/effort reach each role; agent_prompt records model; NULL → not passed (B-005)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const task = await h.run({ implementerModel: 'im', implementerEffort: 'high', reviewerModel: 'rm', reviewerEffort: 'low' });
+    expect(task.state).toBe('PR_CREATED');
+    expect(h.implementer.calls.map((c) => [c.model, c.effort])).toEqual([['im', 'high'], ['im', 'high']]);
+    expect(h.reviewer.calls.map((c) => [c.model, c.effort])).toEqual([['rm', 'low']]);
+    const prompts = h.audit.list({ taskId: task.id }).filter((e) => e.type === 'agent_prompt');
+    expect(prompts.map((e) => (e.payload as { model?: string }).model)).toEqual(['im', 'im', 'rm']);
+  });
+
+  it('task without agent settings passes no model/effort and no model in agent_prompt (B-005)', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } } });
+    const task = await h.run();
+    expect([...h.implementer.calls, ...h.reviewer.calls].every((c) => c.model === undefined && c.effort === undefined)).toBe(true);
+    const prompts = h.audit.list({ taskId: task.id }).filter((e) => e.type === 'agent_prompt');
+    expect(prompts.every((e) => !('model' in (e.payload as object)))).toBe(true);
+  });
+
   it('agent error event (e.g. quota) → FAILED', async () => {
     h = createHarness({ provider: { phases: { plan: PLAN, implement: { error: 'usage limit reached' } } } });
     const task = await h.run();

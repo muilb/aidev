@@ -6,7 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  implementPrompt,
   isValidSkillName,
+  planPrompt,
+  reviewPrompt,
   projectSkillsDir,
   serializeSkill,
   validateSkillInput,
@@ -18,6 +21,7 @@ import {
   type SkillWarning,
 } from '@aidev/core';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import type { AppContext } from './app.js';
 
 /** An error with a status code; `extra` is merged into the JSON body by the app's error handler (e.g. `issues`). */
@@ -108,6 +112,77 @@ export async function writeSkillYaml(dir: string, name: string, yaml: string, mo
     throw e;
   }
 }
+
+/** B-034: usage of one skill over the tasks that resolved to it. Counts every task; rates and rounds only use finished (terminal) ones. */
+export interface SkillStats {
+  /** Tasks whose `resolved_skill` is this skill (any state). */
+  sessions: number;
+  /** Of those, in a terminal state (PR_CREATED, STOPPED, FAILED). */
+  finished: number;
+  prCreated: number;
+  /** prCreated / finished; null when nothing finished yet. */
+  prRate: number | null;
+  /** Mean `iteration` of finished tasks; null when none. */
+  avgIterations: number | null;
+  /** Mean per task that has a `task_finished` event; every `task_finished` of the task is summed (resumed runs, D-114). Null when none. */
+  avgTokens: { input: number; output: number; total: number; tasks: number } | null;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * B-034: two aggregate queries for all skills at once (no per-skill / per-task round trips):
+ * one over `tasks`, one joining `tasks` to the `task_finished` rows of `audit_events` (payload read with json_extract;
+ * the join goes through the `audit_events_task` index, so cost grows with finished tasks, not with the whole audit log).
+ */
+export function querySkillStats(db: AppContext['db']): Map<string, SkillStats> {
+  const out = new Map<string, SkillStats>();
+  const rows = db
+    .prepare(
+      `SELECT resolved_skill AS skill,
+              COUNT(*) AS sessions,
+              SUM(CASE WHEN state IN ('PR_CREATED','STOPPED','FAILED') THEN 1 ELSE 0 END) AS finished,
+              SUM(CASE WHEN state = 'PR_CREATED' THEN 1 ELSE 0 END) AS prCreated,
+              AVG(CASE WHEN state IN ('PR_CREATED','STOPPED','FAILED') THEN iteration END) AS avgIterations
+         FROM tasks WHERE resolved_skill IS NOT NULL GROUP BY resolved_skill`,
+    )
+    .all() as { skill: string; sessions: number; finished: number; prCreated: number; avgIterations: number | null }[];
+  for (const r of rows) {
+    out.set(r.skill, {
+      sessions: r.sessions,
+      finished: r.finished,
+      prCreated: r.prCreated,
+      prRate: r.finished > 0 ? round2(r.prCreated / r.finished) : null,
+      avgIterations: r.avgIterations === null ? null : round2(r.avgIterations),
+      avgTokens: null,
+    });
+  }
+  const tok = db
+    .prepare(
+      `SELECT t.resolved_skill AS skill,
+              COUNT(DISTINCT t.id) AS tasks,
+              SUM(COALESCE(json_extract(e.payload, '$.usage.implementer.inputTokens'), 0) + COALESCE(json_extract(e.payload, '$.usage.reviewer.inputTokens'), 0)) AS input,
+              SUM(COALESCE(json_extract(e.payload, '$.usage.implementer.outputTokens'), 0) + COALESCE(json_extract(e.payload, '$.usage.reviewer.outputTokens'), 0)) AS output
+         FROM tasks t JOIN audit_events e ON e.task_id = t.id AND e.type = 'task_finished'
+        WHERE t.resolved_skill IS NOT NULL GROUP BY t.resolved_skill`,
+    )
+    .all() as { skill: string; tasks: number; input: number; output: number }[];
+  for (const r of tok) {
+    const st = out.get(r.skill);
+    if (!st || r.tasks === 0) continue;
+    const input = Math.round(r.input / r.tasks);
+    const output = Math.round(r.output / r.tasks);
+    st.avgTokens = { input, output, total: input + output, tasks: r.tasks };
+  }
+  return out;
+}
+
+const emptyStats = (): SkillStats => ({ sessions: 0, finished: 0, prCreated: 0, prRate: null, avgIterations: null, avgTokens: null });
+
+const DryRunBody = z.object({ taskDescription: z.string().trim().min(1, 'taskDescription is required').max(20000), projectId: z.string().min(1).nullish() });
+/** Stand-ins for what only exists at run time (the plan the agent writes, the diff of the round). */
+export const DRY_RUN_PLAN = '(the plan written by the agent in the plan step)';
+export const DRY_RUN_DIFF = '(the diff of the round under review)';
 
 const invalid = (issues: SkillIssue[], emptyField = 'body') =>
   new HttpError(400, 'invalid skill', { issues: issues.map((i) => ({ field: i.path || emptyField, message: i.message })) });
@@ -213,7 +288,30 @@ export function registerSkillRoutes(app: FastifyInstance, ctx: AppContext): void
   app.get<{ Querystring: { projectId?: string } }>('/api/skills', async (req) => {
     const project = projectOf(req.query.projectId || undefined);
     const { skills: list, warnings } = await skills.listWithWarnings(project?.path);
-    return { skills: list.map((s) => skillSummary(s)), warnings };
+    const stats = querySkillStats(ctx.db);
+    return { skills: list.map((s) => ({ ...skillSummary(s), stats: stats.get(s.name) ?? emptyStats() })), warnings };
+  });
+
+  // B-034: the prompts a task would send with this skill, built by the real prompt functions; no agent is called.
+  app.post<{ Params: { name: string } }>('/api/skills/:name/dry-run', async (req) => {
+    const name = checkName(req.params.name);
+    const parsed = DryRunBody.safeParse(req.body ?? {});
+    if (!parsed.success) throw invalid(parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+    const project = projectOf(parsed.data.projectId || undefined);
+    const found = await detail(name, project?.path);
+    if (!found) throw new HttpError(404, 'skill not found');
+    const { skill } = found;
+    const task = parsed.data.taskDescription;
+    return {
+      skill: { name: skill.name, source: skill.source, kind: skill.kind },
+      taskDescription: task,
+      prompts: {
+        plan: planPrompt({ task, skill }),
+        implement: implementPrompt({ task, plan: DRY_RUN_PLAN, iteration: 1, skill, findings: [] }),
+        review: reviewPrompt({ task, plan: DRY_RUN_PLAN, iteration: 1, diff: DRY_RUN_DIFF, skill }),
+      },
+      placeholders: { plan: DRY_RUN_PLAN, diff: DRY_RUN_DIFF },
+    };
   });
 
   app.get<{ Params: { name: string }; Querystring: { projectId?: string } }>('/api/skills/:name', async (req) => {

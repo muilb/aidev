@@ -686,6 +686,199 @@ describe('server (fake mode)', () => {
     expect(events.at(-1)).toEqual({ type: 'slots_changed', running: 1, max: 3, queued: 0 });
     await until(async () => (await getJson('/api/slots')).running === 0);
   });
+  describe('B-033: skills CRUD', () => {
+    const put = (url: string, payload: unknown) => app.inject({ method: 'PUT', url, payload: payload as object, headers: LOCAL });
+    const del = (url: string) => app.inject({ method: 'DELETE', url, headers: LOCAL });
+    const skillsDirOf = () => join(tmp, 'home', 'skills');
+    const registerProject = async (): Promise<string> => (await post('/api/projects', { path: repo })).json().project.id as string;
+    const body = (extra: object = {}) => ({ description: 'd', implementPrompt: 'impl\nline 2', reviewCriteria: 'rev', ...extra });
+
+    it('POST then GET return the same content; the list shows it', async () => {
+      const full = body({ whenToUse: 'w', outputFormat: 'o', maxIterations: 4, approvals: { pr: true }, agents: { reviewer: { provider: 'codex', effort: 'high' } }, tools: { writeAllow: ['docs/**'] }, extraGates: [{ name: 'lint', run: 'npm run lint' }] });
+      const r = await post('/api/skills', { name: 'my-skill', ...full });
+      expect(r.statusCode).toBe(201);
+      const got = await getJson('/api/skills/my-skill');
+      expect(got.skill).toMatchObject({ name: 'my-skill', source: 'global', kind: 'custom', ...full });
+      expect(r.json().skill).toEqual(got.skill);
+      expect(got.yaml).toContain('implementPrompt');
+      expect(got.warnings).toEqual([]);
+      expect((await getJson('/api/skills')).skills.map((s: { name: string }) => s.name)).toContain('my-skill');
+      // the file on disk is a loadable skill.yaml and no tmp file stays
+      expect(readdirSync(join(skillsDirOf(), 'my-skill'))).toEqual(['skill.yaml']);
+      // a GET result can be PUT back (name/source/kind ignored); kind draft -> draft: true
+      const back = await put('/api/skills/my-skill', { ...got.skill, kind: 'draft' });
+      expect(back.statusCode).toBe(200);
+      expect(back.json().skill.kind).toBe('draft');
+      expect(readFileSync(join(skillsDirOf(), 'my-skill', 'skill.yaml'), 'utf8')).toContain('draft: true');
+    });
+
+    it('POST/PUT accept {yaml}; a taken name is 409; yaml and fields cannot be mixed', async () => {
+      const yaml = 'description: from yaml\nimplementPrompt: i\nreviewCriteria: r\n';
+      expect((await post('/api/skills', { name: 'y1', yaml })).statusCode).toBe(201);
+      expect((await getJson('/api/skills/y1')).skill.description).toBe('from yaml');
+      const dup = await post('/api/skills', { name: 'y1', ...body() });
+      expect(dup.statusCode).toBe(409);
+      expect((await getJson('/api/skills/y1')).skill.description).toBe('from yaml');
+      expect((await put('/api/skills/y1', { yaml: yaml.replace('from yaml', 'edited') })).statusCode).toBe(200);
+      expect((await getJson('/api/skills/y1')).skill.description).toBe('edited');
+      const mixed = await post('/api/skills', { name: 'y2', yaml, description: 'x' });
+      expect(mixed.statusCode).toBe(400);
+      const syntax = await post('/api/skills', { name: 'y2', yaml: 'description: [unclosed\n' });
+      expect(syntax.statusCode).toBe(400);
+      expect(syntax.json().issues).toEqual([{ field: 'yaml', message: expect.stringContaining('invalid YAML') }]);
+      expect(existsSync(join(skillsDirOf(), 'y2'))).toBe(false);
+    });
+
+    it('PUT with a wrong schema is 400 with the field path and changes nothing', async () => {
+      await post('/api/skills', { name: 'keep', ...body() });
+      const before = readFileSync(join(skillsDirOf(), 'keep', 'skill.yaml'), 'utf8');
+      const r = await put('/api/skills/keep', body({ agents: { reviewer: { effort: 'nope' } }, maxIterations: 99, bogus: 1 }));
+      expect(r.statusCode).toBe(400);
+      const fields = (r.json().issues as { field: string; message: string }[]).map((i) => i.field).sort();
+      expect(fields).toEqual(['agents.reviewer.effort', 'bogus', 'maxIterations']);
+      expect(readFileSync(join(skillsDirOf(), 'keep', 'skill.yaml'), 'utf8')).toBe(before);
+      const missing = await put('/api/skills/keep', { description: 'd' });
+      expect((missing.json().issues as { field: string }[]).map((i) => i.field).sort()).toEqual(['implementPrompt', 'reviewCriteria']);
+      // body name differing from the URL
+      expect((await put('/api/skills/keep', { name: 'other', ...body() })).statusCode).toBe(400);
+    });
+
+    it('rejects names outside [a-z0-9-] (path traversal) with 400', async () => {
+      for (const name of ['../x', '..', 'a/b', 'A', 'a.b', '', 'x'.repeat(65)]) {
+        const r = await post('/api/skills', { name, ...body() });
+        expect(r.statusCode, name).toBe(400);
+        expect(r.json().issues[0].field).toBe('name');
+      }
+      expect((await put('/api/skills/..%2Fx', body())).statusCode).toBe(400);
+      expect((await del('/api/skills/..%2Fx')).statusCode).toBe(400);
+      expect((await app.inject({ method: 'GET', url: '/api/skills/..%2Fx' })).statusCode).toBe(400);
+      expect(existsSync(join(tmp, 'home', 'x'))).toBe(false);
+      expect((await put('/api/skills/nope', body())).statusCode).toBe(404);
+      expect((await del('/api/skills/nope')).statusCode).toBe(404);
+    });
+
+    it('a skill that only exists in the project is read-only: PUT/DELETE -> 409', async () => {
+      const projectId = await registerProject();
+      const dir = join(repo, '.aidev', 'skills', 'proj-only');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'skill.yaml'), 'description: p\nimplementPrompt: i\nreviewCriteria: r\n');
+      const put409 = await put(`/api/skills/proj-only?projectId=${projectId}`, body());
+      expect(put409.statusCode).toBe(409);
+      expect(put409.json().error).toContain('only exists in the project');
+      expect((await del(`/api/skills/proj-only?projectId=${projectId}`)).statusCode).toBe(409);
+      expect(existsSync(join(dir, 'skill.yaml'))).toBe(true);
+      // reading it works and says where it came from
+      expect((await getJson(`/api/skills/proj-only?projectId=${projectId}`)).skill).toMatchObject({ source: 'project', description: 'p' });
+      expect((await app.inject({ method: 'GET', url: '/api/skills/proj-only' })).statusCode).toBe(404);
+    });
+
+    it('a failure half way through a save leaves the old file and no tmp file', async () => {
+      await post('/api/skills', { name: 'atomic', ...body({ description: 'old' }) });
+      const file = join(skillsDirOf(), 'atomic', 'skill.yaml');
+      const before = readFileSync(file, 'utf8');
+      const { writeTemp, rename } = skillFs;
+      try {
+        // 1) the tmp file is written only partly, then the write fails
+        skillFs.writeTemp = async (path, data) => {
+          writeFileSync(path, data.slice(0, 10));
+          throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        };
+        expect((await put('/api/skills/atomic', body({ description: 'new' }))).statusCode).toBe(500);
+        expect(readFileSync(file, 'utf8')).toBe(before);
+        expect(readdirSync(join(skillsDirOf(), 'atomic'))).toEqual(['skill.yaml']);
+        skillFs.writeTemp = writeTemp;
+        // 2) the rename fails
+        skillFs.rename = async () => {
+          throw Object.assign(new Error('boom'), { code: 'EIO' });
+        };
+        expect((await put('/api/skills/atomic', body({ description: 'new' }))).statusCode).toBe(500);
+        expect(readFileSync(file, 'utf8')).toBe(before);
+        expect(readdirSync(join(skillsDirOf(), 'atomic'))).toEqual(['skill.yaml']);
+        // 3) a failed create does not leave an empty/broken skill directory
+        expect((await post('/api/skills', { name: 'fresh', ...body() })).statusCode).toBe(500);
+        expect(existsSync(join(skillsDirOf(), 'fresh'))).toBe(false);
+        // 4) EPERM (Windows overwrite) is retried
+        let calls = 0;
+        skillFs.rename = async (a, b) => {
+          if (++calls < 3) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+          return rename(a, b);
+        };
+        expect((await put('/api/skills/atomic', body({ description: 'retried' }))).statusCode).toBe(200);
+        expect(calls).toBe(3);
+        expect((await getJson('/api/skills/atomic')).skill.description).toBe('retried');
+      } finally {
+        skillFs.writeTemp = writeTemp;
+        skillFs.rename = rename;
+      }
+    });
+
+    it('DELETE removes a built-in for real and it is not seeded again (D-34, Q9a)', async () => {
+      expect((await getJson('/api/skills')).skills.find((s: { name: string }) => s.name === 'fix-bug').kind).toBe('built-in');
+      expect((await del('/api/skills/fix-bug')).statusCode).toBe(204);
+      expect(existsSync(join(skillsDirOf(), 'fix-bug'))).toBe(false);
+      expect((await getJson('/api/skills')).skills.map((s: { name: string }) => s.name)).toEqual(['implement-feature']);
+      expect(JSON.parse(readFileSync(join(skillsDirOf(), '.seeded.json'), 'utf8'))).toContain('fix-bug');
+      expect((await app.inject({ method: 'GET', url: '/api/skills/fix-bug' })).statusCode).toBe(404);
+      // editing a built-in turns it into custom
+      expect((await put('/api/skills/implement-feature', body())).json().skill.kind).toBe('custom');
+    });
+  });
+
+  describe('B-034: skill dry-run and stats', () => {
+    it('dry-run returns the final plan/implement/review prompts of the skill without running anything', async () => {
+      await post('/api/skills', { name: 'strict', description: 'd', implementPrompt: 'IMPL-RULES-X', reviewCriteria: 'REVIEW-RULES-Y', outputFormat: 'FORMAT-Z' });
+      const r = await post('/api/skills/strict/dry-run', { taskDescription: 'add a button' });
+      expect(r.statusCode).toBe(200);
+      const j = r.json();
+      expect(j.skill).toMatchObject({ name: 'strict', source: 'global', kind: 'custom' });
+      expect(j.prompts.plan).toContain('add a button');
+      expect(j.prompts.implement).toContain('IMPL-RULES-X');
+      expect(j.prompts.implement).toContain('FORMAT-Z');
+      expect(j.prompts.implement).toContain('add a button');
+      expect(j.prompts.review).toContain('REVIEW-RULES-Y');
+      expect(j.prompts.review).toContain(j.placeholders.diff);
+      expect(ctx.tasks.list({})).toHaveLength(0);
+      expect((await post('/api/skills/strict/dry-run', { taskDescription: '  ' })).statusCode).toBe(400);
+      expect((await post('/api/skills/nope/dry-run', { taskDescription: 'x' })).statusCode).toBe(404);
+      expect((await post('/api/skills/strict/dry-run', { taskDescription: 'x', projectId: 'nope' })).statusCode).toBe(404);
+      // a project skill is found with projectId
+      const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+      const dir = join(repo, '.aidev', 'skills', 'proj-s');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'skill.yaml'), 'description: p\nimplementPrompt: PROJ-IMPL\nreviewCriteria: r\n');
+      expect((await post('/api/skills/proj-s/dry-run', { taskDescription: 'x' })).statusCode).toBe(404);
+      expect((await post('/api/skills/proj-s/dry-run', { taskDescription: 'x', projectId })).json().prompts.implement).toContain('PROJ-IMPL');
+    });
+
+    it('GET /api/skills carries stats per resolved_skill (sessions, PR rate, rounds, tokens)', async () => {
+      const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+      const before = (await getJson('/api/skills')).skills as { name: string; stats: Record<string, unknown> }[];
+      expect(before.find((s) => s.name === 'fix-bug')!.stats).toEqual({ sessions: 0, finished: 0, prCreated: 0, prRate: null, avgIterations: null, avgTokens: null });
+      const ids: string[] = [];
+      for (const d of ['one', 'two']) {
+        const r = await post('/api/tasks', { projectId, description: d, skill: 'fix-bug' });
+        expect(r.statusCode).toBe(201);
+        ids.push(r.json().task.id);
+      }
+      for (const id of ids) await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+      // a third task of another skill that ends differently must not leak into fix-bug
+      const tasks = ids.map((id) => ctx.tasks.get(id)!);
+      const finished = ctx.audit.list({ taskId: ids[0] }).filter((e) => e.type === 'task_finished');
+      expect(finished.length).toBe(1);
+      const usage = (finished[0]!.payload as { usage: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }> }).usage;
+      const total = (u: typeof usage) => u.implementer.inputTokens + u.implementer.outputTokens + u.reviewer.inputTokens + u.reviewer.outputTokens;
+      const expectedTotal = Math.round(ids.reduce((n, id) => n + total((ctx.audit.list({ taskId: id }).find((e) => e.type === 'task_finished')!.payload as { usage: typeof usage }).usage), 0) / 2);
+      const stats = ((await getJson('/api/skills')).skills as { name: string; stats: any }[]).find((s) => s.name === 'fix-bug')!.stats;
+      expect(stats).toMatchObject({ sessions: 2, finished: 2, prCreated: 2, prRate: 1, avgIterations: tasks.reduce((n, t) => n + t.iteration, 0) / 2 });
+      expect(stats.avgTokens.tasks).toBe(2);
+      expect(stats.avgTokens.total).toBeGreaterThan(0);
+      expect(stats.avgTokens.total).toBe(stats.avgTokens.input + stats.avgTokens.output);
+      expect(Math.abs(stats.avgTokens.total - expectedTotal)).toBeLessThanOrEqual(1);
+      const other = ((await getJson('/api/skills')).skills as { name: string; stats: any }[]).find((s) => s.name === 'implement-feature')!.stats;
+      expect(other.sessions).toBe(0);
+    });
+  });
+
 });
 
 describe('POST /api/tasks/:id/resume (B-021)', () => {
@@ -839,143 +1032,5 @@ describe('POST /api/tasks/:id/fork (B-023)', () => {
     expect(blocked.statusCode).toBe(422);
     expect(blocked.json()).toMatchObject({ role: 'reviewer', model: 'gpt-5.4' });
     expect((await getJson(`/api/tasks/${a}`)).task).toMatchObject({ state: 'PR_CREATED', updatedAt: src.updatedAt });
-  });
-
-  describe('B-033: skills CRUD', () => {
-    const put = (url: string, payload: unknown) => app.inject({ method: 'PUT', url, payload: payload as object, headers: LOCAL });
-    const del = (url: string) => app.inject({ method: 'DELETE', url, headers: LOCAL });
-    const skillsDirOf = () => join(tmp, 'home', 'skills');
-    const registerProject = async (): Promise<string> => (await post('/api/projects', { path: repo })).json().project.id as string;
-    const body = (extra: object = {}) => ({ description: 'd', implementPrompt: 'impl\nline 2', reviewCriteria: 'rev', ...extra });
-
-    it('POST then GET return the same content; the list shows it', async () => {
-      const full = body({ whenToUse: 'w', outputFormat: 'o', maxIterations: 4, approvals: { pr: true }, agents: { reviewer: { provider: 'codex', effort: 'high' } }, tools: { writeAllow: ['docs/**'] }, extraGates: [{ name: 'lint', run: 'npm run lint' }] });
-      const r = await post('/api/skills', { name: 'my-skill', ...full });
-      expect(r.statusCode).toBe(201);
-      const got = await getJson('/api/skills/my-skill');
-      expect(got.skill).toMatchObject({ name: 'my-skill', source: 'global', kind: 'custom', ...full });
-      expect(r.json().skill).toEqual(got.skill);
-      expect(got.yaml).toContain('implementPrompt');
-      expect(got.warnings).toEqual([]);
-      expect((await getJson('/api/skills')).skills.map((s: { name: string }) => s.name)).toContain('my-skill');
-      // the file on disk is a loadable skill.yaml and no tmp file stays
-      expect(readdirSync(join(skillsDirOf(), 'my-skill'))).toEqual(['skill.yaml']);
-      // a GET result can be PUT back (name/source/kind ignored); kind draft -> draft: true
-      const back = await put('/api/skills/my-skill', { ...got.skill, kind: 'draft' });
-      expect(back.statusCode).toBe(200);
-      expect(back.json().skill.kind).toBe('draft');
-      expect(readFileSync(join(skillsDirOf(), 'my-skill', 'skill.yaml'), 'utf8')).toContain('draft: true');
-    });
-
-    it('POST/PUT accept {yaml}; a taken name is 409; yaml and fields cannot be mixed', async () => {
-      const yaml = 'description: from yaml\nimplementPrompt: i\nreviewCriteria: r\n';
-      expect((await post('/api/skills', { name: 'y1', yaml })).statusCode).toBe(201);
-      expect((await getJson('/api/skills/y1')).skill.description).toBe('from yaml');
-      const dup = await post('/api/skills', { name: 'y1', ...body() });
-      expect(dup.statusCode).toBe(409);
-      expect((await getJson('/api/skills/y1')).skill.description).toBe('from yaml');
-      expect((await put('/api/skills/y1', { yaml: yaml.replace('from yaml', 'edited') })).statusCode).toBe(200);
-      expect((await getJson('/api/skills/y1')).skill.description).toBe('edited');
-      const mixed = await post('/api/skills', { name: 'y2', yaml, description: 'x' });
-      expect(mixed.statusCode).toBe(400);
-      const syntax = await post('/api/skills', { name: 'y2', yaml: 'description: [unclosed\n' });
-      expect(syntax.statusCode).toBe(400);
-      expect(syntax.json().issues).toEqual([{ field: 'yaml', message: expect.stringContaining('invalid YAML') }]);
-      expect(existsSync(join(skillsDirOf(), 'y2'))).toBe(false);
-    });
-
-    it('PUT with a wrong schema is 400 with the field path and changes nothing', async () => {
-      await post('/api/skills', { name: 'keep', ...body() });
-      const before = readFileSync(join(skillsDirOf(), 'keep', 'skill.yaml'), 'utf8');
-      const r = await put('/api/skills/keep', body({ agents: { reviewer: { effort: 'nope' } }, maxIterations: 99, bogus: 1 }));
-      expect(r.statusCode).toBe(400);
-      const fields = (r.json().issues as { field: string; message: string }[]).map((i) => i.field).sort();
-      expect(fields).toEqual(['agents.reviewer.effort', 'bogus', 'maxIterations']);
-      expect(readFileSync(join(skillsDirOf(), 'keep', 'skill.yaml'), 'utf8')).toBe(before);
-      const missing = await put('/api/skills/keep', { description: 'd' });
-      expect((missing.json().issues as { field: string }[]).map((i) => i.field).sort()).toEqual(['implementPrompt', 'reviewCriteria']);
-      // body name differing from the URL
-      expect((await put('/api/skills/keep', { name: 'other', ...body() })).statusCode).toBe(400);
-    });
-
-    it('rejects names outside [a-z0-9-] (path traversal) with 400', async () => {
-      for (const name of ['../x', '..', 'a/b', 'A', 'a.b', '', 'x'.repeat(65)]) {
-        const r = await post('/api/skills', { name, ...body() });
-        expect(r.statusCode, name).toBe(400);
-        expect(r.json().issues[0].field).toBe('name');
-      }
-      expect((await put('/api/skills/..%2Fx', body())).statusCode).toBe(400);
-      expect((await del('/api/skills/..%2Fx')).statusCode).toBe(400);
-      expect((await app.inject({ method: 'GET', url: '/api/skills/..%2Fx' })).statusCode).toBe(400);
-      expect(existsSync(join(tmp, 'home', 'x'))).toBe(false);
-      expect((await put('/api/skills/nope', body())).statusCode).toBe(404);
-      expect((await del('/api/skills/nope')).statusCode).toBe(404);
-    });
-
-    it('a skill that only exists in the project is read-only: PUT/DELETE -> 409', async () => {
-      const projectId = await registerProject();
-      const dir = join(repo, '.aidev', 'skills', 'proj-only');
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'skill.yaml'), 'description: p\nimplementPrompt: i\nreviewCriteria: r\n');
-      const put409 = await put(`/api/skills/proj-only?projectId=${projectId}`, body());
-      expect(put409.statusCode).toBe(409);
-      expect(put409.json().error).toContain('only exists in the project');
-      expect((await del(`/api/skills/proj-only?projectId=${projectId}`)).statusCode).toBe(409);
-      expect(existsSync(join(dir, 'skill.yaml'))).toBe(true);
-      // reading it works and says where it came from
-      expect((await getJson(`/api/skills/proj-only?projectId=${projectId}`)).skill).toMatchObject({ source: 'project', description: 'p' });
-      expect((await app.inject({ method: 'GET', url: '/api/skills/proj-only' })).statusCode).toBe(404);
-    });
-
-    it('a failure half way through a save leaves the old file and no tmp file', async () => {
-      await post('/api/skills', { name: 'atomic', ...body({ description: 'old' }) });
-      const file = join(skillsDirOf(), 'atomic', 'skill.yaml');
-      const before = readFileSync(file, 'utf8');
-      const { writeTemp, rename } = skillFs;
-      try {
-        // 1) the tmp file is written only partly, then the write fails
-        skillFs.writeTemp = async (path, data) => {
-          writeFileSync(path, data.slice(0, 10));
-          throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-        };
-        expect((await put('/api/skills/atomic', body({ description: 'new' }))).statusCode).toBe(500);
-        expect(readFileSync(file, 'utf8')).toBe(before);
-        expect(readdirSync(join(skillsDirOf(), 'atomic'))).toEqual(['skill.yaml']);
-        skillFs.writeTemp = writeTemp;
-        // 2) the rename fails
-        skillFs.rename = async () => {
-          throw Object.assign(new Error('boom'), { code: 'EIO' });
-        };
-        expect((await put('/api/skills/atomic', body({ description: 'new' }))).statusCode).toBe(500);
-        expect(readFileSync(file, 'utf8')).toBe(before);
-        expect(readdirSync(join(skillsDirOf(), 'atomic'))).toEqual(['skill.yaml']);
-        // 3) a failed create does not leave an empty/broken skill directory
-        expect((await post('/api/skills', { name: 'fresh', ...body() })).statusCode).toBe(500);
-        expect(existsSync(join(skillsDirOf(), 'fresh'))).toBe(false);
-        // 4) EPERM (Windows overwrite) is retried
-        let calls = 0;
-        skillFs.rename = async (a, b) => {
-          if (++calls < 3) throw Object.assign(new Error('locked'), { code: 'EPERM' });
-          return rename(a, b);
-        };
-        expect((await put('/api/skills/atomic', body({ description: 'retried' }))).statusCode).toBe(200);
-        expect(calls).toBe(3);
-        expect((await getJson('/api/skills/atomic')).skill.description).toBe('retried');
-      } finally {
-        skillFs.writeTemp = writeTemp;
-        skillFs.rename = rename;
-      }
-    });
-
-    it('DELETE removes a built-in for real and it is not seeded again (D-34, Q9a)', async () => {
-      expect((await getJson('/api/skills')).skills.find((s: { name: string }) => s.name === 'fix-bug').kind).toBe('built-in');
-      expect((await del('/api/skills/fix-bug')).statusCode).toBe(204);
-      expect(existsSync(join(skillsDirOf(), 'fix-bug'))).toBe(false);
-      expect((await getJson('/api/skills')).skills.map((s: { name: string }) => s.name)).toEqual(['implement-feature']);
-      expect(JSON.parse(readFileSync(join(skillsDirOf(), '.seeded.json'), 'utf8'))).toContain('fix-bug');
-      expect((await app.inject({ method: 'GET', url: '/api/skills/fix-bug' })).statusCode).toBe(404);
-      // editing a built-in turns it into custom
-      expect((await put('/api/skills/implement-feature', body())).json().skill.kind).toBe('custom');
-    });
   });
 });

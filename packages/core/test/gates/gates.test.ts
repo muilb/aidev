@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   GatesConfigError,
@@ -822,5 +823,82 @@ describe('gate contract v2 review fixes (B-038)', () => {
     expect(Object.keys(metrics)).not.toContain('constructor');
     expect(Object.getPrototypeOf(metrics)).toBe(Object.prototype);
     expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+});
+
+describe('aidev_gate.py helper (B-040)', () => {
+  const pyOk = (() => {
+    try {
+      return defaultPythonResolver(process.env) !== undefined;
+    } catch {
+      return false;
+    }
+  })();
+  const GATES_PY = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'gates-py');
+  const NO_PRINT = `from aidev_gate import run, Finding
+
+def check(ctx):
+    for f in ctx.changed_files(suffix=".py"):
+        for n, line in ctx.added_lines(f):
+            if "print(" in line and "# noqa" not in line:
+                yield Finding(f, n, "minor", "print() left in code")
+
+run("no-debug-print", check)
+`;
+  const BOOM = `from aidev_gate import run
+
+def check(ctx):
+    raise RuntimeError("boom")
+
+run("boom", check)
+`;
+  const YAML = `gates:
+  quick:
+    - { name: no-debug-print, run: .aidev/gates/no_debug_print.py, runtime: python }
+    - { name: boom, run: .aidev/gates/boom.py, runtime: python }
+`;
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd }).toString().trim();
+
+  it.skipIf(!pyOk)('python gate imports aidev_gate via the runner, reads changed_files and added lines; exception → env_error', async () => {
+    const r = repo({
+      ...BASE_FILES,
+      'old.py': 'print("old")\nx = 1\n',
+      '.aidev/gates/no_debug_print.py': NO_PRINT,
+      '.aidev/gates/boom.py': BOOM,
+      '.aidev/gates.yaml': YAML,
+    });
+    r.handle.baseRef = git(r.dir, 'rev-parse', 'HEAD');
+    r.write('old.py', 'print("old")\nx = 1\ny = 2\nprint(y)\n');
+    r.write('ignored.ts', 'print(1)\n');
+    git(r.dir, 'add', '-A');
+    git(r.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'change');
+    const res = await (await session(r)).run('g1', stageInput(r));
+    const byName = Object.fromEntries(res.map((x) => [x.gate, x]));
+    expect(byName['no-debug-print']).toMatchObject({
+      status: 'fail',
+      findings: [{ file: 'old.py', line: 4, severity: 'minor', message: 'print() left in code' }],
+    });
+    expect(byName['boom']!.status).toBe('env_error');
+    expect(byName['boom']!.summary).toContain('RuntimeError: boom');
+  });
+
+  it.skipIf(!pyOk)('PYTHONPATH keeps an existing value after the helper directory', async () => {
+    const r = repo({
+      ...BASE_FILES,
+      '.aidev/gates/pp.py': `import json, os\nprint(json.dumps({"gate": "pp", "summary": os.environ["PYTHONPATH"], "findings": []}))\n`,
+    });
+    const res = await runScriptGate(
+      { name: 'pp', run: '.aidev/gates/pp.py', runtime: 'python' },
+      { cwd: r.dir, env: { ...process.env, PYTHONPATH: '/some/where' } },
+    );
+    expect(res.status).toBe('pass');
+    expect(res.summary.split(delimiter)).toEqual([GATES_PY, '/some/where']);
+  });
+
+  it.skipIf(!pyOk)('python -m unittest for the helper passes', () => {
+    const py = process.platform === 'win32' ? ['py', '-3'] : ['python3'];
+    const out = spawnSync(py[0]!, [...py.slice(1), '-m', 'unittest', '-v', 'test_aidev_gate'], { cwd: GATES_PY, encoding: 'utf8' });
+    expect(out.stderr + out.stdout).toMatch(/OK/);
+    expect(out.status).toBe(0);
   });
 });

@@ -468,6 +468,32 @@ gates:
 
 Ví dụ này đã được chạy qua loader và gate runner thật: có `TODO` → fail với finding `src/...:<dòng>`; sạch → pass; không có `src/` → `env_error` (task sẽ `FAILED` `gate_env_error` sau 3 lần chạy, nên chỉ dùng cho repo có `src/`).
 
+### Viết gate bằng Python
+
+Python là tùy chọn và chỉ dành cho gate bạn tự viết. Với `runtime: python`, aidev tự thêm thư mục `packages/core/gates-py` vào `PYTHONPATH` (đứng trước giá trị sẵn có), nên gate chỉ cần `from aidev_gate import ...`; không có gì được copy vào repo của bạn. Helper chỉ dùng thư viện chuẩn, Python >= 3.8.
+
+```python
+# .aidev/gates/no_debug_print.py
+from aidev_gate import run, Finding
+
+def check(ctx):
+    for f in ctx.changed_files(suffix=".py"):
+        for n, line in ctx.added_lines(f):          # chỉ dòng mới thêm
+            if "print(" in line and "# noqa" not in line:
+                yield Finding(f, n, "minor", "print() còn sót lại")
+
+run("no-debug-print", check)
+```
+
+```yaml
+gates:
+  quick:
+    - { name: no-debug-print, run: .aidev/gates/no_debug_print.py, runtime: python }
+```
+
+- `ctx` đọc file JSON ở `AIDEV_CONTEXT`: `changed_files(suffix=)`, `added_lines(file)` (dùng `git diff <base_ref>`; khi `base_ref` là null, như trong self-test, mọi dòng của file hiện tại đều tính là mới), cùng `ctx.task`, `ctx.plan`, `ctx.base_ref`, `ctx.worktree`.
+- `run` in JSON đúng contract và thoát với 0 (pass), 1 (có finding) hoặc 2 (exception trong `check` hoặc không đọc được ngữ cảnh: `env_error`). Có thêm `fail(name, summary, findings)` và `env_error(name, summary)` để thoát chủ động.
+
 ### Gate có sẵn
 
 | Gate | Khi nào | Kiểm tra gì |

@@ -30,7 +30,7 @@ export type OrchestratorEventBody =
   | { type: 'task_state'; taskId: string; from: TaskState; to: TaskState; iteration: number; reason?: EndReason; detail?: string }
   | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string }
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
-  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string }
+  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string }
   | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }

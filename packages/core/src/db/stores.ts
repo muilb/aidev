@@ -33,6 +33,13 @@ export interface Task {
   prUrl: string | null;
   /** 'pr' (created with gh) or 'compare' (fallback link). */
   prKind: 'pr' | 'compare' | null;
+  /** Per-task agent selection; null = use the default. Providers are stored only (B-006 uses them). */
+  implementerProvider: string | null;
+  implementerModel: string | null;
+  implementerEffort: string | null;
+  reviewerProvider: string | null;
+  reviewerModel: string | null;
+  reviewerEffort: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -44,6 +51,12 @@ export interface NewTaskInput {
   approvePlan?: boolean;
   approvePR?: boolean;
   maxIterations?: number | null;
+  implementerProvider?: string | null;
+  implementerModel?: string | null;
+  implementerEffort?: string | null;
+  reviewerProvider?: string | null;
+  reviewerModel?: string | null;
+  reviewerEffort?: string | null;
 }
 
 export type TaskPatch = Partial<
@@ -74,6 +87,12 @@ interface TaskRow {
   worktree_path: string | null;
   pr_url: string | null;
   pr_kind: string | null;
+  implementer_provider: string | null;
+  implementer_model: string | null;
+  implementer_effort: string | null;
+  reviewer_provider: string | null;
+  reviewer_model: string | null;
+  reviewer_effort: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -98,6 +117,12 @@ function toTask(r: TaskRow): Task {
     worktreePath: r.worktree_path,
     prUrl: r.pr_url,
     prKind: r.pr_kind as Task['prKind'],
+    implementerProvider: r.implementer_provider,
+    implementerModel: r.implementer_model,
+    implementerEffort: r.implementer_effort,
+    reviewerProvider: r.reviewer_provider,
+    reviewerModel: r.reviewer_model,
+    reviewerEffort: r.reviewer_effort,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -163,8 +188,9 @@ export class TaskStore {
     this.db
       .prepare(
         `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations,
+           implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
            state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -175,6 +201,12 @@ export class TaskStore {
         input.approvePlan ? 1 : 0,
         input.approvePR ? 1 : 0,
         input.maxIterations ?? null,
+        input.implementerProvider ?? null,
+        input.implementerModel ?? null,
+        input.implementerEffort ?? null,
+        input.reviewerProvider ?? null,
+        input.reviewerModel ?? null,
+        input.reviewerEffort ?? null,
         now,
         now,
       );

@@ -60,6 +60,15 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
   ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
   `,
+  // 3: per-task agent selection (provider/model/effort for each role); all NULL = use the defaults.
+  `
+  ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+  ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+  ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+  ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+  ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+  ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

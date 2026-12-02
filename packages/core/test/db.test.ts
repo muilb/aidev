@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -39,6 +40,61 @@ describe('openDatabase', () => {
     openDatabase({ path }).close();
     db = openDatabase({ path });
     expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+  });
+});
+
+describe('migration 3 (B-005)', () => {
+  it('upgrades a v2 database with data, keeping rows; new columns are NULL and round-trip', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    // Replay migrations 1 and 2 exactly as they were (user_version 2).
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, created_at, updated_at) VALUES ('t1', 1, 'p1', 'old task', 'MERGED', 't', 't');
+    `);
+    old.pragma('user_version = 2');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(3);
+    const tasks = new TaskStore(db);
+    expect(tasks.get('t1')).toMatchObject({
+      description: 'old task',
+      implementerProvider: null,
+      implementerModel: null,
+      implementerEffort: null,
+      reviewerProvider: null,
+      reviewerModel: null,
+      reviewerEffort: null,
+    });
+    const t = tasks.create({
+      projectId: 'p1',
+      description: 'new',
+      implementerProvider: 'claude',
+      implementerModel: 'im',
+      implementerEffort: 'high',
+      reviewerProvider: 'codex',
+      reviewerModel: 'rm',
+      reviewerEffort: 'low',
+    });
+    expect(tasks.get(t.id)).toMatchObject({
+      implementerProvider: 'claude',
+      implementerModel: 'im',
+      implementerEffort: 'high',
+      reviewerProvider: 'codex',
+      reviewerModel: 'rm',
+      reviewerEffort: 'low',
+    });
   });
 });
 

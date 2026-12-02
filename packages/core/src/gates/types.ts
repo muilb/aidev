@@ -106,6 +106,11 @@ export interface GateStageInput {
   /** Flow name and step id (B-051), written to the gate context as `flow` / `step`. */
   flow?: string;
   step?: string;
+  /**
+   * Files the flow's `repro` steps wrote (B-053), written to the gate context as `repro_files`. The expect gates use them
+   * as `{{changed_tests}}` instead of the test files of the whole diff.
+   */
+  reproFiles?: string[];
   /** The task description, written (redacted) to the gate context file `AIDEV_CONTEXT` (B-038). */
   description?: string;
   /** 0 for the plan stage, otherwise the current IMPLEMENTING iteration (1-based). */

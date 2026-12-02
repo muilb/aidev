@@ -7,7 +7,7 @@
  *  - Reviewer per task (B-006): `task.reviewerProvider ?? settings.defaultReviewer.provider`, where an
  *    unsaved `defaultReviewer` falls back to `AIDEV_REVIEWER` (D-95), else `codex`. Claude reviews in a
  *    separate read-only session with the same Settings denylist. The implementer is always Claude (Q15).
- *  - Fake mode (`AIDEV_FAKE=pass|fix-then-pass`): FakeProvider scenarios for both roles; gates,
+ *  - Fake mode (`AIDEV_FAKE=pass|fix-then-pass|bugfix|bugfix-retry`; the last two script the `bugfix` flow, B-053): FakeProvider scenarios for both roles; gates,
  *    workspace, DB and audit stay real.
  */
 import {
@@ -38,7 +38,7 @@ export function applyAgentDefaults(input: AgentRunInput, def: AgentDefault, prov
   return { ...input, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
 }
 
-export const FAKE_MODES = ['pass', 'fix-then-pass'] as const;
+export const FAKE_MODES = ['pass', 'fix-then-pass', 'bugfix', 'bugfix-retry'] as const;
 export type FakeMode = (typeof FAKE_MODES)[number];
 
 export function parseFakeMode(raw: string | undefined): FakeMode | null {

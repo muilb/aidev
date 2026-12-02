@@ -4,6 +4,7 @@ import {
   FLOW_STEP_KINDS,
   INTERNAL_GATE_STAGE,
   KIND_LABEL,
+  isWriteKind,
   addStep,
   changeKind,
   gateRefName,
@@ -120,7 +121,7 @@ function StepRow({ flow, index, issues, onChange }: { flow: FlowDraft; index: nu
           </select>
         </label>
       )}
-      {s.kind === 'implement' && (
+      {isWriteKind(s.kind) && (
         <div className="stack">
           <label>
             <span>Allowed write globs (comma separated, empty = unrestricted)</span>

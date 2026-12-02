@@ -27,7 +27,7 @@ export function summarizeSteps(flow: FlowDefinition): FlowStepSummary[] {
     ...(s.kind === 'gate' ? { stage: gateStepStage(s), gates: s.gates.map((g) => (typeof g === 'string' ? g : g.name)) } : {}),
     ...(s.kind === 'gate' || s.kind === 'review' ? { on_fail: onFailTarget(s) } : {}),
     ...(s.kind === 'approval' ? { point: s.point } : {}),
-    ...((s.kind === 'plan' || s.kind === 'implement' || s.kind === 'review') && s.agent ? { agent: s.agent } : {}),
+    ...((s.kind === 'plan' || s.kind === 'implement' || s.kind === 'repro' || s.kind === 'fix' || s.kind === 'review') && s.agent ? { agent: s.agent } : {}),
   }));
 }
 

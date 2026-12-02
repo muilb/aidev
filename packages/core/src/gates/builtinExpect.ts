@@ -7,7 +7,8 @@
  *    the default severity is `minor` (Q12e, D-110); `with.severity` raises it.
  *
  * Template variables (D-100), replaced in `run` and in every `args` entry: `{{changed_tests}}` (changed
- * test files that still exist, per `isTestFile`) and `{{changed_files}}` (every changed file that still
+ * test files that still exist, per `isTestFile`; in a flow with a `repro` step (B-053): the files that step wrote, from the
+ * context's `repro_files`) and `{{changed_files}}` (every changed file that still
  * exists). In a shell command each path is shell-quoted; with `runtime` node/binary/python no shell is
  * involved and an `args` entry that is exactly the variable expands to one argv element per file.
  */
@@ -73,7 +74,10 @@ export function expandTemplate(w: Pick<ExpectOptions, 'run' | 'runtime' | 'args'
 async function runExpected(w: ExpectOptions, ctx: BuiltinRunContext): Promise<{ result: RunCommandResult; timeoutSec: number; shell: boolean } | BuiltinOutcome> {
   const root = ctx.context.worktree;
   const existing = changedPaths(ctx).filter((f) => existsSync(join(root, f)));
-  const x = expandTemplate(w, { changed_tests: existing.filter(isTestFile), changed_files: existing });
+  // B-053: a flow with a `repro` step names the tests itself (the files that step wrote); otherwise the test files of the diff.
+  const reproFiles = ctx.context.repro_files?.map((f) => f.replace(/\\/g, '/'));
+  const tests = reproFiles ? reproFiles.filter((f) => existsSync(join(root, f))) : existing.filter(isTestFile);
+  const x = expandTemplate(w, { changed_tests: tests, changed_files: existing });
   if (x.emptyVar !== undefined) {
     return {
       status: 'fail',

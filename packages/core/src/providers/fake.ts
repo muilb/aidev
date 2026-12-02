@@ -212,12 +212,68 @@ export interface FakeScenarioOptions {
   writeFiles?: boolean;
 }
 
+export type FakeScenarioName = 'pass' | 'fix-then-pass' | 'bugfix' | 'bugfix-retry';
+
+/** Test written by the `bugfix` scenarios (CommonJS so it runs under `node --test` whatever the repo's module type). */
+const BUGFIX_TEST_FILE = 'test/greeting.test.cjs';
+const bugfixTest = (failing: boolean): string =>
+  failing
+    ? [
+        "const test = require('node:test');",
+        "const assert = require('node:assert');",
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "test('src/greeting.txt says hello', () => {",
+        "  assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'src', 'greeting.txt'), 'utf8'), 'hello\\n');",
+        '});',
+        '',
+      ].join('\n')
+    : ["const test = require('node:test');", "test('placeholder that does not reproduce anything', () => {});", ''].join('\n');
+
+/** `bugfix` flow turns (B-053): repro writes a failing test (`retry`: a passing one first), fix writes the file it checks. */
+function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProviderOptions {
+  const writeFiles = opts.writeFiles ?? true;
+  let repro = 0;
+  const script: FakeScriptFn = (call): FakeTurn => {
+    if (call.phase === 'review') return { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };
+    if (call.phase === 'plan') return { usage: { inputTokens: 120, outputTokens: 40 }, finalText: '1. Reproduce\n2. Fix' };
+    if (call.prompt.includes('## Reproduce the bug')) {
+      repro++;
+      const failing = !retry || repro > 1;
+      return {
+        events: [
+          { type: 'message', text: `Writing a ${failing ? 'failing' : 'passing (wrong)'} reproduction test (try ${repro})…` },
+          { type: 'tool_call', name: 'Write', input: { file_path: BUGFIX_TEST_FILE } },
+        ],
+        files: writeFiles ? { [BUGFIX_TEST_FILE]: bugfixTest(failing) } : undefined,
+        usage: { inputTokens: 300, outputTokens: 120 },
+        finalText: `Reproduction test written (try ${repro}).`,
+      };
+    }
+    return {
+      events: [
+        { type: 'message', text: 'Fixing the bug…' },
+        { type: 'tool_call', name: 'Write', input: { file_path: 'src/greeting.txt' } },
+      ],
+      files: writeFiles ? { 'src/greeting.txt': 'hello\n' } : undefined,
+      usage: { inputTokens: 300, outputTokens: 150 },
+      finalText: 'Bug fixed.',
+    };
+  };
+  return { delayMs: opts.delayMs, script };
+}
+
 /**
  * Ready-made whole-task scripts for one FakeProvider used as both implementer and reviewer:
  *  - 'pass':           plan → implement (writes a file) → review pass
  *  - 'fix-then-pass':  review fails with a major finding once, the fix round passes
+ *  - 'bugfix':         for the `bugfix` flow: repro adds a failing test (test/greeting.test.cjs), fix writes
+ *                      src/greeting.txt so it passes, review pass
+ *  - 'bugfix-retry':   like 'bugfix', but the first repro test passes (not a reproduction): must-fail sends the task
+ *                      back to repro
  */
-export function fakeScenario(name: 'pass' | 'fix-then-pass', opts: FakeScenarioOptions = {}): FakeProviderOptions {
+export function fakeScenario(name: FakeScenarioName, opts: FakeScenarioOptions = {}): FakeProviderOptions {
+  if (name === 'bugfix' || name === 'bugfix-retry') return bugfixScenario(name === 'bugfix-retry', opts);
   const writeFiles = opts.writeFiles ?? true;
   const plan: FakeTurn = {
     events: [{ type: 'message', text: 'Reading the repository…' }],

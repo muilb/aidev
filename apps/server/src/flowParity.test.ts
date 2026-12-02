@@ -15,11 +15,22 @@ const serverPaths = (f: FlowDraft, allow: boolean) => parseFlow(f, 'flow', { all
 const draftOf = async (name: string): Promise<FlowDraft> => JSON.parse(JSON.stringify({ ...(await loadFlow(name)), source: undefined, file: undefined }));
 const QUICK = await draftOf('quick');
 const DOCS = await draftOf('docs');
+const BUGFIX = await draftOf('bugfix'); // B-053: repro and fix steps
 
 const CASES: [string, FlowDraft][] = [
   ['standard', STANDARD],
   ['quick', QUICK],
   ['docs', DOCS],
+  ['bugfix', BUGFIX],
+  ['bugfix without repro (must-fail loops to nothing)', removeStep(BUGFIX, 0)],
+  ['bugfix without fix', removeStep(BUGFIX, 2)],
+  ['bugfix with repro as a gate (no write step before must-fail)', changeKind(BUGFIX, 0, 'gate')],
+  ['bugfix repro as implement', changeKind(BUGFIX, 0, 'implement')],
+  ['bugfix fix first', moveStep(moveStep(moveStep(BUGFIX, 2, -1), 1, -1), 0, 1)],
+  ['bugfix repro bad allow_write', patchStep(BUGFIX, 0, { allow_write: [] })],
+  ['bugfix fix bad allow_write', patchStep(BUGFIX, 2, { allow_write: [''] })],
+  ['bugfix on_fail from checks to must-fail', patchStep(BUGFIX, 3, { on_fail: 'must-fail' })],
+  ['bugfix plan after repro', addStep(BUGFIX, 'plan', 1)],
   ['review without verdict', removeStep(STANDARD, 7)],
   ['review without verdict, quick', patchStep(QUICK, QUICK.steps.findIndex((s) => s.kind === 'gate' && s.gates?.includes('verdict')), { gates: ['diff-size'] })],
   ['verdict only after the next implement step', addStep(removeStep(STANDARD, 7), 'implement', 8)],

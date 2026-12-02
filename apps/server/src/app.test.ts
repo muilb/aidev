@@ -266,10 +266,10 @@ describe('server (fake mode)', () => {
       writeFlow('mine', `name: mine\ndescription: project flow\nsteps:\n${OVERRIDE.steps.map((x) => `  - ${JSON.stringify(x)}`).join('\n')}\n`);
       writeFlow('broken', BROKEN);
       const plain = await getJson('/api/flows');
-      expect(plain.flows.map((f: any) => [f.name, f.source])).toEqual([['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
+      expect(plain.flows.map((f: any) => [f.name, f.source])).toEqual([['bugfix', 'builtin'], ['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
       expect(plain.errors).toEqual([]);
       const r = await getJson(`/api/flows?projectId=${projectId}`);
-      expect(r.flows.map((f: any) => [f.name, f.source])).toEqual([['docs', 'builtin'], ['mine', 'project'], ['quick', 'builtin'], ['standard', 'builtin']]);
+      expect(r.flows.map((f: any) => [f.name, f.source])).toEqual([['bugfix', 'builtin'], ['docs', 'builtin'], ['mine', 'project'], ['quick', 'builtin'], ['standard', 'builtin']]);
       const std = r.flows.find((f: any) => f.name === 'standard');
       expect(std.description).toMatch(/SPEC/);
       expect(std.steps[0]).toEqual({ id: 'plan', kind: 'plan' });
@@ -356,7 +356,7 @@ describe('server (fake mode)', () => {
       expect(ok.json()).toMatchObject({ source: 'global', flow: { name: 'custom' } });
       expect(readdirSync(dir)).toEqual(['custom.yaml']); // no tmp file left behind
       expect((await post('/api/flows', { flow: custom })).statusCode).toBe(409);
-      expect((await getJson('/api/flows')).flows.map((f: any) => [f.name, f.source])).toEqual([['custom', 'global'], ['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
+      expect((await getJson('/api/flows')).flows.map((f: any) => [f.name, f.source])).toEqual([['bugfix', 'builtin'], ['custom', 'global'], ['docs', 'builtin'], ['quick', 'builtin'], ['standard', 'builtin']]);
       // YAML text is kept verbatim (comments survive).
       const text = '# mine\n' + readFileSync(join(dir, 'custom.yaml'), 'utf8').replace('name: "custom"', 'name: "custom2"').replace('"name": "custom"', '"name": "custom2"');
       const y = await post('/api/flows', { yaml: text });

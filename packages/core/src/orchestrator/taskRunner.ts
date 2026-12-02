@@ -643,14 +643,16 @@ export class TaskRunner {
           alreadyImplementing: input.alreadyEntered,
           allowWrite: step.allow_write,
           stepPrompt: step.prompt,
+          kind: step.kind,
+          reproFiles: input.reproFiles,
         }),
       roundDiff: (reviewOnly) => this.roundDiff(reviewOnly),
       // Each stage gets exactly the inputs it always got (the gate context and the fakes see them).
-      gate: (step, { stage, gates, plan, diff, review }) =>
+      gate: (step, { stage, gates, plan, diff, review, reproFiles }) =>
         this.stepGate(
           stage,
           stage === 'plan' ? { plan } : stage === 'g3' ? { review, plan } : stage === 'g4' ? { diff, plan } : { plan, diff },
-          { flow: flow.name, step: step.id, ...(gates ? { gates } : {}) },
+          { flow: flow.name, step: step.id, ...(gates ? { gates } : {}), ...(reproFiles ? { reproFiles } : {}) },
           restoreAfter.has(step.id),
         ),
       review: (_step, input) => this.stepReview({ ...input, plan: planOf(input.plan) }),
@@ -863,6 +865,10 @@ export class TaskRunner {
     allowWrite?: string[];
     /** The flow step's `prompt` (B-052), added to the implement prompt. */
     stepPrompt?: string;
+    /** B-053: `repro` / `fix` get their own instructions in the prompt; `implement` (default) is unchanged. */
+    kind?: 'implement' | 'repro' | 'fix';
+    /** Test files the flow's `repro` steps wrote, named in the `fix` prompt. */
+    reproFiles?: string[];
   }): Promise<StepResult<RoundDiff>> {
     const ctx = this.rc;
     const { deps } = this;
@@ -882,6 +888,8 @@ export class TaskRunner {
         findings: input.findings,
         note: input.note,
         stepPrompt: input.stepPrompt,
+        ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
+        ...(input.reproFiles ? { reproFiles: input.reproFiles } : {}),
       }),
       undefined,
       implementScope(ctx.skill, input.allowWrite),

@@ -39,6 +39,8 @@ export interface GateContextV2 {
   /** The sha the task branch started from; `git diff <base_ref>` gives the task's changes. */
   base_ref: string | null;
   changed_files: FileStat[];
+  /** Files the flow's `repro` steps wrote (B-053); absent when the flow has none. `{{changed_tests}}` of the expect gates. */
+  repro_files?: string[];
   plan: string | null;
   review: ReviewResult | null;
   /** Results of the stages already run in this iteration (latest attempt), in order. */
@@ -55,6 +57,7 @@ export interface GateContextInput {
   worktree: string;
   baseRef?: string | undefined;
   changedFiles: FileStat[];
+  reproFiles?: string[] | undefined;
   plan?: string | undefined;
   review?: ReviewResult | undefined;
   previous: { stage: string; result: GateResult }[];
@@ -73,6 +76,7 @@ export function buildGateContext(input: GateContextInput): GateContextV2 {
     worktree: input.worktree,
     base_ref: input.baseRef ?? null,
     changed_files: input.changedFiles.map((f) => ({ path: redactSecrets(f.path), added: f.added, removed: f.removed })),
+    ...(input.reproFiles ? { repro_files: input.reproFiles.map((p) => redactSecrets(p)) } : {}),
     plan: redactOrNull(input.plan),
     review: input.review
       ? { verdict: input.review.verdict, findings: input.review.findings.map((f) => ({ ...f, message: redactSecrets(f.message) })) }

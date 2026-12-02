@@ -802,7 +802,7 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
   }
 
   async function resumeAndWait(taskId: string, opts: Parameters<Harness['orchestrator']['resume']>[1] = { from: 'REVIEWING' }) {
-    h.orchestrator.resume(taskId, opts);
+    await h.orchestrator.resume(taskId, opts);
     await h.orchestrator.whenIdle();
     return h.tasks.get(taskId)!;
   }
@@ -815,9 +815,9 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     return all.slice(i);
   }
 
-  function expectCode(fn: () => unknown, code: string): void {
+  async function expectCode(fn: () => unknown, code: string): Promise<void> {
     try {
-      fn();
+      await fn();
     } catch (e) {
       expect(e).toBeInstanceOf(ResumeError);
       expect((e as ResumeError).code).toBe(code);
@@ -918,23 +918,23 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
   it('refuses with a ResumeError code for every blocker, without touching the task', async () => {
     h = resumable({ provider: fakeScenario('pass') });
     const done = await h.run();
-    expectCode(() => h.orchestrator.resume(done.id, { from: 'REVIEWING' }), 'not_resumable_state');
-    expectCode(() => h.orchestrator.resume('nope', { from: 'REVIEWING' }), 'not_found');
+    await expectCode(() => h.orchestrator.resume(done.id, { from: 'REVIEWING' }), 'not_resumable_state');
+    await expectCode(() => h.orchestrator.resume('nope', { from: 'REVIEWING' }), 'not_found');
     h.close();
 
     // No stored baseline (gate session without exportBaseline).
     h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } }, gates: { stages: { g1: G1_OK } } });
     const noBaseline = await h.run();
     expect(noBaseline.endReason).toBe('model_unavailable');
-    expectCode(() => h.orchestrator.resume(noBaseline.id, { from: 'REVIEWING' }), 'no_baseline');
+    await expectCode(() => h.orchestrator.resume(noBaseline.id, { from: 'REVIEWING' }), 'no_baseline');
     h.close();
 
     h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } } });
     const t = await h.run();
-    expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING' }), 'unsupported');
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'IMPLEMENTING' }), 'unsupported');
     rmSync(t.worktreePath!, { recursive: true, force: true });
     expect(h.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('no_worktree');
-    expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'no_worktree');
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'no_worktree');
     expect(h.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
     expect(h.audit.list({ taskId: t.id }).some((e) => e.type === 'task_resumed')).toBe(false);
     h.close();
@@ -943,18 +943,18 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateEnvError('integrity')]] } } });
     const env = await h.run();
     expect(env.endReason).toBe('gate_env_error');
-    expectCode(() => h.orchestrator.resume(env.id, { from: 'REVIEWING' }), 'integrity_unverified');
+    await expectCode(() => h.orchestrator.resume(env.id, { from: 'REVIEWING' }), 'integrity_unverified');
     h.close();
     h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateFail('integrity', 'test deleted')]] } } });
     const integ = await h.run({ maxIterations: 1 });
     expect(integ.endReason).toBe('max_iterations');
-    expectCode(() => h.orchestrator.resume(integ.id, { from: 'REVIEWING' }), 'integrity_failed');
+    await expectCode(() => h.orchestrator.resume(integ.id, { from: 'REVIEWING' }), 'integrity_failed');
     h.close();
 
     // G2 failed in the last round → the review would follow gates that did not pass.
     h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g2: [[gateFail('test', 'red')]] } } });
     const g2 = await h.run({ maxIterations: 1 });
-    expectCode(() => h.orchestrator.resume(g2.id, { from: 'REVIEWING' }), 'gates_not_passed');
+    await expectCode(() => h.orchestrator.resume(g2.id, { from: 'REVIEWING' }), 'gates_not_passed');
     h.close();
 
     // An unknown reviewer override is refused up front.
@@ -968,8 +968,48 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
       },
     });
     const bad = await h.run();
-    expectCode(() => h.orchestrator.resume(bad.id, { from: 'REVIEWING', reviewer: { provider: 'copilot' } }), 'invalid_reviewer');
+    await expectCode(() => h.orchestrator.resume(bad.id, { from: 'REVIEWING', reviewer: { provider: 'copilot' } }), 'invalid_reviewer');
     expect(h.tasks.get(bad.id)!.reviewerProvider).toBeNull();
+  });
+
+  it('review fixes: HEAD moved off the gated commit → head_changed; an empty branch → empty_diff', async () => {
+    let empty = false;
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } },
+      workspace: { diff: () => (empty ? { patch: '', files: [], linesChanged: 0 } : { patch: '+x', files: ['src/a.ts'], linesChanged: 1 }) },
+    });
+    const t = await h.run();
+    h.workspace.headOverride.set(t.id, 'sha-made-outside-aidev');
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'head_changed');
+    h.workspace.headOverride.delete(t.id);
+    empty = true;
+    await expectCode(() => h.orchestrator.resume(t.id, { from: 'REVIEWING' }), 'empty_diff');
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+    expect(h.audit.list({ taskId: t.id }).some((e) => e.type === 'task_resumed')).toBe(false);
+  });
+
+  it('review fixes: the task ended in VERIFYING_FINDINGS → REVIEWING refused (verifying_findings)', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, { files: { 'src/a.ts': 'export const a = 2;\n' } }] } },
+      reviewer: { phases: { review: failReview('a must be 2') } },
+      // The user stops the task while the open review finding is being checked.
+      decider: { isResolved: () => (h.orchestrator.stop(h.orchestrator.runningTaskId()!), false) },
+    });
+    const t = await h.run();
+    expect(h.tasks.get(t.id)).toMatchObject({ state: 'STOPPED', iteration: 2 });
+    expect(h.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('verifying_findings');
+    expect(h.orchestrator.resumeCheck(t.id, 'IMPLEMENTING')).toBeNull();
+  });
+
+  it('review fixes: a reviewer override with the same provider keeps the model unless given', async () => {
+    const claudeImpl = new FakeProvider({ id: 'claude', phases: { plan: PLAN, implement: IMPL } });
+    const codexRev = new FakeProvider({ id: 'codex', phases: { review: [{ error: 'agent hiccup' }, PASS] } });
+    h = resumable({ resolveProvider: (role) => (role === 'implementer' ? claudeImpl : codexRev) });
+    const failed = await h.run({ reviewerProvider: 'codex', reviewerModel: 'gpt-x', reviewerEffort: 'high' });
+    expect(failed.endReason).toBe('agent_error');
+    const task = await resumeAndWait(failed.id, { from: 'REVIEWING', reviewer: { provider: 'codex' } });
+    expect(task).toMatchObject({ state: 'PR_CREATED', reviewerProvider: 'codex', reviewerModel: 'gpt-x', reviewerEffort: 'high' });
+    expect(codexRev.calls.map((c) => c.model)).toEqual(['gpt-x', 'gpt-x']);
   });
 
   it('a queued resume waits for the running task; stopping it leaves the task as it was', async () => {
@@ -978,10 +1018,10 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     const other = h.orchestrator.createTask({ projectId: h.project.id, description: 'other' });
     await new Promise((r) => setTimeout(r, 20));
     expect(h.orchestrator.runningTaskId()).toBe(other.id);
-    h.orchestrator.resume(failed.id, { from: 'REVIEWING' });
+    await h.orchestrator.resume(failed.id, { from: 'REVIEWING' });
     expect(h.orchestrator.queuedTaskIds()).toEqual([failed.id]);
     expect(h.orchestrator.resumeCheck(failed.id, 'REVIEWING')).toBe('not_resumable_state');
-    expectCode(() => h.orchestrator.resume(failed.id, { from: 'REVIEWING' }), 'not_resumable_state');
+    await expectCode(() => h.orchestrator.resume(failed.id, { from: 'REVIEWING' }), 'not_resumable_state');
     expect(h.orchestrator.stop(failed.id)).toBe(true);
     expect(h.tasks.get(failed.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
     h.orchestrator.stop(other.id);
@@ -998,7 +1038,7 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     await h.orchestrator.whenIdle();
     expect(h.tasks.get(t.id)).toMatchObject({ state: 'STOPPED', endReason: 'pr_rejected' });
     expect(h.orchestrator.recover()).toEqual({ interrupted: [], queued: [] });
-    const resumed = h.orchestrator.resume(t.id, { from: 'REVIEWING' });
+    const resumed = await h.orchestrator.resume(t.id, { from: 'REVIEWING' });
     expect(resumed.state).toBe('STOPPED'); // queued; the state changes when the run starts
     await new Promise((r) => setTimeout(r, 30));
     expect(h.orchestrator.pendingApproval()).toEqual({ taskId: t.id, kind: 'pr' });

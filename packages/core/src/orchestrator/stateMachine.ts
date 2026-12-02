@@ -64,7 +64,12 @@ export type ResumeBlocker =
   | 'no_baseline'
   | 'integrity_failed'
   | 'integrity_unverified'
-  | 'gates_not_passed';
+  | 'gates_not_passed'
+  | 'verifying_findings'
+  /** Set by Orchestrator.resume (needs the worktree): HEAD is not the last gated commit. REVIEWING only. */
+  | 'head_changed'
+  /** Set by Orchestrator.resume: the task branch has no changes vs baseRef. REVIEWING only. */
+  | 'empty_diff';
 
 /**
  * Why a task cannot be resumed (into `to`, or into any resume state when `to` is omitted), or null when it can.
@@ -78,10 +83,12 @@ export type ResumeBlocker =
  *  - integrity_unverified: the most recent G1 has no `integrity` result with status `pass` (env_error,
  *    or no G1 at all); only IMPLEMENTING may follow (D-103);
  *  - gates_not_passed: the most recent G1, or the last G2 after it, did not pass entirely; there is no
- *    such G2; or they belong to an earlier iteration than the task's current one.
+ *    such G2; or they belong to an earlier iteration than the task's current one;
+ *  - verifying_findings: the task ended in VERIFYING_FINDINGS (`lastActiveState`); resuming at the
+ *    reviewer would skip checking the open review findings, so only IMPLEMENTING may follow.
  */
 export function resumeBlocker(
-  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number },
+  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number; lastActiveState?: TaskState },
   gateStages: readonly RecordedGateStage[],
   to?: ResumeState,
 ): ResumeBlocker | null {
@@ -99,5 +106,6 @@ export function resumeBlocker(
     s.results.every((r) => r.status === 'pass') &&
     (s.iteration === undefined || task.iteration === undefined || s.iteration === task.iteration);
   if (!passedNow(lastG1) || !passedNow(lastG2)) return 'gates_not_passed';
+  if (task.lastActiveState === 'VERIFYING_FINDINGS') return 'verifying_findings';
   return null;
 }

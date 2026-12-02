@@ -154,6 +154,8 @@ export class Orchestrator {
   private pending?: PendingApproval;
   /** Queued resumes (B-019): the task stays FAILED/STOPPED in the DB until its run starts. */
   private readonly resumes = new Map<string, ResumeOptions>();
+  /** Tasks whose resume() is checking the worktree (async), not yet queued. */
+  private readonly resuming = new Set<string>();
   private idleWaiters: (() => void)[] = [];
   private readonly config: Required<OrchestratorConfig>;
   /** Set by shutdown(): no new task starts and the running one ends without a terminal state (D-86). */
@@ -254,14 +256,59 @@ export class Orchestrator {
    */
   resumeCheck(taskId: string, to: ResumeState): ResumeBlocker | null {
     const task = this.deps.tasks.get(taskId);
-    if (!task || this.current?.taskId === taskId || this.queue.includes(taskId)) return 'not_resumable_state';
-    const stages: RecordedGateStage[] = this.deps.audit
-      .list({ taskId })
-      .filter((e) => e.type === 'gate_results')
-      .map((e) => e.payload as RecordedGateStage);
-    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId) }, stages, to);
+    if (!task || this.current?.taskId === taskId || this.queue.includes(taskId) || this.resuming.has(taskId)) return 'not_resumable_state';
+    const history = this.deps.audit.list({ taskId });
+    const stages: RecordedGateStage[] = history.filter((e) => e.type === 'gate_results').map((e) => e.payload as RecordedGateStage);
+    // The state the task was in when it last ended (the `from` of its last move into a terminal state).
+    const lastActiveState = history
+      .filter((e) => e.type === 'task_state' && isTerminalState((e.payload as { to: TaskState }).to))
+      .map((e) => (e.payload as { from: TaskState }).from)
+      .at(-1);
+    const blocker = resumeBlocker({ ...task, gateBaseline: this.deps.tasks.getGateBaseline(taskId), lastActiveState }, stages, to);
     if (blocker) return blocker;
     return existsSync(task.worktreePath!) ? null : 'no_worktree';
+  }
+
+  /**
+   * REVIEWING reviews HEAD without re-running G1/G2, so HEAD must be the commit those gates passed on
+   * (the last `commit` event with a sha) and the branch must still differ from baseRef (B-019 review).
+   * Returns null when the workspace cannot report HEAD (optional `Workspace.head`).
+   */
+  private async reviewTargetBlocker(taskId: string, handle: WorkspaceHandle, signal?: AbortSignal): Promise<'head_changed' | 'empty_diff' | null> {
+    const ws = this.deps.workspace;
+    const expected = this.deps.audit
+      .list({ taskId })
+      .filter((e) => e.type === 'commit')
+      .map((e) => (e.payload as { sha: string | null }).sha)
+      .filter((sha): sha is string => !!sha)
+      .at(-1);
+    if (ws.head && expected !== undefined && (await ws.head(handle, { signal })) !== expected) return 'head_changed';
+    const diff = await ws.diff(handle, { signal });
+    return diff.files.length === 0 && diff.patch.trim() === '' ? 'empty_diff' : null;
+  }
+
+  /** The handle of a task's existing worktree, from the DB (+ baseBranch from `workspace_created`); undefined if incomplete. */
+  private storedHandle(task: Task): WorkspaceHandle | undefined {
+    const project = this.deps.projects.get(task.projectId);
+    if (!project || !task.worktreePath || !task.branch || !task.baseRef) return undefined;
+    const created = this.deps.audit.list({ taskId: task.id }).find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
+    return {
+      taskId: task.id,
+      repoPath: project.path,
+      cwd: task.worktreePath,
+      branch: task.branch,
+      baseRef: task.baseRef,
+      ...(created?.baseBranch ? { baseBranch: created.baseBranch } : {}),
+    };
+  }
+
+  /** The vendor of the task's last reviewer turn (audit `providerId`), if any. */
+  private lastReviewerProvider(taskId: string): string | undefined {
+    return this.deps.audit
+      .list({ taskId })
+      .filter((e) => e.type === 'agent_prompt' && (e.payload as { role?: string }).role === 'reviewer')
+      .map((e) => (e.payload as { providerId: string }).providerId)
+      .at(-1);
   }
 
   /**
@@ -271,12 +318,32 @@ export class Orchestrator {
    * sessions. From 'REVIEWING' it reviews the last commit (whose G1/G2 passed), then continues the normal
    * loop. Never called automatically: a restart still marks running tasks `interrupted` (D-07).
    */
-  resume(taskId: string, opts: ResumeOptions): Task {
+  async resume(taskId: string, opts: ResumeOptions): Promise<Task> {
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new ResumeError('not_found', `task not found: ${taskId}`);
     if (opts.from !== 'REVIEWING') throw new ResumeError('unsupported', `resume from ${opts.from} is not supported yet`);
     const blocker = this.resumeCheck(taskId, opts.from);
     if (blocker) throw new ResumeError(blocker, `task ${taskId} cannot be resumed into ${opts.from}: ${blocker}`);
+    // Guard the awaits below against a second resume of the same task.
+    this.resuming.add(taskId);
+    try {
+      const handle = this.storedHandle(task);
+      if (!handle) throw new ResumeError('no_worktree', `task ${taskId} has no stored worktree, branch or base ref`);
+      let target: 'head_changed' | 'empty_diff' | null;
+      try {
+        target = await this.reviewTargetBlocker(taskId, handle);
+      } catch (e) {
+        throw new ResumeError('head_changed', `cannot read the worktree of task ${taskId}: ${errorMessage(e)}`);
+      }
+      if (target) throw new ResumeError(target, `task ${taskId} cannot be resumed into ${opts.from}: ${target}`);
+      return this.enqueueResume(task, opts);
+    } finally {
+      this.resuming.delete(taskId);
+    }
+  }
+
+  private enqueueResume(task: Task, opts: ResumeOptions): Task {
+    const taskId = task.id;
     const r = opts.reviewer;
     if (r?.provider !== undefined && this.deps.resolveProvider) {
       try {
@@ -286,13 +353,15 @@ export class Orchestrator {
       }
     }
     if (r && (r.provider !== undefined || r.model !== undefined || r.effort !== undefined)) {
-      // A new provider must not inherit the old provider's model name (e.g. a Codex model sent to Claude).
-      this.deps.tasks.update(
-        taskId,
-        r.provider !== undefined
-          ? { reviewerProvider: r.provider, reviewerModel: r.model ?? null, reviewerEffort: r.effort ?? null }
-          : { reviewerModel: r.model, reviewerEffort: r.effort },
-      );
+      // A new provider must not inherit the old provider's model name (e.g. a Codex model sent to Claude);
+      // the same provider keeps model/effort unless given.
+      const current = task.reviewerProvider ?? this.lastReviewerProvider(taskId);
+      const switched = r.provider !== undefined && r.provider !== current;
+      this.deps.tasks.update(taskId, {
+        ...(r.provider !== undefined ? { reviewerProvider: r.provider } : {}),
+        reviewerModel: switched ? (r.model ?? null) : r.model,
+        reviewerEffort: switched ? (r.effort ?? null) : r.effort,
+      });
     }
     this.resumes.set(taskId, opts);
     this.queue.push(taskId);
@@ -547,14 +616,10 @@ export class Orchestrator {
     const { deps, config } = this;
     const stored = ctx.task;
     const signal = ctx.stop.signal;
-    const history = deps.audit.list({ taskId: stored.id });
     // Reviewer left to the default in an earlier run: keep the vendor that actually ran (from the audit),
     // so a Settings/env change in between does not switch it (B-006 note). In memory only, not stored.
     if (!stored.reviewerProvider && deps.resolveProvider) {
-      const used = history
-        .filter((e) => e.type === 'agent_prompt' && (e.payload as { role?: string }).role === 'reviewer')
-        .map((e) => (e.payload as { providerId: string }).providerId)
-        .at(-1);
+      const used = this.lastReviewerProvider(stored.id);
       if (used) ctx.task = { ...stored, reviewerProvider: used };
     }
     this.record(
@@ -572,20 +637,8 @@ export class Orchestrator {
     );
     this.resumeTransition(ctx, opts.from);
 
-    const project = deps.projects.get(stored.projectId);
-    if (!project) throw new TaskEnd('FAILED', 'internal_error', `project not found: ${stored.projectId}`);
-    if (!stored.worktreePath || !stored.branch || !stored.baseRef) {
-      throw new TaskEnd('FAILED', 'workspace_error', 'the task has no stored worktree, branch or base ref');
-    }
-    const created = history.find((e) => e.type === 'workspace_created')?.payload as { baseBranch?: string } | undefined;
-    const stub: WorkspaceHandle = {
-      taskId: stored.id,
-      repoPath: project.path,
-      cwd: stored.worktreePath,
-      branch: stored.branch,
-      baseRef: stored.baseRef,
-      ...(created?.baseBranch ? { baseBranch: created.baseBranch } : {}),
-    };
+    const stub = this.storedHandle(stored);
+    if (!stub) throw new TaskEnd('FAILED', 'workspace_error', 'the task has no stored project, worktree, branch or base ref');
     const ws = deps.workspace;
     ctx.handle = await this.collab(ctx, 'workspace_error', async () => {
       if (ws.open) return ws.open(stub, { signal });
@@ -594,6 +647,12 @@ export class Orchestrator {
     });
     await this.restoreWorktree(ctx, 'resume');
     this.checkStopped(ctx);
+    // Re-checked here: the branch may have changed while the resume was queued.
+    if (opts.from === 'REVIEWING') {
+      const handle = ctx.handle;
+      const target = await this.collab(ctx, 'workspace_error', () => this.reviewTargetBlocker(stored.id, handle, signal));
+      if (target) throw new TaskEnd('FAILED', 'workspace_error', `cannot resume into REVIEWING: ${target === 'head_changed' ? 'HEAD is not the last gated commit' : 'the task branch has no changes'}`);
+    }
 
     // The skill actually used by the first run (D-39); the Decider is not asked again.
     if (stored.resolvedSkill) {
@@ -710,6 +769,8 @@ export class Orchestrator {
     const getDiff = async () => diff;
     // D-84: nothing changed at all → a failed round (normal iteration/stuck rules); never review or PR an empty diff.
     if (diff.files.length === 0 && diff.patch.trim() === '') {
+      // Resumed at REVIEWING (state REVIEWING → IMPLEMENTING is not a valid move): end cleanly instead.
+      if (reviewOnly) throw new TaskEnd('FAILED', 'workspace_error', 'cannot resume into REVIEWING: the task branch has no changes');
       return fail([{ file: '', line: 0, severity: 'major', message: 'no changes were made', source: 'aidev' }]);
     }
 

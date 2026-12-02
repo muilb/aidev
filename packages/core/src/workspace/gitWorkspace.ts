@@ -96,6 +96,10 @@ export class GitWorkspace implements Workspace {
     return { ...handle };
   }
 
+  async head(handle: WorkspaceHandle, opts: WorkspaceCallOptions = {}): Promise<string> {
+    return (await git(handle.cwd, ['rev-parse', 'HEAD'], { signal: opts.signal })).trim();
+  }
+
   async commit(handle: WorkspaceHandle, message: string, opts: WorkspaceCallOptions = {}): Promise<{ sha: string | null }> {
     const { signal } = opts;
     await this.assertOnBranch(handle, signal);

@@ -139,6 +139,10 @@ describe('state machine', () => {
     expect(resumeBlocker(task, [g2('pass', 1), g1('pass')], 'REVIEWING')).toBe('gates_not_passed');
     expect(resumeBlocker(task, [g1('pass', 1), g2('pass', 1)], 'REVIEWING')).toBe('gates_not_passed');
     expect(resumeBlocker({ ...task, state: 'PR_CREATED' }, ok, 'REVIEWING')).toBe('not_resumable_state');
+    // Ended while checking open review findings → the verifier must not be skipped.
+    expect(resumeBlocker({ ...task, lastActiveState: 'VERIFYING_FINDINGS' }, ok, 'REVIEWING')).toBe('verifying_findings');
+    expect(resumeBlocker({ ...task, lastActiveState: 'VERIFYING_FINDINGS' }, ok, 'IMPLEMENTING')).toBeNull();
+    expect(resumeBlocker({ ...task, lastActiveState: 'REVIEWING' }, ok, 'REVIEWING')).toBeNull();
   });
 });
 

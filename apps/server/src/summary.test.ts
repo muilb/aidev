@@ -63,6 +63,23 @@ describe('buildSummary', () => {
     expect(fin.tokens.total).toEqual(s.tokens.total);
   });
 
+  it('tokens after a resume (B-019): every task_finished adds up, plus the run in progress', () => {
+    const fin = (i: number, o: number, ri: number, ro: number): SummaryEvent => ({
+      type: 'task_finished',
+      payload: { iterations: 1, usage: { implementer: { inputTokens: i, outputTokens: o }, reviewer: { inputTokens: ri, outputTokens: ro } } },
+    });
+    const run1 = [created(), usage('implementer', 'implement', 1, 10, 5), state('FAILED', 1), fin(10, 5, 0, 0)];
+    const resumed = [...run1, state('REVIEWING', 1, 'FAILED'), usage('reviewer', 'review', 1, 7, 3)];
+    const live = buildSummary(resumed);
+    expect(live.tokens.byRole).toEqual({ implementer: { inputTokens: 10, outputTokens: 5 }, reviewer: { inputTokens: 7, outputTokens: 3 } });
+    const done = buildSummary([...resumed, state('PR_CREATED', 1, 'G4'), fin(0, 0, 7, 3)]);
+    expect(done.tokens.byRole).toEqual(live.tokens.byRole);
+    expect(done.tokens.total).toEqual({ inputTokens: 17, outputTokens: 8 });
+    const turns = done.tokens.byTurn.reduce((a, t) => a + t.inputTokens + t.outputTokens, 0);
+    expect(turns).toBe(done.tokens.total.inputTokens + done.tokens.total.outputTokens);
+    expect(done.iterations).toBe(1);
+  });
+
   it('diff: latest event, +/- counted from the patch, null when truncated', () => {
     const patch = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-old\n+new\n+more\n';
     const d = (iteration: number, truncated: boolean): SummaryEvent => ({

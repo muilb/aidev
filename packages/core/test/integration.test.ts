@@ -310,7 +310,7 @@ loop: { max_iterations: 2 }
     // Leftovers in the worktree are discarded when the run resumes.
     writeFileSync(join(failed.worktreePath!, 'scratch.txt'), 'leftover\n');
     expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();
-    env.orchestrator.resume(t.id, { from: 'REVIEWING' });
+    await env.orchestrator.resume(t.id, { from: 'REVIEWING' });
     await env.orchestrator.whenIdle();
 
     const task = env.tasks.get(t.id)!;
@@ -335,11 +335,27 @@ loop: { max_iterations: 2 }
     await env.orchestrator.whenIdle();
     const failed = env.tasks.get(t.id)!;
     sh(failed.worktreePath!, 'checkout', '-q', '--detach');
-    env.orchestrator.resume(t.id, { from: 'REVIEWING' });
+    await env.orchestrator.resume(t.id, { from: 'REVIEWING' });
     await env.orchestrator.whenIdle();
     const task = env.tasks.get(t.id)!;
     expect(task.state).toBe('FAILED');
     expect(task.endReason).toBe('workspace_error');
     expect(task.endDetail).toMatch(/detached HEAD/);
+  });
+
+  it('a commit added to the task branch outside aidev blocks resuming into REVIEWING (head_changed)', async () => {
+    const env = setup('gates: {}\n', { phases: { plan: PLAN, implement: { files: { 'hello.txt': 'hello\n' } }, review: { error: 'model: x' } } });
+    const t = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    await env.orchestrator.whenIdle();
+    const wt = env.tasks.get(t.id)!.worktreePath!;
+    expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();
+    writeFileSync(join(wt, 'sneaky.txt'), 'not gated\n');
+    sh(wt, 'add', '-A');
+    sh(wt, 'commit', '-qm', 'outside aidev');
+    await expect(env.orchestrator.resume(t.id, { from: 'REVIEWING' })).rejects.toMatchObject({ code: 'head_changed' });
+    // Reset back to the base: still refused (HEAD is not the gated commit either).
+    sh(wt, 'reset', '-q', '--hard', env.tasks.get(t.id)!.baseRef!);
+    await expect(env.orchestrator.resume(t.id, { from: 'REVIEWING' })).rejects.toMatchObject({ code: 'head_changed' });
+    expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
   });
 });

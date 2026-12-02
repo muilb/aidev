@@ -63,6 +63,15 @@ export class FakeWorkspace implements Workspace {
     return { ...handle };
   }
 
+  /** The task's last commit sha (`handle.baseRef` before any); `headOverride` simulates a moved branch. */
+  async head(handle: WorkspaceHandle, opts?: WorkspaceCallOptions): Promise<string> {
+    this.signals.push({ method: 'head', signal: opts?.signal });
+    return this.headOverride.get(handle.taskId) ?? this.commits.filter((c) => c.taskId === handle.taskId).at(-1)?.sha ?? handle.baseRef;
+  }
+
+  /** Test hook: make head() report `sha` for `taskId` (e.g. a commit made outside aidev). */
+  readonly headOverride = new Map<string, string>();
+
   async commit(handle: WorkspaceHandle, message: string, opts?: WorkspaceCallOptions): Promise<{ sha: string | null }> {
     this.signals.push({ method: 'commit', signal: opts?.signal });
     const snap = snapshot(handle.cwd);

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
 import { api } from '../lib/api';
-import { EFFORT_OPTIONS, PROVIDER_LABEL, reviewerProviderNote, toAgentForm, toAgentPayload, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
+import { agentFormDirty, changedAgentDefaults, EFFORT_OPTIONS, PROVIDER_LABEL, reviewerSourceNote, toAgentForm, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
 import type { AuthStatus } from '../lib/types';
 
 function AgentFields({ role, form, onChange, note }: { role: 'implementer' | 'reviewer'; form: AgentForm; onChange: (f: AgentForm) => void; note?: string }) {
@@ -111,8 +111,8 @@ export function SettingsPage() {
     try {
       await api.saveSettings({
         defaultMaxIterations: Number(maxIter),
-        defaultImplementer: toAgentPayload(impl),
-        defaultReviewer: toAgentPayload(rev),
+        // Only the agent groups the user changed: an unchanged reviewer must keep following AIDEV_REVIEWER (B-006).
+        ...changedAgentDefaults({ defaultImplementer: impl, defaultReviewer: rev }, settings.data),
         denylist: deny.split('\n').map((l) => l.trim()).filter(Boolean),
       });
       setSaved(true);
@@ -165,7 +165,7 @@ export function SettingsPage() {
           A model is used only when the provider matches the agent that runs.
         </p>
         <AgentFields role="implementer" form={impl} onChange={setImpl} />
-        <AgentFields role="reviewer" form={rev} onChange={setRev} note={reviewerProviderNote(rev.provider, reviewer)} />
+        <AgentFields role="reviewer" form={rev} onChange={setRev} note={reviewerSourceNote(settings.data?.defaultReviewerSaved, agentFormDirty(rev, settings.data?.defaultReviewer, 'codex'), reviewer)} />
         <label className="narrow">
           <span>Default max iterations</span>
           <input data-testid="setting-max-iterations" type="number" min={1} max={50} value={maxIter} onChange={(e) => setMaxIter(e.target.value)} required />

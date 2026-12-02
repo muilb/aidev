@@ -82,13 +82,13 @@ export function defaultReviewerProvider(settings: SettingsStore): AgentProviderI
 
 /**
  * Resolver for OrchestratorDeps.resolveProvider (B-006). Reviewer = task's choice ?? Settings default
- * (see defaultReviewerProvider); implementer = task's choice ?? Settings default, and must be Claude (Q15).
+ * (see defaultReviewerProvider); implementer = task's choice ?? Claude, and must be Claude (Q15).
  * An id outside the registry → UnsupportedProviderError (the task ends FAILED `agent_error`).
  */
 export function createProviderResolver(registry: ProviderRegistry, settings: SettingsStore): ResolveProvider {
   return (role, providerId) => {
-    const s = settings.get();
-    const id = providerId ?? (role === 'reviewer' ? s.defaultReviewer.provider : s.defaultImplementer.provider);
+    // The default implementer is always Claude (Q15); SettingsStore also ignores a saved non-Claude one.
+    const id = providerId ?? (role === 'reviewer' ? settings.get().defaultReviewer.provider : 'claude');
     if (role === 'implementer') {
       const err = implementerProviderError(id);
       if (err) throw new UnsupportedProviderError(role, id, err);

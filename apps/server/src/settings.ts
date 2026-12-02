@@ -153,6 +153,19 @@ export class SettingsStore {
   }
 
   get(): AppSettings {
+    return this.read().settings;
+  }
+
+  /**
+   * Which agent defaults come from a saved row (B-006). Unsaved: the reviewer follows AIDEV_REVIEWER and
+   * the implementer is Claude. A saved implementer row whose provider is not Claude counts as unsaved.
+   */
+  saved(): { defaultImplementer: boolean; defaultReviewer: boolean } {
+    return this.read().saved;
+  }
+
+  private read(): { settings: AppSettings; saved: { defaultImplementer: boolean; defaultReviewer: boolean } } {
+    const saved = { defaultImplementer: false, defaultReviewer: false };
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
     const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
     for (const r of rows) {
@@ -161,7 +174,11 @@ export class SettingsStore {
         if (r.key === 'defaultMaxIterations' && typeof v === 'number' && Number.isInteger(v) && v >= 1) s.defaultMaxIterations = v;
         if (r.key === 'defaultImplementer' || r.key === 'defaultReviewer') {
           const parsed = parseAgentDefault(v, r.key);
-          if (parsed.value) s[r.key] = parsed.value;
+          // Q15: a non-Claude implementer saved before B-006 is ignored (Claude, without its model/effort).
+          if (parsed.value && !(r.key === 'defaultImplementer' && implementerProviderError(parsed.value.provider))) {
+            s[r.key] = parsed.value;
+            saved[r.key] = true;
+          }
         }
         if (r.key === 'enabledModels') {
           const parsed = parseEnabledModels(v);
@@ -172,7 +189,7 @@ export class SettingsStore {
         // ignore a corrupt row; the default applies
       }
     }
-    return s;
+    return { settings: s, saved };
   }
 
   update(patch: Partial<AppSettings>): AppSettings {

@@ -40,9 +40,43 @@ export function describeAgent(f: AgentForm): string {
   return parts.join(' · ');
 }
 
-/** The reviewer provider setting only takes effect once per-task providers exist (B-006). */
+/** @deprecated Pre-B-006 wording (the setting now has effect); the page uses reviewerSourceNote. */
 export function reviewerProviderNote(setting: ProviderId, running: string | undefined): string {
   if (!running || running === 'fake') return 'The provider setting has no effect yet: the reviewer still follows AIDEV_REVIEWER.';
   if (setting === running) return 'The provider setting has no effect yet: the reviewer still follows AIDEV_REVIEWER (currently the same).';
   return `The provider setting has no effect yet: the reviewer still follows AIDEV_REVIEWER (currently ${PROVIDER_LABEL[running as ProviderId] ?? running}), so this model and effort are not applied.`;
+}
+
+export type AgentDefaultKey = 'defaultImplementer' | 'defaultReviewer';
+const FALLBACK: Record<AgentDefaultKey, ProviderId> = { defaultImplementer: 'claude', defaultReviewer: 'codex' };
+
+/** True when the form differs from what was loaded (compared as payloads, so whitespace/invalid effort do not count). */
+export function agentFormDirty(form: AgentForm, loaded: AgentDefault | undefined, fallback: ProviderId): boolean {
+  const a = toAgentPayload(form);
+  const b = toAgentPayload(toAgentForm(loaded, fallback));
+  return a.provider !== b.provider || a.model !== b.model || a.effort !== b.effort;
+}
+
+/**
+ * The agent-default part of PUT /api/settings: only the groups the user changed (B-006). Sending an
+ * unchanged group would save the value the server derived (e.g. AIDEV_REVIEWER) and pin it.
+ */
+export function changedAgentDefaults(
+  forms: Record<AgentDefaultKey, AgentForm>,
+  loaded: Partial<Record<AgentDefaultKey, AgentDefault>> | undefined,
+): Partial<Record<AgentDefaultKey, ReturnType<typeof toAgentPayload>>> {
+  const out: Partial<Record<AgentDefaultKey, ReturnType<typeof toAgentPayload>>> = {};
+  for (const key of ['defaultImplementer', 'defaultReviewer'] as const) {
+    if (agentFormDirty(forms[key], loaded?.[key], FALLBACK[key])) out[key] = toAgentPayload(forms[key]);
+  }
+  return out;
+}
+
+/** Where the default reviewer comes from (B-006): a saved Settings value, or AIDEV_REVIEWER while nothing is saved. */
+export function reviewerSourceNote(saved: boolean | undefined, dirty: boolean, running: string | undefined): string {
+  if (running === 'fake') return 'Fake mode: agents are scripted; this setting applies in real mode.';
+  if (dirty) return saved ? 'Saving changes the default reviewer for new tasks.' : 'Saving makes this the default reviewer for new tasks, instead of AIDEV_REVIEWER.';
+  if (saved) return 'Saved: tasks without their own reviewer use this provider (AIDEV_REVIEWER is not used).';
+  const label = running ? (PROVIDER_LABEL[running as ProviderId] ?? running) : '…';
+  return `Not saved: tasks without their own reviewer follow AIDEV_REVIEWER (currently ${label}). Change a field and save to set a default here.`;
 }

@@ -300,7 +300,14 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   const settingsView = () => {
     const key = (name: string) => ({ name, present: !!ctx.env[name]?.trim() });
-    return { ...settings.get(), apiKeys: [key('ANTHROPIC_API_KEY'), key('OPENAI_API_KEY'), key('TYPESAFE_API_KEY')] };
+    const saved = settings.saved();
+    return {
+      ...settings.get(),
+      // B-006: false = not saved (reviewer follows AIDEV_REVIEWER, implementer is Claude); the web only PUTs groups the user changed.
+      defaultImplementerSaved: saved.defaultImplementer,
+      defaultReviewerSaved: saved.defaultReviewer,
+      apiKeys: [key('ANTHROPIC_API_KEY'), key('OPENAI_API_KEY'), key('TYPESAFE_API_KEY')],
+    };
   };
   app.get('/api/settings', async () => settingsView());
   app.get('/api/models', async () => listModels(settings.get()));

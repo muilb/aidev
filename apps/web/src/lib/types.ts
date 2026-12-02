@@ -81,6 +81,9 @@ export interface AgentDefault {
 export interface SettingsData {
   defaultImplementer: AgentDefault;
   defaultReviewer: AgentDefault;
+  /** B-006: false = not saved (reviewer follows AIDEV_REVIEWER, implementer is Claude). */
+  defaultImplementerSaved?: boolean;
+  defaultReviewerSaved?: boolean;
   defaultMaxIterations: number;
   denylist: string[];
   apiKeys: { name: string; present: boolean }[];

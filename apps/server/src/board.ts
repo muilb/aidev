@@ -1,0 +1,123 @@
+import { gateLocks, parseGateLockKey, type Task } from '@aidev/core';
+import type { AppContext } from './app.js';
+import type { SummaryStep } from './summary.js';
+import type { EffectiveAgent, TaskView } from './taskView.js';
+
+/** B-061: audit types worth showing in the harness log (besides every event of actor `gate`). */
+export const HARNESS_LOG_TYPES = ['gate_results', 'overlap_detected', 'flow_selected', 'decider_error', 'workspace_restored', 'task_warning', 'task_state', 'awaiting_approval', 'pr_created'] as const;
+export const HARNESS_LOG_LIMIT = 50;
+
+export interface BoardSession {
+  taskId: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  state: string;
+  iteration: number;
+  flow: string;
+  /** Display key (D-135) of the step running or waiting now; null for a queued task. */
+  currentStep: SummaryStep['key'] | null;
+  steps: SummaryStep[];
+  agents: { implementer: { provider: string; model: string | null }; reviewer: { provider: string; model: string | null } };
+  pendingApproval?: 'plan' | 'pr';
+  queued: boolean;
+  /** Present when the task view carries dependencies (B-058). */
+  waitingOn?: unknown;
+}
+
+export interface BoardEvent {
+  id: number;
+  kind: string;
+  taskIds: string[];
+  payload: unknown;
+  createdAt: string;
+  source: 'harness_detected';
+}
+
+export interface BoardLock {
+  projectId: string;
+  name: string;
+  held: boolean;
+  waiting: number;
+}
+
+export interface BoardLogEntry {
+  id: number;
+  ts: string;
+  taskId: string | null;
+  seq: number | null;
+  actor: string;
+  type: string;
+  payload: unknown;
+}
+
+export interface Board {
+  slots: ReturnType<AppContext['orchestrator']['slots']>;
+  sessions: BoardSession[];
+  events: BoardEvent[];
+  locks: BoardLock[];
+  harnessLog: BoardLogEntry[];
+}
+
+const agentOf = (a: EffectiveAgent) => ({ provider: a.provider, model: a.model });
+
+export async function buildBoard(ctx: AppContext, projectId: string | undefined, toView: (t: Task) => Promise<TaskView>): Promise<Board> {
+  const { orchestrator, tasks, db } = ctx;
+  const active = new Set([...orchestrator.runningTaskIds(), ...orchestrator.pendingApprovals().map((a) => a.taskId), ...orchestrator.queuedTaskIds()]);
+  const rows = tasks
+    .list({ projectId })
+    .filter((t) => active.has(t.id))
+    .sort((a, b) => a.seq - b.seq);
+  const sessions: BoardSession[] = [];
+  for (const t of rows) {
+    const v = await toView(t);
+    const cur = v.steps.find((s) => s.status === 'running' || s.status === 'waiting');
+    const s: BoardSession = {
+      taskId: v.id,
+      seq: v.seq,
+      projectId: v.projectId,
+      description: v.description,
+      state: v.state,
+      iteration: v.iteration,
+      flow: v.flow,
+      currentStep: cur?.key ?? null,
+      steps: v.steps,
+      agents: { implementer: agentOf(v.effectiveAgents.implementer), reviewer: agentOf(v.effectiveAgents.reviewer) },
+      queued: v.queued,
+    };
+    if (v.pendingApproval) s.pendingApproval = v.pendingApproval;
+    const w = (v as unknown as { waitingOn?: unknown }).waitingOn;
+    if (w !== undefined) s.waitingOn = w;
+    sessions.push(s);
+  }
+
+  const events: BoardEvent[] = (ctx.deps.crossEvents?.list({ status: 'open' }) ?? [])
+    .filter((e) => !projectId || tasks.get(e.taskIds[0] ?? '')?.projectId === projectId)
+    .map((e) => ({ id: e.id, kind: e.kind, taskIds: e.taskIds, payload: e.payload, createdAt: e.createdAt, source: 'harness_detected' as const }));
+
+  const locks = gateLocks
+    .snapshot()
+    .map((l) => ({ ...parseGateLockKey(l.key), held: l.held, waiting: l.waiting }))
+    .filter((l) => !projectId || l.projectId === projectId);
+
+  const typeList = HARNESS_LOG_TYPES.map(() => '?').join(', ');
+  const logRows = db
+    .prepare(
+      `SELECT a.id, a.task_id, a.ts, a.actor, a.type, a.payload FROM audit_events a
+       WHERE (a.actor = 'gate' OR a.type IN (${typeList}))
+       ${projectId ? 'AND a.task_id IN (SELECT id FROM tasks WHERE project_id = ?)' : ''}
+       ORDER BY a.id DESC LIMIT ?`,
+    )
+    .all(...HARNESS_LOG_TYPES, ...(projectId ? [projectId] : []), HARNESS_LOG_LIMIT) as { id: number; task_id: string | null; ts: string; actor: string; type: string; payload: string }[];
+  const harnessLog: BoardLogEntry[] = logRows.map((r) => ({
+    id: r.id,
+    ts: r.ts,
+    taskId: r.task_id,
+    seq: (r.task_id && tasks.get(r.task_id)?.seq) || null,
+    actor: r.actor,
+    type: r.type,
+    payload: JSON.parse(r.payload) as unknown,
+  }));
+
+  return { slots: orchestrator.slots(), sessions, events, locks, harnessLog };
+}

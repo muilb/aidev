@@ -71,6 +71,11 @@ export class KeyedMutex {
     return this.keys.get(key)?.queue.length ?? 0;
   }
 
+  /** B-061: every key currently held or waited for (a key with no holder and no waiter is not kept). */
+  snapshot(): { key: string; held: boolean; waiting: number }[] {
+    return [...this.keys].map(([key, s]) => ({ key, held: s.held, waiting: s.queue.length }));
+  }
+
   private releaser(key: string, state: KeyState): LockRelease {
     let done = false;
     return () => {
@@ -118,6 +123,12 @@ export const PROJECT_LOCK = 'project';
 /** Key of lock `name` within a project. Distinct projects never share a key. */
 export function gateLockKey(projectId: string, name: string = PROJECT_LOCK): string {
   return `${projectId}\0${name}`;
+}
+
+/** Inverse of {@link gateLockKey}. */
+export function parseGateLockKey(key: string): { projectId: string; name: string } {
+  const i = key.indexOf('\0');
+  return i < 0 ? { projectId: '', name: key } : { projectId: key.slice(0, i), name: key.slice(i + 1) };
 }
 
 /** Process-wide gate locks, shared by every ScriptGateRunner unless one is injected. */

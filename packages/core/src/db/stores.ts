@@ -441,3 +441,55 @@ export class CrossEventStore {
     return this.get(id)!;
   }
 }
+
+/** Kind of a task dependency (B-058): `after` = order only; `stack` = also start from the other task's branch. */
+export type TaskDepKind = 'after' | 'stack';
+
+export interface TaskDep {
+  taskId: string;
+  dependsOn: string;
+  kind: TaskDepKind;
+  createdAt: string;
+}
+
+/** `task_deps` (migration 9, B-058). Plain storage: validation (cycles, stack rules) is Orchestrator.addDependency's. */
+export class TaskDepStore {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  /** Insert, or change the kind of an existing (taskId, dependsOn) pair. */
+  set(taskId: string, dependsOn: string, kind: TaskDepKind): TaskDep {
+    this.db
+      .prepare(
+        `INSERT INTO task_deps (task_id, depends_on, kind, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (task_id, depends_on) DO UPDATE SET kind = excluded.kind`,
+      )
+      .run(taskId, dependsOn, kind, this.clock.now().toISOString());
+    return this.list({ taskId }).find((d) => d.dependsOn === dependsOn)!;
+  }
+
+  /** Whether a row was removed. */
+  remove(taskId: string, dependsOn: string): boolean {
+    return this.db.prepare('DELETE FROM task_deps WHERE task_id = ? AND depends_on = ?').run(taskId, dependsOn).changes > 0;
+  }
+
+  /** Oldest first. `taskId`: what this task waits for; `dependsOn`: who waits for this task. */
+  list(filter: { taskId?: string; dependsOn?: string } = {}): TaskDep[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.taskId !== undefined) {
+      where.push('task_id = ?');
+      params.push(filter.taskId);
+    }
+    if (filter.dependsOn !== undefined) {
+      where.push('depends_on = ?');
+      params.push(filter.dependsOn);
+    }
+    const rows = this.db
+      .prepare(`SELECT task_id, depends_on, kind, created_at FROM task_deps ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid`)
+      .all(...params) as { task_id: string; depends_on: string; kind: TaskDepKind; created_at: string }[];
+    return rows.map((r) => ({ taskId: r.task_id, dependsOn: r.depends_on, kind: r.kind, createdAt: r.created_at }));
+  }
+}

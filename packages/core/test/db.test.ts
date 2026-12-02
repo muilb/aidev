@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { CrossEventStore, ProjectStore, SCHEMA_VERSION, TaskStore, aidevHome, defaultDbPath, openDatabase, type Db } from '../src/index.js';
+import { CrossEventStore, ProjectStore, SCHEMA_VERSION, TaskDepStore, TaskStore, aidevHome, defaultDbPath, openDatabase, type Db } from '../src/index.js';
 import { tempDir } from './helpers.js';
 
 let db: Db | undefined;
@@ -365,5 +365,65 @@ describe('migration 8 (B-057)', () => {
     expect(store.list({ kind: 'overlap', status: 'open' })).toEqual([]);
     expect(store.update(o.id, { payload: { projectId: 'p1', files: ['a', 'b'] }, decision: null })).toMatchObject({ decision: null, status: 'resolved', payload: { files: ['a', 'b'] } });
     expect(() => store.update(999, { status: 'dismissed' })).toThrow(/not found/);
+  });
+});
+
+describe('migration 9 (B-058)', () => {
+  it('upgrades a v8 database with data; task_deps is created empty and TaskDepStore round-trips', () => {
+    dir = tempDir();
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id),
+        description TEXT NOT NULL, skill TEXT, approve_plan INTEGER NOT NULL DEFAULT 0, approve_pr INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER, state TEXT NOT NULL, iteration INTEGER NOT NULL DEFAULT 0, end_reason TEXT, end_detail TEXT,
+        plan TEXT, branch TEXT, worktree_path TEXT, pr_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+        type TEXT NOT NULL, payload TEXT NOT NULL, hash_prev TEXT NOT NULL, hash TEXT NOT NULL);
+      ALTER TABLE tasks ADD COLUMN resolved_skill TEXT;
+      ALTER TABLE tasks ADD COLUMN pr_kind TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_provider TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_model TEXT;
+      ALTER TABLE tasks ADD COLUMN reviewer_effort TEXT;
+      ALTER TABLE tasks ADD COLUMN gate_baseline TEXT;
+      ALTER TABLE tasks ADD COLUMN implementer_session_id TEXT;
+      ALTER TABLE tasks ADD COLUMN base_ref TEXT;
+      ALTER TABLE tasks ADD COLUMN forked_from TEXT;
+      ALTER TABLE tasks ADD COLUMN fork_point TEXT;
+      ALTER TABLE tasks ADD COLUMN flow TEXT;
+      ALTER TABLE tasks ADD COLUMN flow_def TEXT;
+      CREATE TABLE cross_events (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, task_ids TEXT NOT NULL, payload TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', decision TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO projects VALUES ('p1', 'demo', '/repo', 't');
+      INSERT INTO tasks (id, seq, project_id, description, state, created_at, updated_at) VALUES ('t1', 1, 'p1', 'old task', 'PR_CREATED', 't', 't');
+      INSERT INTO cross_events (kind, task_ids, payload, created_at, updated_at) VALUES ('overlap', '["t1","t2"]', '{}', 't', 't');
+    `);
+    old.pragma('user_version = 8');
+    old.close();
+
+    db = openDatabase({ path });
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(9);
+    expect(new TaskStore(db).get('t1')).toMatchObject({ description: 'old task', state: 'PR_CREATED' });
+    expect(new CrossEventStore(db).list()).toHaveLength(1);
+
+    const store = new TaskDepStore(db);
+    expect(store.list()).toEqual([]);
+    expect(store.set('t2', 't1', 'after')).toMatchObject({ taskId: 't2', dependsOn: 't1', kind: 'after' });
+    store.set('t3', 't1', 'stack');
+    expect(store.set('t2', 't1', 'stack').kind).toBe('stack'); // same pair → kind changes, no second row
+    expect(store.list({ dependsOn: 't1' }).map((d) => [d.taskId, d.kind])).toEqual([
+      ['t2', 'stack'],
+      ['t3', 'stack'],
+    ]);
+    expect(store.list({ taskId: 't3' })).toHaveLength(1);
+    expect(() => db!.prepare("INSERT INTO task_deps VALUES ('t4', 't1', 'before', 't')").run()).toThrow(/CHECK/);
+    expect(store.remove('t2', 't1')).toBe(true);
+    expect(store.remove('t2', 't1')).toBe(false);
+    expect(store.list().map((d) => d.taskId)).toEqual(['t3']);
   });
 });

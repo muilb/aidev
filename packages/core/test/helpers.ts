@@ -11,6 +11,7 @@ import {
   InMemorySkillRegistry,
   Orchestrator,
   ProjectStore,
+  TaskDepStore,
   TaskStore,
   openDatabase,
   type FakeDeciderOptions,
@@ -49,6 +50,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const tasks = new TaskStore(db);
   const projects = new ProjectStore(db);
   const crossEvents = new CrossEventStore(db);
+  const taskDeps = new TaskDepStore(db);
   const implementer = new FakeProvider(opts.provider);
   const reviewer = opts.reviewer ? new FakeProvider({ id: 'fake', ...opts.reviewer }) : implementer;
   const gates = new FakeGateRunner(opts.gates);
@@ -56,7 +58,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const decider = new FakeDecider(opts.decider);
   const skills = new InMemorySkillRegistry(opts.skills ?? []);
   const orchestrator = new Orchestrator(
-    { tasks, projects, audit, crossEvents, implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}) },
+    { tasks, projects, audit, crossEvents, taskDeps, implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}) },
     { agentTimeoutMs: 5_000, ...opts.config },
   );
   const events: OrchestratorEvent[] = [];
@@ -70,6 +72,7 @@ export function createHarness(opts: HarnessOptions = {}) {
     tasks,
     projects,
     crossEvents,
+    taskDeps,
     implementer,
     reviewer,
     gates,

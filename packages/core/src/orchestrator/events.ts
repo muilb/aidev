@@ -92,10 +92,40 @@ export type OrchestratorEventBody =
    * `crossEventId` = the `cross_events` row (kind `overlap`). Only recorded when there is an overlap.
    */
   | { type: 'overlap_detected'; taskId: string; taskIds: string[]; files: string[]; crossEventId: number }
+  /**
+   * B-058: the dependencies of `taskId` changed (actor `user`): `added` or `removed`, `deps` = the full list
+   * afterwards; `crossEventId` when it came from a cross-event decision.
+   */
+  | { type: 'deps_changed'; taskId: string; added?: TaskDepRef; removed?: TaskDepRef; deps: TaskDepRef[]; crossEventId?: number }
+  /** B-058: a running task is held at a step boundary until every task in `waitingOn` is PR_CREATED. Only recorded when it happens. */
+  | { type: 'task_paused'; taskId: string; waitingOn: WaitingOn[] }
+  /** B-058: the hold ended (dependencies met or removed); the next step starts now. */
+  | { type: 'task_unpaused'; taskId: string }
+  /** B-058: a `stack` task's worktree starts from `sha`, the last commit of `on`'s branch; PR base = `on`'s base branch (Q13b). */
+  | { type: 'task_stacked'; taskId: string; on: string; onSeq: number | null; sha: string; baseBranch?: string }
+  /** B-058: the user decided an open cross-session event (recorded on each task it involves). */
+  | { type: 'cross_event_decided'; taskId: string; crossEventId: number; kind: string; action: CrossEventAction; taskIds: string[]; first?: string }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }
   | { type: 'task_finished'; taskId: string; state: TaskState; reason?: EndReason; detail?: string; iterations: number; usage: Record<AgentRole, UsageTotals> };
+
+/** One dependency of a task (B-058): it waits for `dependsOn` to be PR_CREATED. */
+export interface TaskDepRef {
+  dependsOn: string;
+  kind: 'after' | 'stack';
+}
+
+/** An unmet dependency (B-058): why a task is still queued or paused. */
+export interface WaitingOn {
+  taskId: string;
+  seq: number;
+  state: TaskState;
+  kind: 'after' | 'stack';
+}
+
+/** How the user handles a cross-session event (B-058). */
+export type CrossEventAction = 'sequence' | 'stack' | 'ignore';
 
 export type OrchestratorEvent = OrchestratorEventBody & { auditId: number; ts: string };
 

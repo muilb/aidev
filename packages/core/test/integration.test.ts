@@ -15,6 +15,7 @@ import {
   Orchestrator,
   ProjectStore,
   ScriptGateRunner,
+  TaskDepStore,
   TaskStore,
   openDatabase,
   reviewJson,
@@ -122,6 +123,7 @@ function setup(gatesYaml: string, provider: FakeProviderOptions, skills: Skill[]
     workspace: new GitWorkspace({ home, gh: noGh }),
     decider: new FakeDecider(),
     skills: new InMemorySkillRegistry(skills),
+    taskDeps: new TaskDepStore(db),
   };
   const orchestrator = new Orchestrator(deps, { agentTimeoutMs: 30_000 });
   const events: OrchestratorEvent[] = [];
@@ -358,6 +360,29 @@ loop: { max_iterations: 2 }
     sh(wt, 'reset', '-q', '--hard', env.tasks.get(t.id)!.baseRef!);
     await expect(env.orchestrator.resume(t.id, { from: 'REVIEWING' })).rejects.toMatchObject({ code: 'head_changed' });
     expect(env.tasks.get(t.id)).toMatchObject({ state: 'FAILED', endReason: 'model_unavailable' });
+  });
+});
+
+describe('integration: stack (B-058)', () => {
+  it('B stacked on A waits for PR_CREATED, then its worktree starts from the last commit of aidev/<A>; PR base = main (Q13b)', async () => {
+    const env = setup(`gates:
+  quick: [{ name: extra, run: "node gates/extra.mjs", timeout: 30 }]
+`, { phases: { plan: PLAN, implement: [{ files: { 'hello.txt': 'hello\n' } }, { files: { 'second.txt': 'two\n' } }], review: PASS } });
+    const a = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add hello' });
+    const b = env.orchestrator.createTask({ projectId: env.project.id, description: 'Add second' }, { dependsOn: [{ taskId: a.id, kind: 'stack' }] });
+    await env.orchestrator.whenIdle();
+    expect(env.tasks.get(a.id)!.state).toBe('PR_CREATED');
+    const stacked = env.tasks.get(b.id)!;
+    expect(stacked.state).toBe('PR_CREATED');
+    const aSha = sh(env.repo, 'rev-parse', `aidev/${a.id}`);
+    expect(stacked).toMatchObject({ baseRef: aSha, branch: `aidev/${b.id}`, forkedFrom: null });
+    // B's branch contains A's commit; B's own diff is only its new file.
+    expect(sh(env.repo, 'merge-base', '--is-ancestor', aSha, `aidev/${b.id}`)).toBe('');
+    expect(sh(env.repo, 'show', `aidev/${b.id}:hello.txt`)).toBe('hello');
+    expect(sh(env.repo, 'diff', '--name-only', `${aSha}..aidev/${b.id}`)).toBe('second.txt');
+    expect(ofType(env.events, 'task_stacked')).toEqual([expect.objectContaining({ taskId: b.id, on: a.id, sha: aSha, baseBranch: 'main' })]);
+    expect(ofType(env.events, 'workspace_created').find((e) => e.taskId === b.id)).toMatchObject({ baseRef: aSha, baseBranch: 'main' });
+    expect(env.audit.verify().ok).toBe(true);
   });
 });
 

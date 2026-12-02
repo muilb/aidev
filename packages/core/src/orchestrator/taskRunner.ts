@@ -82,6 +82,13 @@ export interface TaskRunnerHost {
    * release function; rejects with `signal.reason` when the signal aborts while waiting.
    */
   acquireAgentSlot(providerId: string, signal: AbortSignal): Promise<() => void>;
+  /**
+   * B-058: called before every flow step; a promise = the task is held (unmet dependency) and the step starts
+   * once it resolves (rejects with `signal.reason` on abort); undefined = go on without an extra tick.
+   */
+  pauseGate?(taskId: string, signal: AbortSignal): Promise<void> | undefined;
+  /** B-058: where a fresh (non-fork) run's worktree starts, for a task stacked on another; undefined = the repo HEAD. */
+  stackBase?(taskId: string): { baseRef: string; baseBranch?: string } | undefined;
 }
 
 export type ApprovalKind = 'plan' | 'pr';
@@ -624,6 +631,19 @@ export class TaskRunner {
     };
   }
 
+  /** B-058: every step first passes the host's pause gate (step boundary); not held → no extra tick, same events. */
+  private pausable(h: FlowHost): FlowHost {
+    const gate = this.host.pauseGate?.bind(this.host);
+    if (!gate) return h;
+    const held =
+      <A extends unknown[], R>(fn: (...a: A) => Promise<R>) =>
+      (...a: A): Promise<R> => {
+        const wait = gate(this.taskId, this.stop.signal);
+        return wait ? wait.then(() => fn(...a)) : fn(...a);
+      };
+    return { ...h, plan: held(h.plan), approval: held(h.approval), implement: held(h.implement), gate: held(h.gate), review: held(h.review), pr: held(h.pr) };
+  }
+
   /** Workspace, skill, gate session, flow and iteration cap of a fresh run; then the flow from its first step. */
   private async runTask(ctx: RunContext): Promise<void> {
     const { deps, config } = this;
@@ -640,7 +660,7 @@ export class TaskRunner {
     // A fork starts from its fork point and keeps the source's PR base branch (B-023, Q13b); the gate baseline below is
     // captured on this worktree, i.e. integrity is measured against the fork point, not the source's base (D-103).
     const source = task.forkedFrom && task.forkPoint ? deps.tasks.get(task.forkedFrom) : undefined;
-    const forkBase = source ? { baseRef: task.forkPoint!, ...baseBranchOf(deps, source.id) } : {};
+    const forkBase = source ? { baseRef: task.forkPoint!, ...baseBranchOf(deps, source.id) } : (this.host.stackBase?.(task.id) ?? {});
     const handle = await this.collab(ctx, 'workspace_error', () => deps.workspace.create({ taskId: task.id, repoPath: project.path, ...forkBase }, { signal }));
     ctx.handle = handle;
     deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd, baseRef: handle.baseRef });
@@ -672,7 +692,7 @@ export class TaskRunner {
     const maxIterations = task.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
 
-    await runFlow(this.flowHost(flow, source?.seq), { flow, maxIterations });
+    await runFlow(this.pausable(this.flowHost(flow, source?.seq)), { flow, maxIterations });
   }
 
   /**
@@ -766,7 +786,7 @@ export class TaskRunner {
       const last = lastRoundFindings(deps.audit.list({ taskId: stored.id }), ctx.iteration);
       resume = { at: 'IMPLEMENTING', findings: last.findings, openReviewFindings: last.open, ...(opts.note ? { note: opts.note } : {}) };
     }
-    await runFlow(this.flowHost(flow), { flow, maxIterations, plan: stored.plan ?? '', resume });
+    await runFlow(this.pausable(this.flowHost(flow)), { flow, maxIterations, plan: stored.plan ?? '', resume });
   }
 
 

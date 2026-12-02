@@ -1,4 +1,4 @@
-import { loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task } from '@aidev/core';
+import { loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
@@ -75,6 +75,12 @@ export interface TaskView extends Task {
   resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
   /** B-030: the stepper of the summary (same shape, `stepsFor`), computed from state/plan/iteration only (no audit read). For FAILED/STOPPED the failed step is a guess (`guessLastActive`). */
   steps: SummaryStep[];
+  /** B-058: what the task depends on (`after` / `stack`). */
+  dependsOn: TaskDepRef[];
+  /** B-058: dependencies not PR_CREATED yet (`{taskId, seq, state, kind}`): why a queued task has not started or a running one is paused. */
+  waitingOn: WaitingOn[];
+  /** B-058: running but held at a step boundary until `waitingOn` is empty. */
+  paused: boolean;
 }
 
 /**
@@ -124,5 +130,8 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
     steps: stepsFor(task.state, guessLastActive(task), task.approvePlan, task.iteration, await taskStepKeys(task, project, agentCtx.env, agentCtx.settings.get().allowFlowsWithoutReview)),
+    dependsOn: orch.dependencies(task.id),
+    waitingOn: orch.waitingOn(task.id),
+    paused: orch.pausedTaskIds().includes(task.id),
   };
 }

@@ -129,6 +129,114 @@ describe('server (fake mode)', () => {
     expect(c.effectiveAgents.reviewer.source.model).toBe('default');
   });
 
+  describe('B-058: task dependencies + cross-event decisions', () => {
+    const del = (url: string) => app.inject({ method: 'DELETE', url, headers: LOCAL });
+    const state = async (id: string) => (await getJson(`/api/tasks/${id}`)).task.state as string;
+    const awaitingPr = (id: string) => until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'pr');
+
+    it('POST /api/tasks dependsOn: B waits (waitingOn) until A is PR_CREATED; deps API; cycle 400, unknown 400/404, stack on a started task 409', async () => {
+      const projectId = await registerProject();
+      const a = (await post('/api/tasks', { projectId, description: 'a', approvePR: true })).json().task;
+      await awaitingPr(a.id);
+      const rb = await post('/api/tasks', { projectId, description: 'b', dependsOn: [{ taskId: a.id, kind: 'after' }] });
+      expect(rb.statusCode).toBe(201);
+      const b = rb.json().task;
+      expect(b).toMatchObject({ state: 'CREATED', queued: true, paused: false, dependsOn: [{ dependsOn: a.id, kind: 'after' }] });
+      expect(b.waitingOn).toEqual([{ taskId: a.id, seq: a.seq, state: 'AWAITING_PR_APPROVAL', kind: 'after' }]);
+
+      // Errors.
+      const cyc = await post(`/api/tasks/${a.id}/deps`, { dependsOn: b.id });
+      expect(cyc.statusCode).toBe(400);
+      expect(cyc.json()).toMatchObject({ code: 'cycle' });
+      expect((await post(`/api/tasks/${a.id}/deps`, { dependsOn: 'nope' })).json()).toMatchObject({ code: 'unknown_dependency' });
+      expect((await post(`/api/tasks/nope/deps`, { dependsOn: a.id })).statusCode).toBe(404);
+      expect((await post(`/api/tasks/${b.id}/deps`, { dependsOn: a.id, kind: 'later' })).statusCode).toBe(400);
+      const bad = await post('/api/tasks', { projectId, description: 'c', dependsOn: [{ taskId: 'nope', kind: 'after' }] });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json()).toMatchObject({ code: 'unknown_dependency' });
+      const stack = await post(`/api/tasks/${a.id}/deps`, { dependsOn: b.id, kind: 'stack' });
+      expect(stack.statusCode).toBe(400); // cycle is checked first
+      const c = (await post('/api/tasks', { projectId, description: 'c', dependsOn: [{ taskId: b.id, kind: 'after' }] })).json().task;
+      const d = (await post('/api/tasks', { projectId, description: 'd', dependsOn: [{ taskId: b.id, kind: 'after' }] })).json().task;
+      const started = await post(`/api/tasks/${a.id}/deps`, { dependsOn: d.id, kind: 'stack' });
+      expect(started.statusCode).toBe(400); // d → b → a: cycle
+      const e = (await post('/api/tasks', { projectId, description: 'e', approvePlan: true })).json().task;
+      const st = await post(`/api/tasks/${a.id}/deps`, { dependsOn: e.id, kind: 'stack' });
+      expect(st.statusCode).toBe(409);
+      expect(st.json()).toMatchObject({ code: 'stack_started', hint: 'fork' });
+
+      // Add / remove through the API.
+      const added = await post(`/api/tasks/${c.id}/deps`, { dependsOn: a.id });
+      expect(added.statusCode).toBe(200);
+      expect(added.json().deps).toEqual([{ dependsOn: b.id, kind: 'after' }, { dependsOn: a.id, kind: 'after' }]);
+      const removed = await del(`/api/tasks/${c.id}/deps/${b.id}`);
+      expect(removed.json()).toMatchObject({ deps: [{ dependsOn: a.id, kind: 'after' }] });
+      expect((await del(`/api/tasks/${c.id}/deps/${b.id}`)).json()).toMatchObject({ code: 'not_a_dependency' });
+      expect((await del(`/api/tasks/${c.id}/deps/${b.id}`)).statusCode).toBe(404);
+      const hist = (await getJson(`/api/tasks/${c.id}/history`)).events.map((x: any) => x.type);
+      expect(hist.filter((t: string) => t === 'deps_changed')).toHaveLength(3);
+
+      expect((await post(`/api/tasks/${a.id}/pr/approve`)).statusCode).toBe(200);
+      await until(async () => (await state(b.id)) === 'PR_CREATED' && (await state(c.id)) === 'PR_CREATED' && (await state(d.id)) === 'PR_CREATED');
+      expect((await getJson(`/api/tasks/${b.id}`)).task.waitingOn).toEqual([]);
+      expect((await post(`/api/tasks/${b.id}/deps`, { dependsOn: a.id })).json()).toMatchObject({ code: 'already_finished' });
+      await post(`/api/tasks/${e.id}/stop`);
+    });
+
+    it('GET /api/cross-events filters; decide ignore / sequence / errors', async () => {
+      const projectId = await registerProject();
+      const a = (await post('/api/tasks', { projectId, description: 'a' })).json().task;
+      const b = (await post('/api/tasks', { projectId, description: 'b' })).json().task;
+      await until(async () => (await state(a.id)) === 'PR_CREATED' && (await state(b.id)) === 'PR_CREATED');
+      const store = ctx.deps.crossEvents!;
+      const r1 = store.create({ kind: 'overlap', taskIds: [a.id, b.id], payload: { projectId, files: ['x.ts'] } });
+      const r2 = store.create({ kind: 'handoff', taskIds: [b.id, 'zz'], payload: {} });
+      expect((await getJson('/api/cross-events')).crossEvents.map((r: any) => r.id)).toEqual([r1.id, r2.id]);
+      expect((await getJson('/api/cross-events?kind=overlap')).crossEvents.map((r: any) => r.id)).toEqual([r1.id]);
+      expect((await getJson(`/api/cross-events?taskId=${a.id}`)).crossEvents.map((r: any) => r.id)).toEqual([r1.id]);
+      expect((await app.inject({ method: 'GET', url: '/api/cross-events?status=bogus' })).statusCode).toBe(400);
+
+      expect((await post(`/api/cross-events/${r1.id}/decide`, { action: 'merge' })).statusCode).toBe(400);
+      expect((await post(`/api/cross-events/999/decide`, { action: 'ignore' })).statusCode).toBe(404);
+      expect((await post(`/api/cross-events/abc/decide`, { action: 'ignore' })).statusCode).toBe(404);
+      const ign = await post(`/api/cross-events/${r2.id}/decide`, { action: 'ignore' });
+      expect(ign.statusCode).toBe(200);
+      expect(ign.json().crossEvent).toMatchObject({ status: 'dismissed', decision: { action: 'ignore' } });
+      const again = await post(`/api/cross-events/${r2.id}/decide`, { action: 'ignore' });
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ code: 'not_open' });
+      expect((await post(`/api/cross-events/${r1.id}/decide`, { action: 'sequence', first: 'nope' })).json()).toMatchObject({ code: 'invalid_decision' });
+      // Both finished: the sequence dependency is already met; a PR_CREATED task cannot get one → 409, row stays open.
+      const seq = await post(`/api/cross-events/${r1.id}/decide`, { action: 'sequence', first: a.id });
+      expect(seq.statusCode).toBe(409);
+      expect(seq.json()).toMatchObject({ code: 'already_finished' });
+      expect((await getJson('/api/cross-events?status=open')).crossEvents.map((r: any) => r.id)).toEqual([r1.id]);
+    });
+
+    it('decide sequence on two running tasks: the later one pauses at its next step until the first is PR_CREATED', async () => {
+      expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { maxPerProject: 2 }, headers: LOCAL })).statusCode).toBe(200);
+      const projectId = await registerProject();
+      const a = (await post('/api/tasks', { projectId, description: 'a', approvePR: true })).json().task;
+      await awaitingPr(a.id);
+      const b = (await post('/api/tasks', { projectId, description: 'b', approvePlan: true })).json().task;
+      await until(async () => (await getJson(`/api/tasks/${b.id}`)).task.pendingApproval === 'plan');
+      const row = ctx.deps.crossEvents!.create({ kind: 'overlap', taskIds: [a.id, b.id], payload: { projectId, files: ['x.ts'] } });
+      const r = await post(`/api/cross-events/${row.id}/decide`, { action: 'sequence' });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().crossEvent).toMatchObject({ status: 'resolved', decision: { action: 'sequence', first: a.id, second: b.id, kind: 'after' } });
+      expect((await post(`/api/tasks/${b.id}/plan/approve`)).statusCode).toBe(200);
+      const paused = await until(async () => {
+        const t = (await getJson(`/api/tasks/${b.id}`)).task;
+        return t.paused ? t : undefined;
+      });
+      expect(paused.waitingOn).toEqual([{ taskId: a.id, seq: a.seq, state: 'AWAITING_PR_APPROVAL', kind: 'after' }]);
+      expect((await post(`/api/tasks/${a.id}/pr/approve`)).statusCode).toBe(200);
+      await until(async () => (await state(b.id)) === 'PR_CREATED');
+      const types = (await getJson(`/api/tasks/${b.id}/history`)).events.map((x: any) => x.type);
+      expect(types).toEqual(expect.arrayContaining(['deps_changed', 'cross_event_decided', 'task_paused', 'task_unpaused']));
+    });
+  });
+
   describe('B-054: flows', () => {
     const OVERRIDE = {
       name: 'mine',

@@ -11,6 +11,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Finding, Severity } from '../types.js';
+import { hashBuiltinGate } from './builtinGates.js';
 import { DEFAULT_GATE_TIMEOUT_SEC } from './config.js';
 import { runCommand, type RunCommandResult } from './process.js';
 import { defaultPythonResolver, resolveGateLaunch, type PythonResolver } from './runtime.js';
@@ -178,8 +179,9 @@ const usesShell = (d: GateDefinition): boolean => (d.runtime ?? 'shell') === 'sh
  */
 export function referencedScripts(gate: GateDefinition | string, cwd: string): string[] {
   const out = new Set<string>();
+  if (!isShell(gate) && gate.run === undefined) return []; // `use: builtin/…` runs no script file
   if (isShell(gate) || usesShell(gate)) {
-    const command = isShell(gate) ? gate : gate.run;
+    const command = isShell(gate) ? gate : gate.run ?? '';
     const tokens = command.match(/"[^"]*"|'[^']*'|[^\s;&|<>()`]+/g) ?? [];
     for (const token of tokens) {
       const t = token.replace(/^["']|["']$/g, '').replace(/^[A-Za-z_][A-Za-z0-9_]*=/, '');
@@ -188,7 +190,7 @@ export function referencedScripts(gate: GateDefinition | string, cwd: string): s
       if (rel) out.add(rel);
     }
   } else {
-    const own = fileInside(gate.run, cwd);
+    const own = fileInside(gate.run ?? '', cwd);
     if (own) out.add(own);
     for (const a of gate.args ?? []) {
       if (SCRIPT_EXT.test(a)) {
@@ -205,10 +207,11 @@ export function referencedScripts(gate: GateDefinition | string, cwd: string): s
  * referenced script. A plain command string, or a shell definition, hashes exactly as before B-039.
  */
 export function hashGateCommand(gate: GateDefinition | string, cwd: string): string {
+  if (!isShell(gate) && gate.use !== undefined) return hashBuiltinGate(gate);
   const h = createHash('sha256');
   if (isShell(gate)) h.update('cmd\0').update(gate);
-  else if (usesShell(gate)) h.update('cmd\0').update(gate.run);
-  else h.update('rt\0').update(gate.runtime ?? '').update('\0').update(gate.run).update('\0').update(JSON.stringify(gate.args ?? []));
+  else if (usesShell(gate)) h.update('cmd\0').update(gate.run ?? '');
+  else h.update('rt\0').update(gate.runtime ?? '').update('\0').update(gate.run ?? '').update('\0').update(JSON.stringify(gate.args ?? []));
   for (const rel of referencedScripts(gate, cwd)) {
     try {
       h.update('\0file\0').update(rel).update('\0').update(readFileSync(resolve(cwd, rel)));
@@ -285,6 +288,10 @@ export function abortedResult(gate: string): GateResult {
 
 /** Run one command gate, retrying up to `retry_on_flaky` times while it fails. */
 export async function runScriptGate(def: GateDefinition, ctx: ScriptGateContext): Promise<GateResult> {
+  if (def.run === undefined) {
+    return { gate: def.name, status: 'env_error', summary: 'internal: a `use` gate is run by the gate session, not as a command', findings: [] };
+  }
+  const run = def.run;
   const timeoutSec = def.timeout ?? ctx.defaultTimeoutSec ?? DEFAULT_GATE_TIMEOUT_SEC;
   const attempts = 1 + (def.retry_on_flaky ?? 0);
   const scriptHash = hashGateCommand(def, ctx.cwd);
@@ -298,7 +305,7 @@ export async function runScriptGate(def: GateDefinition, ctx: ScriptGateContext)
     const env = { ...(ctx.env ?? defaultGateEnv()), AIDEV_GATE: def.name, AIDEV_GATE_ATTEMPT: String(attempt) };
     let r: RunCommandResult;
     if (usesShell(def)) {
-      r = await runCommand({ command: def.run, cwd: ctx.cwd, timeoutMs: timeoutSec * 1000, env, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+      r = await runCommand({ command: run, cwd: ctx.cwd, timeoutMs: timeoutSec * 1000, env, ...(ctx.signal ? { signal: ctx.signal } : {}) });
     } else {
       const launch = await resolveGateLaunch(def, env, ctx.resolvePython ?? defaultPythonResolver);
       if (!launch.ok) {

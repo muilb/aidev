@@ -8,7 +8,8 @@ import { captureIntegrityBaseline, runIntegrityGate, INTEGRITY_GATE, type Integr
 import { abortedResult, defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
 import type { PythonResolver } from './runtime.js';
 import { snapshotChecksum, snapshotWorktree } from './snapshot.js';
-import { GATE_CONTEXT_ENV, GateContextFile, buildGateContext } from './context.js';
+import { GATE_CONTEXT_ENV, GateContextFile, buildGateContext, type GateContextV2 } from './context.js';
+import { runBuiltinGate } from './builtinGates.js';
 import { diffFileStats } from '../workspace/gitWorkspace.js';
 import type { FileStat } from '../workspace/types.js';
 import type {
@@ -145,10 +146,13 @@ export class ScriptGateSession implements GateSession {
       if (defs.length === 0) return results;
       // The context is an extra (contract v2): failing to write it (EACCES, disk full…) must not turn
       // the gates into env_error. They run without AIDEV_CONTEXT and the summary carries a warning.
+      // Built-in gates (`use`) read the context object directly and need no file.
+      let context: GateContextV2 | undefined;
       let contextPath: string | undefined;
       let warning: string | undefined;
       try {
-        contextPath = await this.writeContext(stage, input, signal);
+        context = await this.buildContext(stage, input, signal);
+        if (defs.some((d) => d.use === undefined)) contextPath = this.contextFile.write(context, stage);
       } catch (e) {
         warning = `AIDEV_CONTEXT not set: ${errorMessage(e)}`;
       }
@@ -157,7 +161,7 @@ export class ScriptGateSession implements GateSession {
           results.push(abortedResult(def.name));
           continue;
         }
-        const r = await this.script(def, stage, input, contextPath, signal);
+        const r = def.use !== undefined ? await this.builtin(def, stage, input, context, signal) : await this.script(def, stage, input, contextPath, signal);
         results.push(warning && r.summary !== 'aborted' ? { ...r, summary: `${r.summary} [warning: ${warning}]` } : r);
       }
       return results;
@@ -189,8 +193,8 @@ export class ScriptGateSession implements GateSession {
     this.contextFile.dispose();
   }
 
-  /** Write the contract v2 context for this stage run (B-038) and return its path. */
-  private async writeContext(stage: GateStage, input: GateStageInput, signal: AbortSignal): Promise<string> {
+  /** Build the contract v2 context for this stage run (B-038). */
+  private async buildContext(stage: GateStage, input: GateStageInput, signal: AbortSignal): Promise<GateContextV2> {
     const { cwd, baseRef } = input.workspace;
     let changedFiles: FileStat[] | undefined = input.diff?.fileStats;
     if (!changedFiles) {
@@ -204,31 +208,49 @@ export class ScriptGateSession implements GateSession {
     // Checked after the await: never recreate the temp dir once dispose() has removed it.
     signal.throwIfAborted();
     const previous = this.history.iteration === input.iteration ? this.history.stages.filter((s) => s.stage !== stage) : [];
-    return this.contextFile.write(
-      buildGateContext({
-        taskId: input.taskId,
-        description: input.description,
-        stage,
-        iteration: input.iteration,
-        worktree: cwd,
-        baseRef,
-        changedFiles,
-        plan: input.plan,
-        review: input.review,
-        previous: previous.flatMap((s) => s.results.map((result) => ({ stage: s.stage, result }))),
-      }),
+    return buildGateContext({
+      taskId: input.taskId,
+      description: input.description,
       stage,
-    );
+      iteration: input.iteration,
+      worktree: cwd,
+      baseRef,
+      changedFiles,
+      plan: input.plan,
+      review: input.review,
+      previous: previous.flatMap((s) => s.results.map((result) => ({ stage: s.stage, result }))),
+    });
   }
 
-  private script(def: GateDefinition, stage: GateStage, input: GateStageInput, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
-    const env = {
+  private gateEnv(stage: GateStage, input: GateStageInput, contextPath?: string): NodeJS.ProcessEnv {
+    return {
       ...(this.options.env ?? defaultGateEnv()),
       AIDEV_TASK_ID: input.taskId,
       AIDEV_ITERATION: String(input.iteration),
       AIDEV_STAGE: stage,
       ...(contextPath !== undefined ? { [GATE_CONTEXT_ENV]: contextPath } : {}),
     };
+  }
+
+  /** Run a `use: builtin/…` gate in-process on the stage context (B-041). */
+  private async builtin(def: GateDefinition, stage: GateStage, input: GateStageInput, context: GateContextV2 | undefined, signal: AbortSignal): Promise<GateResult> {
+    if (!context) return { gate: def.name, status: 'env_error', summary: 'could not build the gate context for a built-in gate', findings: [] };
+    try {
+      return await runBuiltinGate(def, {
+        context,
+        env: { ...this.gateEnv(stage, input), AIDEV_GATE: def.name },
+        defaultTimeoutSec: this.options.defaultTimeoutSec ?? DEFAULT_GATE_TIMEOUT_SEC,
+        signal,
+        resolvePython: this.options.resolvePython,
+      });
+    } catch (e) {
+      if (signal.aborted) return abortedResult(def.name);
+      return { gate: def.name, status: 'env_error', summary: `gate crashed: ${errorMessage(e)}`, findings: [] };
+    }
+  }
+
+  private script(def: GateDefinition, stage: GateStage, input: GateStageInput, contextPath: string | undefined, signal: AbortSignal): Promise<GateResult> {
+    const env = this.gateEnv(stage, input, contextPath);
     return runScriptGate(def, {
       cwd: input.workspace.cwd,
       env,

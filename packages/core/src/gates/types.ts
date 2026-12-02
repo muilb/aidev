@@ -30,7 +30,14 @@ export interface GateDefinition {
    * `shell` (default): a shell command line. `python` / `node`: path of the script file
    * (relative to the worktree). `binary`: the program to execute.
    */
-  run: string;
+  run?: string;
+  /**
+   * `builtin/<name>` (B-041): an in-process built-in gate instead of `run` (exactly one of the two).
+   * Its options go in `with`. Not combinable with `runtime`, `args` or `retry_on_flaky`.
+   */
+  use?: string;
+  /** Options of a `use` gate; validated by the built-in (a bad value is a config error). */
+  with?: Record<string, unknown>;
   /** How `run` is executed (D-100). Default `shell` = the original behaviour. */
   runtime?: GateRuntime;
   /** Extra argv for `python` / `node` / `binary` (passed as-is, never through a shell). Not allowed with `shell`. */

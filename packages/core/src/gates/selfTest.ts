@@ -12,8 +12,9 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { loadGatesConfig } from './config.js';
-import { GATE_CONTEXT_ENV, GATE_CONTEXT_VERSION, GateContextFile, buildGateContext } from './context.js';
+import { runBuiltinGate } from './builtinGates.js';
+import { DEFAULT_GATE_TIMEOUT_SEC, loadGatesConfig } from './config.js';
+import { GATE_CONTEXT_ENV, GATE_CONTEXT_VERSION, GateContextFile, buildGateContext, type GateContextV2 } from './context.js';
 import type { PythonResolver } from './runtime.js';
 import { defaultGateEnv, referencedScripts, runScriptGate } from './scriptGate.js';
 import type { Finding } from '../types.js';
@@ -110,6 +111,7 @@ function fixtureContext(tmp: string, files: string[], raw: unknown): Record<stri
 
 /** Script files of a gate that live inside the repository (relative POSIX paths). */
 function gateScriptFiles(def: GateDefinition, repo: string): string[] {
+  if (def.run === undefined) return [];
   if ((def.runtime ?? 'shell') === 'shell') return referencedScripts(def.run, repo);
   const out: string[] = [];
   for (const cand of [def.run, ...(def.args ?? [])]) {
@@ -149,14 +151,24 @@ async function runCase(def: GateDefinition, repo: string, fixtureDir: string, ki
         own = undefined; // invalid JSON: the gate still gets the defaults
       }
     }
-    env[GATE_CONTEXT_ENV] = contextFile.write(fixtureContext(tmp, files, own), kind);
-    const r = await runScriptGate(def, {
-      cwd: tmp,
-      env,
-      ...(options.defaultTimeoutSec !== undefined ? { defaultTimeoutSec: options.defaultTimeoutSec } : {}),
-      ...(options.resolvePython ? { resolvePython: options.resolvePython } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    const context = fixtureContext(tmp, files, own);
+    env[GATE_CONTEXT_ENV] = contextFile.write(context, kind);
+    // A `use: builtin/…` gate runs in-process on the fixture's context (base_ref null → every line counts as added).
+    const r = def.use !== undefined
+      ? await runBuiltinGate(def, {
+          context: context as unknown as GateContextV2,
+          env,
+          defaultTimeoutSec: options.defaultTimeoutSec ?? DEFAULT_GATE_TIMEOUT_SEC,
+          signal: options.signal,
+          resolvePython: options.resolvePython,
+        })
+      : await runScriptGate(def, {
+          cwd: tmp,
+          env,
+          ...(options.defaultTimeoutSec !== undefined ? { defaultTimeoutSec: options.defaultTimeoutSec } : {}),
+          ...(options.resolvePython ? { resolvePython: options.resolvePython } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
     const ok = r.status === expected;
     return {
       kind,

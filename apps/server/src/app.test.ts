@@ -104,6 +104,30 @@ describe('server (fake mode)', () => {
     expect(await getJson('/api/meta')).toMatchObject({ fake: true, fakeMode: 'pass' });
   });
 
+  it('B-031: skill approvals/agents/maxIterations fill in what the task body does not give', async () => {
+    const projectId = await registerProject();
+    const dir = join(tmp, 'home', 'skills', 'strict');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, 'skill.yaml'),
+      'description: d\nimplementPrompt: i\nreviewCriteria: r\nmaxIterations: 2\napprovals: { plan: true, pr: true }\nagents:\n  reviewer: { model: rv-skill, effort: low }\n  implementer: { model: im-skill }\n',
+    );
+    const create = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+    // Body omits approvals/agents: the explicitly chosen skill supplies them, with their source.
+    const a = (await create({ skill: 'strict' })).json().task;
+    expect(a).toMatchObject({ approvePlan: true, approvePR: true, maxIterations: null, effectiveMaxIterations: 2 });
+    expect(a.effectiveAgents.reviewer).toMatchObject({ model: 'rv-skill', effort: 'low', source: { model: 'skill', effort: 'skill' } });
+    expect(a.effectiveAgents.implementer).toMatchObject({ provider: 'claude', model: 'im-skill', source: { model: 'skill' } });
+    // A field the client sent wins, even `false`; the reviewer model given by the task wins over the skill's, effort stays the skill's.
+    const b = (await create({ skill: 'strict', approvePlan: false, maxIterations: 5, reviewer: { model: 'rv-task' } })).json().task;
+    expect(b).toMatchObject({ approvePlan: false, approvePR: true, effectiveMaxIterations: 5 });
+    expect(b.effectiveAgents.reviewer).toMatchObject({ model: 'rv-task', effort: 'low', source: { model: 'task', effort: 'skill' } });
+    // `auto` skill is chosen at run time: approvals cannot come from it.
+    const c = (await create({ skill: 'auto' })).json().task;
+    expect(c).toMatchObject({ approvePlan: false, approvePR: false });
+    expect(c.effectiveAgents.reviewer.source.model).toBe('default');
+  });
+
   it('B-007: task implementer/reviewer are stored, validated and reported as effectiveAgents', async () => {
     const projectId = await registerProject();
     const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });

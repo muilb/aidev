@@ -1,4 +1,4 @@
-import { AgentsConfigError, loadAgents, GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AgentsConfigError, loadAgents, type Project, type Skill, type Task, GateSelfTestError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -107,7 +107,13 @@ function parseTaskAgent(v: Record<string, unknown> | null | undefined, field: 'i
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { orchestrator, projects, tasks, audit, skills, settings, db, modelCheck } = ctx;
 
-  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq };
+  // B-031: the skill a task uses (resolved one, else the requested one); a started task reads project skills from its
+  // worktree (committed files, like the run itself), a queued one from the repo's working directory.
+  const skillOf = async (t: Task, p: Project | undefined) => {
+    const name = t.resolvedSkill ?? t.skill;
+    return name ? skills.get(name) : undefined;
+  };
+  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf };
   const getTask = (id: string) => {
     const t = tasks.get(id);
     if (!t) throw new HttpError(404, 'task not found');
@@ -162,7 +168,16 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/api/skills', async () => {
     const list = await skills.list();
     return {
-      skills: list.map((s) => ({ name: s.name, description: s.description, extraGates: s.extraGates.map((g) => g.name) })),
+      skills: list.map((s) => ({
+        name: s.name,
+        description: s.description,
+        extraGates: s.extraGates.map((g) => g.name),
+        ...(s.whenToUse ? { whenToUse: s.whenToUse } : {}),
+        ...(s.agents ? { agents: s.agents } : {}),
+        ...(s.maxIterations !== undefined ? { maxIterations: s.maxIterations } : {}),
+        ...(s.approvals ? { approvals: s.approvals } : {}),
+        ...(s.tools ? { tools: s.tools } : {}),
+      })),
       warnings: skills.lastWarnings,
     };
   });
@@ -182,8 +197,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
 
   /** The first role whose effective model is cached `unavailable`, as the 422 body (B-010, D-108). */
-  const unavailableAgent = (sel: Record<string, string | null>, roles: readonly ('implementer' | 'reviewer')[] = ['implementer', 'reviewer']) => {
-    const eff = effectiveAgents(sel as never, settings, ctx.env);
+  const unavailableAgent = (sel: Record<string, string | null>, roles: readonly ('implementer' | 'reviewer')[] = ['implementer', 'reviewer'], skill?: Skill) => {
+    const eff = effectiveAgents(sel as never, settings, ctx.env, skill);
     for (const role of roles) {
       const { provider, model } = eff[role];
       if (!model || modelCheck.get({ provider: provider as ModelRef['provider'], model }).status !== 'unavailable') continue;
@@ -199,19 +214,22 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
-    if (skill && !(await skills.get(skill))) throw new HttpError(400, `unknown skill: ${skill}`);
+    const chosenSkill = skill ? await skills.get(skill) : undefined;
+    if (skill && !chosenSkill) throw new HttpError(400, `unknown skill: ${skill}`);
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
     // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
-    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort });
+    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort }, undefined, chosenSkill);
     if (blocked) return reply.code(422).send(blocked);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const task = orchestrator.createTask({
       projectId: body.projectId,
       description: body.description,
       skill,
-      approvePlan: body.approvePlan ?? false,
-      approvePR: body.approvePR ?? false,
+      // B-031 (Q9c): "the task chose" = the field is in the body. Else the explicitly chosen skill, else off.
+      // A skill picked by the Decider at run time (`auto`) cannot set approvals (they are fixed at creation).
+      approvePlan: body.approvePlan ?? chosenSkill?.approvals?.plan ?? false,
+      approvePR: body.approvePR ?? chosenSkill?.approvals?.pr ?? false,
       maxIterations: body.maxIterations ?? null,
       implementerProvider: impl.provider,
       implementerModel: impl.model,

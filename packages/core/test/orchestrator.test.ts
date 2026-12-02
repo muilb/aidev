@@ -1529,3 +1529,54 @@ describe('Orchestrator — scheduler limits (B-026)', () => {
     expect(ofType(h.events, 'agent_prompt').map((e) => e.taskId)).toEqual([a.id]);
   });
 });
+
+describe('Orchestrator — skill defaults (B-031)', () => {
+  const base = { description: 'd', implementPrompt: '', reviewCriteria: '', extraGates: [] };
+
+  it('skill agents.<role> model/effort are used; a task value wins field by field', async () => {
+    const skills: Skill[] = [{ name: 's', ...base, agents: { implementer: { model: 'sk-im', effort: 'high' }, reviewer: { model: 'sk-rm', effort: 'low' } } } as Skill];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } }, skills });
+    const first = await h.run({ skill: 's' });
+    expect(h.implementer.calls.map((c) => [c.model, c.effort])).toEqual([['sk-im', 'high'], ['sk-im', 'high']]);
+    expect(h.reviewer.calls.map((c) => [c.model, c.effort])).toEqual([['sk-rm', 'low']]);
+    const prompts = h.audit.list({ taskId: first.id }).filter((e) => e.type === 'agent_prompt');
+    expect(prompts.map((e) => (e.payload as { model?: string }).model)).toEqual(['sk-im', 'sk-im', 'sk-rm']);
+    // The task's own model wins; the effort it leaves unset still comes from the skill.
+    await h.run({ skill: 's', reviewerModel: 'task-rm' });
+    expect(h.reviewer.calls.at(-1)).toMatchObject({ model: 'task-rm', effort: 'low' });
+  });
+
+  it('a skill model written for another provider is not passed to the one that runs', async () => {
+    const skills: Skill[] = [{ name: 's', ...base, agents: { reviewer: { provider: 'claude', model: 'claude-only' } } } as Skill];
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL } }, reviewer: { phases: { review: PASS } }, skills });
+    await h.run({ skill: 's' }); // the harness reviewer is codex: skill.provider != provider.id
+    expect(h.reviewer.calls.map((c) => c.model)).toEqual([undefined]);
+  });
+
+  it('skill maxIterations sits between the task and gates.yaml loop.max_iterations', async () => {
+    let n = 0;
+    const skills: Skill[] = [{ name: 's', ...base, maxIterations: 3 } as Skill];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL } },
+      skills,
+      gates: { stages: { g1: () => [gateFail('lint', [{ message: `kind ${String.fromCharCode(97 + n++)}` }])] }, loop: { maxIterations: 2 } },
+    });
+    expect(await h.run({ skill: 's' })).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3 });
+    expect(await h.run({ skill: 's', maxIterations: 4 })).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 4 });
+  });
+
+  it('Decider options use whenToUse when the skill has it', async () => {
+    const seen: string[] = [];
+    const skills: Skill[] = [
+      { name: 'a', ...base, description: 'plain', whenToUse: 'use for docs' } as Skill,
+      { name: 'b', ...base, description: 'plain b' } as Skill,
+    ];
+    h = createHarness({
+      provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } },
+      skills,
+      decider: { chooseSkill: (options: { name: string; description: string }[]) => (seen.push(...options.map((o) => o.description)), 'a') },
+    });
+    await h.run();
+    expect(seen).toEqual(['use for docs', 'plain b']);
+  });
+});

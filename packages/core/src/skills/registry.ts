@@ -4,10 +4,41 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { gateHarnessFields, refineGateDefinition } from '../gates/config.js';
+import { AGENT_EFFORTS, AGENT_PROVIDER_IDS } from '../agents/types.js';
+import { implementerProviderError } from '../orchestrator/agentProviders.js';
 import { aidevHome } from '../paths.js';
 import type { Skill, SkillRegistry } from './types.js';
 
 const nullToUndef = (v: unknown) => (v === null ? undefined : v);
+
+const MAX_MODEL_LENGTH = 200;
+const EMPTY_TO_UNDEF = (v: unknown) => (v === null || (typeof v === 'string' && v.trim() === '') ? undefined : v);
+
+/** One role's agent (same rules as Settings, D-101/D-119): provider claude|codex, model without whitespace, effort valid for the provider. */
+const skillAgentSchema = (role: 'implementer' | 'reviewer') =>
+  z
+    .strictObject({
+      provider: z.preprocess(EMPTY_TO_UNDEF, z.enum(AGENT_PROVIDER_IDS).optional()),
+      model: z.preprocess(
+        (v) => (typeof v === 'string' ? EMPTY_TO_UNDEF(v.trim()) : EMPTY_TO_UNDEF(v)),
+        z
+          .string()
+          .max(MAX_MODEL_LENGTH, `model is too long (max ${MAX_MODEL_LENGTH} characters)`)
+          .regex(/^[^\s\u0000-\u001f]+$/, 'model must not contain whitespace or control characters')
+          .optional(),
+      ),
+      effort: z.preprocess((v) => (typeof v === 'string' ? EMPTY_TO_UNDEF(v.trim()) : EMPTY_TO_UNDEF(v)), z.string().optional()),
+    })
+    .superRefine((a, ctx) => {
+      if (role === 'implementer') {
+        const err = implementerProviderError(a.provider);
+        if (err) ctx.addIssue({ code: 'custom', message: err, path: ['provider'] });
+      }
+      if (a.effort === undefined) return;
+      const provider = a.provider ?? (role === 'implementer' ? 'claude' : undefined);
+      const allowed = provider ? AGENT_EFFORTS[provider] : [...new Set(AGENT_PROVIDER_IDS.flatMap((p) => AGENT_EFFORTS[p]))];
+      if (!allowed.includes(a.effort)) ctx.addIssue({ code: 'custom', message: `effort${provider ? ` for ${provider}` : ''} must be one of: ${allowed.join(', ')}`, path: ['effort'] });
+    });
 
 const SkillFileSchema = z.object({
   description: z.string().min(1),
@@ -31,6 +62,17 @@ const SkillFileSchema = z.object({
     )
     .default([])),
   outputFormat: z.preprocess(nullToUndef, z.string().optional()),
+  whenToUse: z.preprocess(nullToUndef, z.string().trim().min(1).optional()),
+  agents: z.preprocess(
+    nullToUndef,
+    z.strictObject({ implementer: z.preprocess(nullToUndef, skillAgentSchema('implementer').optional()), reviewer: z.preprocess(nullToUndef, skillAgentSchema('reviewer').optional()) }).optional(),
+  ),
+  maxIterations: z.preprocess(nullToUndef, z.number().int().min(1).max(50).optional()),
+  approvals: z.preprocess(nullToUndef, z.strictObject({ plan: z.boolean().optional(), pr: z.boolean().optional() }).optional()),
+  tools: z.preprocess(
+    nullToUndef,
+    z.strictObject({ bash: z.boolean().optional(), writeAllow: z.array(z.string().trim().min(1)).max(100).optional() }).optional(),
+  ),
 });
 const KNOWN_KEYS = new Set(Object.keys(SkillFileSchema.shape));
 

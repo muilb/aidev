@@ -163,6 +163,19 @@ interface PendingApproval {
   resolve: (d: ApprovalDecision) => void;
 }
 
+/**
+ * Model/effort of a role for one turn (B-031): the task's own value, else the skill's `agents.<role>`. The skill's
+ * values apply only to the provider they were written for: its own `provider`, or (when it names none) the default
+ * provider, i.e. only if the task did not pick another one.
+ */
+function skillAwareAgent(ctx: RunContext, role: AgentRole, providerId: string): { model?: string; effort?: string } {
+  const t = ctx.task;
+  const [taskProvider, taskModel, taskEffort] = role === 'implementer' ? [t.implementerProvider, t.implementerModel, t.implementerEffort] : [t.reviewerProvider, t.reviewerModel, t.reviewerEffort];
+  const sk = ctx.skill?.agents?.[role];
+  const skillApplies = sk !== undefined && (sk.provider ?? (taskProvider ? undefined : providerId)) === providerId;
+  return { model: taskModel ?? (skillApplies ? sk.model : undefined) ?? undefined, effort: taskEffort ?? (skillApplies ? sk.effort : undefined) ?? undefined };
+}
+
 const ROLE_ACTOR: Record<AgentRole, Actor> = { implementer: 'claude', reviewer: 'codex' };
 
 /**
@@ -433,7 +446,7 @@ export class TaskRunner {
     // Persist the task-start baselines so a later re-init (resume, B-019) compares against them (B-018).
     const baseline = gates.exportBaseline?.();
     if (baseline !== undefined) deps.tasks.setGateBaseline(task.id, baseline);
-    const maxIterations = task.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
+    const maxIterations = task.maxIterations ?? ctx.skill?.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
     this.checkStopped(ctx);
 
     // ---- PLANNING → G_PLAN → [AWAITING_PLAN_APPROVAL]; a rejected plan re-plans with the comment (not a round, D-24).
@@ -516,7 +529,7 @@ export class TaskRunner {
     );
     ctx.gates = gates;
     // maxIterations was stored by resume() when given (the `stored` snapshot may predate that update).
-    let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
+    let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? ctx.skill?.maxIterations ?? gates.loop.maxIterations ?? config.maxIterations;
     // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
     if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
     this.checkStopped(ctx);
@@ -794,7 +807,7 @@ export class TaskRunner {
   private providerFor(ctx: RunContext, role: AgentRole): AgentProvider {
     const cached = ctx.providers?.[role];
     if (cached) return cached;
-    const chosen = (role === 'implementer' ? ctx.task.implementerProvider : ctx.task.reviewerProvider) ?? undefined;
+    const chosen = ((role === 'implementer' ? ctx.task.implementerProvider : ctx.task.reviewerProvider) ?? ctx.skill?.agents?.[role]?.provider) ?? undefined;
     if (role === 'implementer') {
       const err = implementerProviderError(chosen);
       if (err) throw new TaskEnd('FAILED', 'agent_error', err);
@@ -827,7 +840,7 @@ export class TaskRunner {
         try {
           choice = await deps.decider.chooseSkill({
             taskDescription: task.description,
-            options: all.map((s) => ({ name: s.name, description: s.description })),
+            options: all.map((s) => ({ name: s.name, description: s.whenToUse ?? s.description })),
             signal: ctx.stop.signal,
           });
         } catch (e) {
@@ -961,9 +974,8 @@ export class TaskRunner {
   ): Promise<{ finalText: string; sessionId: string }> {
     const actor = agentActor(role, provider);
     const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
-    // Per-task model/effort of this role (B-005); null → not passed, provider keeps its own default.
-    const model = (role === 'implementer' ? ctx.task.implementerModel : ctx.task.reviewerModel) ?? undefined;
-    const effort = (role === 'implementer' ? ctx.task.implementerEffort : ctx.task.reviewerEffort) ?? undefined;
+    // Model/effort of this role: task (B-005) > skill (B-031); neither → not passed, the provider keeps its own default.
+    const { model, effort } = skillAwareAgent(ctx, role, provider.id);
     this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}) }, actor);
 
     const timeout = new AbortController();

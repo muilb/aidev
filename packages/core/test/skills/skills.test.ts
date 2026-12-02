@@ -96,3 +96,62 @@ describe('skills', () => {
     expect(await loadSkills(join(home, 'absent'))).toEqual({ skills: [], warnings: [] });
   });
 });
+
+describe('skill schema (B-031)', () => {
+  const head = 'description: d\nimplementPrompt: i\nreviewCriteria: r\n';
+  const put = async (name: string, extra: string) => {
+    const dir = join(home, 'skills');
+    await mkdir(join(dir, name), { recursive: true });
+    await writeFile(join(dir, name, 'skill.yaml'), head + extra);
+    return dir;
+  };
+
+  it('parses agents, maxIterations, approvals, tools, whenToUse and the full gate fields', async () => {
+    const dir = await put(
+      'full',
+      [
+        'whenToUse: docs-only changes',
+        'maxIterations: 4',
+        'approvals: { plan: true, pr: false }',
+        'tools: { bash: false, writeAllow: ["docs/**"] }',
+        'agents:',
+        '  implementer: { model: m-impl, effort: high }',
+        '  reviewer: { provider: codex, model: m-rev, effort: ultra }',
+        'extraGates:',
+        '  - { name: g, run: "node x.js", runtime: node, args: [a], lock: db, parallel: true, cache_inputs: ["src/**"] }',
+        '',
+      ].join('\n'),
+    );
+    const { skills, warnings } = await loadSkills(dir);
+    expect(warnings).toEqual([]);
+    expect(skills[0]).toMatchObject({
+      whenToUse: 'docs-only changes',
+      maxIterations: 4,
+      approvals: { plan: true, pr: false },
+      tools: { bash: false, writeAllow: ['docs/**'] },
+      agents: { implementer: { model: 'm-impl', effort: 'high' }, reviewer: { provider: 'codex', model: 'm-rev', effort: 'ultra' } },
+      extraGates: [{ name: 'g', runtime: 'node', args: ['a'], lock: 'db', parallel: true, cache_inputs: ['src/**'] }],
+    });
+  });
+
+  it('an old YAML without the new fields loads with no warning and no new keys', async () => {
+    const dir = await put('old', 'extraGates: []\n');
+    const { skills, warnings } = await loadSkills(dir);
+    expect(warnings).toEqual([]);
+    for (const k of ['whenToUse', 'agents', 'maxIterations', 'approvals', 'tools']) expect(skills[0]).not.toHaveProperty(k);
+  });
+
+  it.each([
+    ['agents:\n  implementer: { provider: codex }\n', 'agents.implementer.provider'],
+    ['agents:\n  reviewer: { provider: codex, effort: nope }\n', 'agents.reviewer.effort'],
+    ['agents:\n  reviewer: { model: "a b" }\n', 'agents.reviewer.model'],
+    ['agents:\n  reviewer: { provider: gpt }\n', 'agents.reviewer.provider'],
+    ['maxIterations: 0\n', 'maxIterations'],
+    ['approvals: { plan: yes-please }\n', 'approvals.plan'],
+  ])('rejects %j with a field-level message', async (extra, field) => {
+    const dir = await put('bad', extra);
+    const { skills, warnings } = await loadSkills(dir);
+    expect(skills).toEqual([]);
+    expect(warnings[0]!.message).toContain(field);
+  });
+});

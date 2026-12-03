@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { depLabel } from '../lib/board';
+import { roundCap } from '../lib/sessions';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
 import { Inspector } from '../Inspector';
@@ -221,7 +222,7 @@ export function TaskDetailPage() {
         <span>
           <span className="muted">Round</span>{' '}
           <span data-testid="task-iteration">
-            {t.iteration} / {t.effectiveMaxIterations}
+            {t.iteration} / {roundCap(t)}
           </span>
         </span>
         {totalTokens(summary.data) > 0 && (

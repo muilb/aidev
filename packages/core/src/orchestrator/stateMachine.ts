@@ -44,6 +44,20 @@ export function canResume(from: TaskState, to: TaskState): boolean {
   return (from === 'FAILED' || from === 'STOPPED') && (RESUME_STATES as readonly TaskState[]).includes(to);
 }
 
+/**
+ * B-082 (D-116): the iteration cap a resumed run counts against, never below the rounds it can reach. Resuming into
+ * IMPLEMENTING allows one more round (`iteration + 1`); resuming into REVIEWING reviews round `iteration` again. An
+ * exhausted cap is raised for that run only (not stored). Raising it to `iteration` for REVIEWING does not change when
+ * the run ends (`iteration >= cap` either way), only that "max_iterations=N reached" names the last round.
+ * `resumed` is the `task_resumed` of the run (its `to` and `iteration`); without one the cap is unchanged. The task
+ * view uses the same rule, so "Round n / max" and the end reason never disagree.
+ */
+export function resumedRunMaxIterations(cap: number, resumed: { to: string; iteration: number } | null | undefined): number {
+  if (resumed?.to === 'IMPLEMENTING') return Math.max(cap, resumed.iteration + 1);
+  if (resumed?.to === 'REVIEWING') return Math.max(cap, resumed.iteration);
+  return cap;
+}
+
 /** The part of a recorded `gate_results` event that resumability depends on. */
 export interface RecordedGateStage {
   stage: GateStage;

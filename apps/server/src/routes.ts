@@ -128,7 +128,15 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const name = t.resolvedSkill ?? t.skill;
     return name ? skills.get(name, t.worktreePath ?? p?.path) : undefined;
   };
-  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf };
+  // B-082: the latest `task_resumed` of a task (its target state and the iteration it resumed at).
+  const lastResumedStmt = db.prepare(`SELECT payload FROM audit_events WHERE task_id = ? AND type = 'task_resumed' ORDER BY id DESC LIMIT 1`);
+  const lastResumed = (taskId: string): { to: string; iteration: number } | undefined => {
+    const row = lastResumedStmt.get(taskId) as { payload: string } | undefined;
+    if (!row) return undefined;
+    const p = JSON.parse(row.payload) as { to?: unknown; iteration?: unknown };
+    return typeof p.to === 'string' && typeof p.iteration === 'number' ? { to: p.to, iteration: p.iteration } : undefined;
+  };
+  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf, lastResumed };
   const getTask = (id: string) => {
     const t = tasks.get(id);
     if (!t) throw new HttpError(404, 'task not found');

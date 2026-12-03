@@ -1,4 +1,4 @@
-import { effectiveBudgetCap, loadFlow, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
+import { effectiveBudgetCap, loadFlow, resumedRunMaxIterations, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
@@ -58,7 +58,11 @@ export interface TaskView extends Task {
   /** The approval this task is waiting for right now, if any. */
   pendingApproval: 'plan' | 'pr' | null;
   queued: boolean;
-  /** task override > skill `maxIterations` (B-031) > gates.yaml `loop.max_iterations` > the app default (D-23). */
+  /**
+   * task override > skill `maxIterations` (B-031) > gates.yaml `loop.max_iterations` > the app default (D-23), raised to
+   * the round a resume into IMPLEMENTING granted (D-116, B-082: `resumedRunMaxIterations`), so it is the cap of the
+   * latest run and matches "max_iterations=N reached".
+   */
   effectiveMaxIterations: number;
   /** B-072: token cap in force (task > skill > Settings); null = no limit. */
   effectiveBudgetCap: number | null;
@@ -105,7 +109,7 @@ export async function taskStepKeys(task: Task, project: Project | undefined, env
   }
 }
 
-export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined; skillOf?: (task: Task, project: Project | undefined) => Promise<Skill | undefined> }): Promise<TaskView> {
+export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined; skillOf?: (task: Task, project: Project | undefined) => Promise<Skill | undefined>; lastResumed?: (taskId: string) => { to: string; iteration: number } | undefined }): Promise<TaskView> {
   const skill = await agentCtx.skillOf?.(task, project).catch(() => undefined);
   // B-025: several tasks can wait for an approval at the same time.
   const p = orch.pendingApprovals().find((a) => a.taskId === task.id);
@@ -122,6 +126,9 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
       // no readable gates.yaml: the default applies
     }
   }
+  let maxIterations = effective ?? defaultMax;
+  // B-082: only a task that used its cap can have been granted a round on resume (the audit is read only then).
+  if (task.iteration >= maxIterations) maxIterations = resumedRunMaxIterations(maxIterations, agentCtx.lastResumed?.(task.id));
   const stepKeys = await taskStepKeys(task, project, agentCtx.env, agentCtx.settings.get().allowFlowsWithoutReview);
   return {
     ...task,
@@ -129,7 +136,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     projectPath: project?.path ?? null,
     pendingApproval: p ? p.kind : null,
     queued: orch.queuedTaskIds().includes(task.id),
-    effectiveMaxIterations: effective ?? defaultMax,
+    effectiveMaxIterations: maxIterations,
     effectiveBudgetCap: effectiveBudgetCap(task, skill, agentCtx.settings.get().defaultBudgetCap),
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env, skill),
     flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),

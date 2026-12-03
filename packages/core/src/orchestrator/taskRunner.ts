@@ -31,7 +31,7 @@ import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSessio
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
 import { mergeReviews, parseReview, type ReviewerOutcome } from './review.js';
-import { assertTransition, canResume, resumeBlocker, resumeFlowShape, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
+import { assertTransition, canResume, resumeBlocker, resumeFlowShape, resumedRunMaxIterations, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6). */
 export interface TaskRunnerDeps {
@@ -1211,9 +1211,10 @@ export class TaskRunner {
     // B-066: the repro lock of the earlier run (its last `repro_files_locked`), for the `fix` guard and `{{changed_tests}}`.
     const locked = deps.audit.list({ taskId: stored.id }).findLast((e) => e.type === 'repro_files_locked')?.payload as { files: string[]; hashes: Record<string, string | null> } | undefined;
     if (locked) ctx.reproLock = { files: locked.files, hashes: locked.hashes };
-    let maxIterations = deps.tasks.get(stored.id)?.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
-    // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round.
-    if (opts.from === 'IMPLEMENTING') maxIterations = Math.max(maxIterations, ctx.iteration + 1);
+    const capped = deps.tasks.get(stored.id)?.maxIterations ?? ctx.skill?.maxIterations ?? flow.max_iterations ?? gates.loop.maxIterations ?? config.maxIterations;
+    // An exhausted cap would end the very next round: resuming into IMPLEMENTING grants one more round (B-082: the
+    // cap of this run is never below the round it reaches, so the end reason matches the round shown).
+    const maxIterations = resumedRunMaxIterations(capped, { to: opts.from, iteration: ctx.iteration });
     this.checkStopped(ctx);
     // REVIEWING (B-019): the flow starts at its review step, on the committed diff as it is. IMPLEMENTING (B-020):
     // the state is already IMPLEMENTING (resumeTransition), so the step must not record that move again; the

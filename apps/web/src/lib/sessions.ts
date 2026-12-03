@@ -151,7 +151,15 @@ export function modelText(t: Pick<SessionRow, 'effectiveAgents'>): string {
   return `${one(a.implementer)} · ${one(a.reviewer)}`;
 }
 
+/**
+ * B-082: the round cap to show. The server already raises it to a round granted on resume (D-116); the guard also
+ * covers a cap lowered in Settings after the run, so the text is never "3 / 2".
+ */
+export function roundCap(t: Pick<SessionRow, 'iteration' | 'effectiveMaxIterations'>): number {
+  return Math.max(t.effectiveMaxIterations, t.iteration);
+}
+
 /** "2/5": rounds used out of the maximum; "–" before the first round. */
 export function roundsText(t: Pick<SessionRow, 'iteration' | 'effectiveMaxIterations'>): string {
-  return t.iteration > 0 ? `${t.iteration}/${t.effectiveMaxIterations}` : '–';
+  return t.iteration > 0 ? `${t.iteration}/${roundCap(t)}` : '–';
 }

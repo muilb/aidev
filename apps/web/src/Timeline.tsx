@@ -5,6 +5,7 @@ import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
+import { readableCoordinatorOutput } from './lib/coordinator';
 import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
@@ -16,7 +17,7 @@ export const GATE_NAMES: Record<string, string> = {
   g4: 'G4 · diff size',
 };
 
-const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing' };
+const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing', coordinate: 'coordinating' };
 
 export const statusIcon = (s: string) => (s === 'pass' ? '✅' : s === 'fail' ? '❌' : '⚠️');
 
@@ -286,7 +287,29 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
                 )}
               </div>
             )}
-            {summaryText && <p className="turn-text small">{truncate(relativeText(summaryText.replace(/\s+/g, ' ').trim(), worktree), 280)}</p>}
+            {summaryText && (() => {
+              // B-083: a coordinator turn answers with proposals JSON; show it as the board does, not as raw JSON.
+              const proposals = item.phase === 'coordinate' ? readableCoordinatorOutput(summaryText) : null;
+              if (!proposals) return <p className="turn-text small">{truncate(relativeText(summaryText.replace(/\s+/g, ' ').trim(), worktree), 280)}</p>;
+              if (proposals.length === 0) return <p className="turn-text small muted">No proposals this turn.</p>;
+              return (
+                <ul className="turn-text small" data-testid="coordinator-turn-proposals">
+                  {proposals.map((p, i) => (
+                    <li key={i} data-kind={p.kind}>
+                      <strong>{p.title}</strong>
+                      {p.lines.length > 0 && (
+                        <ul>
+                          {p.lines.map((l, j) => (
+                            <li key={j}>{l}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {p.rationale && <div className="muted">Why: {p.rationale}</div>}
+                    </li>
+                  ))}
+                </ul>
+              );
+            })()}
             {sum.error && (
               <p className="small turn-error">
                 <span className="chip chip-bad">error</span> {truncate(relativeText(sum.error, worktree), 280)}

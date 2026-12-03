@@ -6,6 +6,7 @@ import {
   canTransition,
   dedupeFindings,
   resumeBlocker,
+  resumedRunMaxIterations,
   findingSetKey,
   normalizeMessage,
   parsePhaseMarker,
@@ -139,6 +140,16 @@ describe('state machine', () => {
       for (const to of TASK_STATES) expect(canResume(from, to), `${from} → ${to}`).toBe(allowed.has(`${from}>${to}`));
     }
     expect([...RESUME_STATES]).toEqual(['IMPLEMENTING', 'REVIEWING']);
+  });
+
+  it('B-082: resumedRunMaxIterations never leaves the cap of a resumed run below the round it reaches', () => {
+    expect(resumedRunMaxIterations(2, { to: 'IMPLEMENTING', iteration: 2 })).toBe(3);
+    expect(resumedRunMaxIterations(2, { to: 'IMPLEMENTING', iteration: 3 })).toBe(4); // resumed again after the granted round
+    expect(resumedRunMaxIterations(5, { to: 'IMPLEMENTING', iteration: 2 })).toBe(5); // cap not used up: unchanged
+    expect(resumedRunMaxIterations(2, { to: 'REVIEWING', iteration: 2 })).toBe(2);
+    expect(resumedRunMaxIterations(2, { to: 'REVIEWING', iteration: 3 })).toBe(3); // review of round 3 again after a granted round
+    expect(resumedRunMaxIterations(2, undefined)).toBe(2);
+    expect(resumedRunMaxIterations(2, null)).toBe(2);
   });
 
   it('resumeBlocker: state, worktree, and integrity of the last G1 run', () => {

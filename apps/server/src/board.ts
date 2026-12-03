@@ -27,6 +27,8 @@ export interface BoardSession {
   audit: BoardAuditEvent[];
   /** Present when the task view carries dependencies (B-058). */
   waitingOn?: unknown;
+  /** B-085: the coordinator (epic) this task was split from (`parentTaskId`), when it still exists. */
+  epic?: { taskId: string; seq: number; description: string };
 }
 
 export interface BoardFlowStep {
@@ -119,6 +121,15 @@ export interface BoardLogEntry {
   actor: string;
   type: string;
   payload: unknown;
+  /** B-090: the epic of the entry: the coordinator itself, or the coordinator the task was split from; null = no epic. */
+  epicTaskId: string | null;
+}
+
+/** B-090: the epic a task belongs to: its own id for a coordinator, its `parentTaskId` when that is a coordinator, else null. */
+export function epicTaskIdOf(t: Pick<Task, 'id' | 'kind' | 'parentTaskId'> | undefined, get: (id: string) => Pick<Task, 'kind'> | undefined): string | null {
+  if (!t) return null;
+  if (t.kind === 'coordinator') return t.id;
+  return t.parentTaskId && get(t.parentTaskId)?.kind === 'coordinator' ? t.parentTaskId : null;
 }
 
 /** B-064b: a coordinator (epic) with its child sessions and open proposals. */
@@ -253,6 +264,9 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     if (v.pendingApproval) s.pendingApproval = v.pendingApproval;
     const w = (v as unknown as { waitingOn?: unknown }).waitingOn;
     if (w !== undefined) s.waitingOn = w;
+    const epicId = epicTaskIdOf(t, (id) => tasks.get(id));
+    const epic = epicId ? tasks.get(epicId) : undefined;
+    if (epic) s.epic = { taskId: epic.id, seq: epic.seq, description: epic.description };
     sessions.push(s);
   }
 
@@ -274,15 +288,19 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
        ORDER BY a.id DESC LIMIT ?`,
     )
     .all(...HARNESS_LOG_TYPES, ...(projectId ? [projectId] : []), HARNESS_LOG_LIMIT) as { id: number; task_id: string | null; ts: string; actor: string; type: string; payload: string }[];
-  const harnessLog: BoardLogEntry[] = logRows.map((r) => ({
-    id: r.id,
-    ts: r.ts,
-    taskId: r.task_id,
-    seq: (r.task_id && tasks.get(r.task_id)?.seq) || null,
-    actor: r.actor,
-    type: r.type,
-    payload: JSON.parse(r.payload) as unknown,
-  }));
+  const harnessLog: BoardLogEntry[] = logRows.map((r) => {
+    const t = r.task_id ? tasks.get(r.task_id) : undefined;
+    return {
+      id: r.id,
+      ts: r.ts,
+      taskId: r.task_id,
+      seq: t?.seq || null,
+      actor: r.actor,
+      type: r.type,
+      payload: JSON.parse(r.payload) as unknown,
+      epicTaskId: epicTaskIdOf(t, (id) => tasks.get(id)),
+    };
+  });
 
   return { slots: orchestrator.slots(), sessions, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId), stats: buildBoardStats(ctx, projectId), handoffs: buildHandoffs(ctx, projectId) };
 }

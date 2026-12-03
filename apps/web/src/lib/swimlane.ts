@@ -453,6 +453,14 @@ export function cellText(c: Pick<SwimCell, 'status' | 'loops'>): string {
 export const jevText = (j: JevStats): string =>
   `${j.calls} call${j.calls === 1 ? '' : 's'} · ${j.fallbacks} fallback${j.fallbacks === 1 ? '' : 's'} · confidence ${j.lastConfidence === null ? 'n/a' : `${j.lastConfidence.toFixed(2)} ${j.belowThreshold ? '<' : '>='} ${j.threshold}`}`;
 
+/** B-085: the "Running now" cell of one row: "● Implement", "◔ needs you: Approve PR", "● Review, ● G1"; '' when the row is idle. */
+export function rowNowText(lane: Pick<Swimlane, 'runningNow'>, rowKey: string): string {
+  return lane.runningNow
+    .filter((x) => x.row === rowKey)
+    .map((x) => (x.status === 'needs-you' ? `◔ needs you: ${x.label}` : `● ${x.label}`))
+    .join(', ');
+}
+
 /** Newest handoff cross-event (kind `handoff`, B-060) that involves the task, as one line; null when there is none. */
 export function latestHandoff(events: readonly { kind: string; taskIds: string[]; payload: unknown; createdAt?: string }[], taskId: string): string | null {
   const mine = events.filter((e) => e.kind === 'handoff' && e.taskIds.includes(taskId));

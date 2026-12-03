@@ -68,7 +68,8 @@ function useFlowWires(ref: RefObject<HTMLDivElement | null>, titled: boolean, ca
       alive = false;
       ro.disconnect();
     };
-  }, [ref, measure, cardKey]);
+  // `wires` too: a part that mounts later (proposal, sign-off, inbox) changes the wires, so it gets observed.
+  }, [ref, measure, cardKey, wires]);
   return wires;
 }
 

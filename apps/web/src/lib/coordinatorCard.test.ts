@@ -67,7 +67,8 @@ describe('coordinator card (B-086)', () => {
     expect(coordinatorNow(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }] }))).toBe('1 proposal waits for you');
     expect(coordinatorNow(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }, { id: 2, kind: 'split', payload: {} }] }))).toBe('2 proposals wait for you');
     expect(coordinatorNow(coord())).toBe('waiting: no session yet');
-    expect(coordinatorNow(coord({ children: [child(12, 'IMPLEMENTING'), child(14, 'REVIEWING'), child(16, 'CREATED')] }))).toBe('waiting for #12 #14');
+    expect(coordinatorNow(coord({ children: [child(12, 'IMPLEMENTING'), child(14, 'REVIEWING'), child(16, 'CREATED')] }))).toBe('waiting for #12 #14 (#16 queued)');
+    expect(coordinatorNow(coord({ children: [child(12, 'IMPLEMENTING'), child(14, 'REVIEWING')] }))).toBe('waiting for #12 #14');
     expect(coordinatorNow(coord({ children: [child(16, 'CREATED'), child(17, 'CREATED')] }))).toBe('waiting: 2 sessions not started yet');
     expect(coordinatorNow(coord({ children: [child(12, 'PR_CREATED'), child(14, 'FAILED')] }))).toBe('every session ended: wraps up next turn');
   });

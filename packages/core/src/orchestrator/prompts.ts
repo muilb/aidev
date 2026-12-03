@@ -131,7 +131,8 @@ export function reviewRetryPrompt(input: { iteration: number; error: string }): 
 export const COORDINATE_JSON_SCHEMA =
   '{"proposals":[{"kind":"split|depends_on|stack|brief","payload":{},"rationale":"why (optional)"}]}\n' +
   'payload by kind:\n' +
-  '- split: {"tasks":[{"key":"a","description":"…","skill":"(optional)","flow":"(optional)","dependsOn":["other key of this split"],"stackOn":"(optional) one other key"}]} (1–10 parts)\n' +
+  '- split: {"tasks":[{"key":"a","description":"…","dependsOn":["other key of this split"]},{"key":"b","description":"…","stackOn":"a"}]} (1–10 parts)\n' +
+  '  Optional per part: "skill" (a skill name), "flow" (a flow name), "dependsOn", "stackOn" (one other key). Leave out a field you do not need; never send it empty.\n' +
   '  dependsOn only ORDERS the parts: each part still starts from the base branch, so two parts that change the same files conflict when merged. ' +
   'When a part changes files another part changes (or needs its code), use stackOn: it starts after that part reaches a PR and builds on its branch.\n' +
   '- depends_on: {"taskId":"<session id>","dependsOn":"<session id>"} (the first waits for the second)\n' +

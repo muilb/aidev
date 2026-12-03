@@ -289,6 +289,19 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
             )}
             {summaryText && (() => {
               // B-083: a coordinator turn answers with proposals JSON; show it as the board does, not as raw JSON.
+              if (item.rejected)
+                return (
+                  <div className="turn-text small muted" data-testid="coordinator-turn-rejected">
+                    <p>Rejected: not valid, asked again{item.rejected.attempt > 1 ? ` (attempt ${item.rejected.attempt})` : ''}</p>
+                    {item.rejected.issues.length > 0 && (
+                      <ul>
+                        {item.rejected.issues.map((x, i) => (
+                          <li key={i}>{x}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
               const proposals = item.phase === 'coordinate' ? readableCoordinatorOutput(summaryText) : null;
               if (!proposals) return <p className="turn-text small">{truncate(relativeText(summaryText.replace(/\s+/g, ' ').trim(), worktree), 280)}</p>;
               if (proposals.length === 0) return <p className="turn-text small muted">No proposals this turn.</p>;

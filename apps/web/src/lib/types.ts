@@ -232,6 +232,9 @@ export interface SettingsData {
   /** B-064: coordinator tasks allowed (default false) and their turn cap (default 5). */
   coordinatorEnabled?: boolean;
   coordinatorMaxTurns?: number;
+  /** D-124: sessions running at once overall and per project (1–16). */
+  maxParallel?: number;
+  maxPerProject?: number;
   /** D-104: models the user switched on (replaced as a whole on PUT). */
   enabledModels?: { provider: 'claude' | 'codex' | 'copilot'; model: string }[];
   denylist: string[];

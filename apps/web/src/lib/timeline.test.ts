@@ -8,6 +8,30 @@ import type { WireEvent } from './types';
 let n = 0;
 const ev = (type: string, data: Record<string, unknown>): WireEvent => ({ id: ++n, ts: '2026-01-01T00:00:00.000Z', type, data });
 
+describe('coordinator invalid output (B-097)', () => {
+  it('marks the rejected coordinate turn and shows the event; a failed turn is shown too', () => {
+    n = 0;
+    const turn = (text: string) => [
+      ev('agent_prompt', { role: 'implementer', providerId: 'fake', phase: 'coordinate', iteration: 0, prompt: 'p' }),
+      ev('agent_event', { role: 'implementer', providerId: 'fake', phase: 'coordinate', iteration: 0, event: { type: 'done', sessionId: 's', finalText: text } }),
+    ];
+    const m = applyEvents(emptyTimeline, [
+      ...turn('bad'),
+      ev('coordinator_output_invalid', { turn: 1, attempt: 1, issues: ['proposals[0]: bad kind'] }),
+      ...turn('good'),
+      ev('coordinator_turn_failed', { turn: 2, reason: 'invalid_output', detail: 'x; y' }),
+    ]);
+    const items = m.sections.flatMap((s) => s.items);
+    const agents = items.filter((i) => i.kind === 'agent');
+    expect(agents).toHaveLength(2);
+    expect(agents[0]).toMatchObject({ rejected: { issues: ['proposals[0]: bad kind'], attempt: 1 } });
+    expect(agents[1]).not.toHaveProperty('rejected');
+    const infos = items.filter((i) => i.kind === 'info') as { title: string; detail?: string }[];
+    expect(infos[0]!.title).toMatch(/not valid.*turn 1, attempt 1/);
+    expect(infos[1]).toMatchObject({ title: expect.stringMatching(/turn 2 failed/), detail: 'x; y' });
+  });
+});
+
 describe('timeline reducer', () => {
   it('groups events by iteration and merges streaming agent output into one turn', () => {
     n = 0;

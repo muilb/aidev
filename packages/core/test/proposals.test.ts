@@ -46,6 +46,14 @@ const SPLIT3 = {
 };
 
 describe('proposal payload schemas (B-063)', () => {
+  it('treats an empty optional field as not set (D-166, real run sent "skill": "")', () => {
+    const r = parseProposalPayload('split', { tasks: [{ key: 'a', description: 'x', skill: '', flow: '  ', stackOn: '' }, { key: 'b', description: 'y', skill: '' }] });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.payload).toEqual({ tasks: [{ key: 'a', description: 'x' }, { key: 'b', description: 'y' }] });
+    expect(parseProposalPayload('split', { tasks: [{ key: '', description: 'x' }] }).ok).toBe(false);
+    expect(parseProposalPayload('split', { tasks: [{ key: 'a', description: 'x', skill: 5 }] }).ok).toBe(false);
+  });
+
   it('accepts the documented shapes and rejects the rest', () => {
     const ok = (k: ProposalKind, p: unknown) => parseProposalPayload(k, p).ok;
     expect(ok('split', SPLIT3)).toBe(true);

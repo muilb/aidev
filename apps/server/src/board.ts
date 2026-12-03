@@ -143,6 +143,10 @@ export interface Board {
   locks: BoardLock[];
   harnessLog: BoardLogEntry[];
   coordinators: BoardCoordinator[];
+  /** B-088: orchestrator / Jev counters of the last `BOARD_STATS_WINDOW_HOURS` hours. */
+  stats: BoardStats;
+  /** B-089: handoff outbox (open + last `HANDOFF_OUTBOX_RECENT` decided). */
+  handoffs: BoardHandoff[];
 }
 
 /** Full step list of the task's flow (override, named, or `standard`); [] when it cannot be read. Cached per call by `cache`. */
@@ -238,7 +242,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     payload: JSON.parse(r.payload) as unknown,
   }));
 
-  return { slots: orchestrator.slots(), sessions, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId) };
+  return { slots: orchestrator.slots(), sessions, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId), stats: buildBoardStats(ctx, projectId), handoffs: buildHandoffs(ctx, projectId) };
 }
 
 /** B-064b: rationale of each proposal id, from the `proposals_created` audit events of the coordinator (rationales live only there, D-154). */
@@ -282,4 +286,143 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         openProposals: (ctx.deps.proposals?.list({ coordinatorTaskId: t.id, status: ['open'] }) ?? []).map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
       };
     });
+}
+
+/**
+ * B-088: the stats window is the last 24 hours of audit (not "active sessions"): finished sessions drop off the board, but
+ * the Jev / gate counters stay meaningful for the day. Bounded by `BOARD_STATS_ROW_LIMIT` rows (newest first).
+ */
+export const BOARD_STATS_WINDOW_HOURS = 24;
+export const BOARD_STATS_ROW_LIMIT = 5000;
+export const JEV_CONFIDENCE_THRESHOLD = 0.8;
+
+export interface BoardStats {
+  windowHours: number;
+  orchestrator: { gatePass: number; gateFail: number; approvalsWaiting: number; prsCreated: number };
+  jev: { calls: number; fallbacks: number; errors: number; p50Confidence: number | null; threshold: number };
+}
+
+/** Median of the numbers (mean of the two middle ones for an even count); null for none. */
+export function median(xs: number[]): number | null {
+  if (xs.length === 0) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+}
+
+const STATS_TYPES = ['gate_results', 'pr_created', 'skill_selected', 'flow_selected', 'finding_check', 'decider_error'] as const;
+
+/** B-088: gate runs, PRs created and Decider (Jev) calls from `audit_events` since `now - window`; approvals waiting are live. */
+export function buildBoardStats(ctx: AppContext, projectId: string | undefined, now: Date = new Date()): BoardStats {
+  const since = new Date(now.getTime() - BOARD_STATS_WINDOW_HOURS * 3_600_000).toISOString();
+  const rows = ctx.db
+    .prepare(
+      `SELECT a.type, a.payload FROM audit_events a
+       WHERE a.ts >= ? AND a.type IN (${STATS_TYPES.map(() => '?').join(', ')})
+       ${projectId ? 'AND a.task_id IN (SELECT id FROM tasks WHERE project_id = ?)' : ''}
+       ORDER BY a.id DESC LIMIT ?`,
+    )
+    .all(since, ...STATS_TYPES, ...(projectId ? [projectId] : []), BOARD_STATS_ROW_LIMIT) as { type: string; payload: string }[];
+  let gatePass = 0;
+  let gateFail = 0;
+  let prsCreated = 0;
+  let calls = 0;
+  let fallbacks = 0;
+  let errors = 0;
+  const confidences: number[] = [];
+  const decision = (choice: { source?: unknown; confidence?: unknown } | undefined) => {
+    calls++;
+    if (choice?.source !== 'jev') fallbacks++;
+    if (typeof choice?.confidence === 'number') confidences.push(choice.confidence);
+  };
+  for (const r of rows) {
+    let p: Record<string, any>;
+    try {
+      p = JSON.parse(r.payload) as Record<string, any>;
+    } catch {
+      continue;
+    }
+    switch (r.type) {
+      case 'gate_results':
+        if (Array.isArray(p.results) && p.results.every((x: { status?: string }) => x.status === 'pass')) gatePass++;
+        else gateFail++;
+        break;
+      case 'pr_created':
+        prsCreated++;
+        break;
+      case 'skill_selected':
+        if (p.auto !== false) decision(p.choice);
+        break;
+      case 'flow_selected':
+        decision(p.choice);
+        break;
+      case 'finding_check':
+        decision(p.resolution);
+        break;
+      case 'decider_error':
+        errors++;
+        // As in the swimlane: chooseSkill / isFindingResolved errors are followed by a decision carrying the fallback; chooseFlow is not.
+        if (p.call === 'chooseFlow') {
+          calls++;
+          fallbacks++;
+        }
+        break;
+    }
+  }
+  const approvalsWaiting = ctx.orchestrator.pendingApprovals().filter((a) => !projectId || ctx.tasks.get(a.taskId)?.projectId === projectId).length;
+  return {
+    windowHours: BOARD_STATS_WINDOW_HOURS,
+    orchestrator: { gatePass, gateFail, approvalsWaiting, prsCreated },
+    jev: { calls, fallbacks, errors, p50Confidence: median(confidences), threshold: JEV_CONFIDENCE_THRESHOLD },
+  };
+}
+
+export const HANDOFF_OUTBOX_RECENT = 10;
+
+export interface BoardHandoff {
+  id: number;
+  /** `open` = awaiting approval; `applied` = approved and put into a prompt; `approved` = approved, not yet in a prompt; `rejected`. */
+  status: 'open' | 'approved' | 'applied' | 'rejected';
+  from: string;
+  fromSeq: number | null;
+  to: string;
+  toSeq: number | null;
+  findingCount: number;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** B-089: every open handoff (oldest first), then the `HANDOFF_OUTBOX_RECENT` most recently decided ones (newest first). */
+export function buildHandoffs(ctx: AppContext, projectId: string | undefined): BoardHandoff[] {
+  const store = ctx.deps.crossEvents;
+  if (!store) return [];
+  const inProject = (e: { taskIds: string[] }) => !projectId || ctx.tasks.get(e.taskIds[0] ?? '')?.projectId === projectId;
+  const toEntry = (e: ReturnType<typeof store.list>[number]): BoardHandoff => {
+    const p = (e.payload ?? {}) as { from?: unknown; to?: unknown; findings?: unknown; summary?: unknown };
+    const from = typeof p.from === 'string' ? p.from : (e.taskIds[0] ?? '');
+    const to = typeof p.to === 'string' ? p.to : (e.taskIds[1] ?? '');
+    const d = (e.decision ?? {}) as { action?: string; applied?: boolean };
+    const status: BoardHandoff['status'] = e.status === 'open' ? 'open' : e.status === 'dismissed' || d.action !== 'approve' ? 'rejected' : d.applied ? 'applied' : 'approved';
+    return {
+      id: e.id,
+      status,
+      from,
+      fromSeq: ctx.tasks.get(from)?.seq ?? null,
+      to,
+      toSeq: ctx.tasks.get(to)?.seq ?? null,
+      findingCount: Array.isArray(p.findings) ? p.findings.length : 0,
+      summary: typeof p.summary === 'string' ? p.summary : '',
+      createdAt: e.createdAt,
+      updatedAt: e.updatedAt,
+    };
+  };
+  const open = store.list({ kind: 'handoff', status: 'open' }).filter(inProject).map(toEntry);
+  const decided = store
+    .list({ kind: 'handoff', status: ['resolved', 'dismissed'] })
+    .filter(inProject)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : b.id - a.id))
+    .slice(0, HANDOFF_OUTBOX_RECENT)
+    .map(toEntry);
+  return [...open, ...decided];
 }

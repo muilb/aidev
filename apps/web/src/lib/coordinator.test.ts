@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coordinatorBadge, coordinatorTurnText, isCoordinator, readableCoordinatorOutput } from './coordinator';
+import { coordinatorBadge, coordinatorEndNote, coordinatorTurnText, isCoordinator, readableCoordinatorOutput } from './coordinator';
 
 describe('coordinator session (B-083)', () => {
   it('isCoordinator', () => {
@@ -48,3 +48,12 @@ describe('coordinator session (B-083)', () => {
     expect(readableCoordinatorOutput('{"proposals": [')).toBeNull();
   });
 });
+
+describe('coordinatorEndNote (real run, #8)', () => {
+  it('a coordinator that finished gets a calm done line; other ends keep the usual note', () => {
+    expect(coordinatorEndNote({ state: 'STOPPED', endReason: 'coordinator_done', endDetail: 'every session of the epic has ended' })).toBe('Coordinator done: every session of the epic has ended.');
+    expect(coordinatorEndNote({ state: 'STOPPED', endReason: 'coordinator_done', endDetail: null })).toBe('Coordinator done.');
+    expect(coordinatorEndNote({ state: 'STOPPED', endReason: 'user_stop', endDetail: null })).toBeNull();
+  });
+});
+

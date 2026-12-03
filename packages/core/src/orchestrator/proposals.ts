@@ -15,6 +15,8 @@ const SplitTask = z
     skill: z.string().min(1).max(200).optional(),
     flow: z.string().min(1).max(200).optional(),
     dependsOn: z.array(key).max(MAX_SPLIT_TASKS).optional(),
+    /** Real-run fix: build on that part's branch (a `stack` dependency, D-137), not only after it; at most one. */
+    stackOn: key.optional(),
   })
   .strict();
 
@@ -33,9 +35,10 @@ export const SplitPayload = z
     }
     let bad = false;
     for (const [i, t] of p.tasks.entries()) {
-      for (const d of t.dependsOn ?? []) {
-        if (!keys.has(d)) ctx.addIssue({ code: 'custom', path: ['tasks', i, 'dependsOn'], message: `unknown key: ${d}` });
-        else if (d === t.key) ctx.addIssue({ code: 'custom', path: ['tasks', i, 'dependsOn'], message: `${d} depends on itself` });
+      for (const d of partDeps(t)) {
+        const field = d === t.stackOn ? 'stackOn' : 'dependsOn';
+        if (!keys.has(d)) ctx.addIssue({ code: 'custom', path: ['tasks', i, field], message: `unknown key: ${d}` });
+        else if (d === t.key) ctx.addIssue({ code: 'custom', path: ['tasks', i, field], message: `${d} depends on itself` });
         else continue;
         bad = true;
       }
@@ -70,12 +73,19 @@ export function parseProposalPayload(kind: ProposalKind, payload: unknown): { ok
   return { ok: true, value: { kind, payload: r.data } as ParsedProposal };
 }
 
+/** Every key a split part waits for: `dependsOn` plus `stackOn` (no duplicates). */
+export function partDeps(t: { dependsOn?: string[] | undefined; stackOn?: string | undefined }): string[] {
+  const out = [...(t.dependsOn ?? [])];
+  if (t.stackOn !== undefined && !out.includes(t.stackOn)) out.push(t.stackOn);
+  return out;
+}
+
 /** The parts of a split in an order where each comes after what it depends on; undefined = a cycle. */
-export function splitOrder<T extends { key: string; dependsOn?: string[] | undefined }>(tasks: readonly T[]): T[] | undefined {
+export function splitOrder<T extends { key: string; dependsOn?: string[] | undefined; stackOn?: string | undefined }>(tasks: readonly T[]): T[] | undefined {
   const done = new Set<string>();
   const out: T[] = [];
   while (out.length < tasks.length) {
-    const next = tasks.find((t) => !done.has(t.key) && (t.dependsOn ?? []).every((d) => done.has(d)));
+    const next = tasks.find((t) => !done.has(t.key) && partDeps(t).every((d) => done.has(d)));
     if (!next) return undefined;
     done.add(next.key);
     out.push(next);

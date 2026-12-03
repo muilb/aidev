@@ -55,6 +55,9 @@ export function flowStepKeys(flow: Pick<FlowDefinition, 'steps'>): StepKey[] {
         key = s.point === 'plan' ? 'approval' : 'pr';
         break;
       case 'implement':
+      case 'repro':
+      case 'fix':
+        // repro/fix (bugfix flow, D-144) are writing steps like implement: one "Implement" entry in the stepper
         key = 'implement';
         break;
       case 'gate': {

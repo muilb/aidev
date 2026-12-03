@@ -70,6 +70,28 @@ describe('proposal payload schemas (B-063)', () => {
       }),
     ).toBe(false); // cycle
     expect(ok('split', { tasks: [{ key: 'a', description: 'x', extra: 1 }] })).toBe(false); // strict
+    // stackOn (real run: parts changing the same file must build on each other's branch)
+    expect(ok('split', { tasks: [{ key: 'a', description: 'x' }, { key: 'b', description: 'y', stackOn: 'a' }] })).toBe(true);
+    expect(ok('split', { tasks: [{ key: 'a', description: 'x', stackOn: 'zzz' }] })).toBe(false);
+    expect(ok('split', { tasks: [{ key: 'a', description: 'x', stackOn: 'a' }] })).toBe(false);
+    expect(ok('split', { tasks: [{ key: 'a', description: 'x', stackOn: 'b' }, { key: 'b', description: 'y', dependsOn: ['a'] }] })).toBe(false); // cycle
+  });
+});
+
+describe('split with stackOn', () => {
+  it('a part with stackOn gets a stack dependency (and stackOn listed in dependsOn too is one stack, not two)', async () => {
+    const { h, coordinator, propose } = setup();
+    const p = propose('split', {
+      tasks: [
+        { key: 'div', description: 'add div' },
+        { key: 'pow', description: 'add pow', stackOn: 'div', dependsOn: ['div'] },
+      ],
+    });
+    h.orchestrator.approveProposal(p.id);
+    const [div, pow] = h.orchestrator.children(coordinator.id).map((t) => t.id) as [string, string];
+    expect(h.orchestrator.dependencies(pow)).toEqual([{ dependsOn: div, kind: 'stack' }]);
+    // let the first part reach its plan approval before the harness closes (as the split test above does)
+    await until(() => h!.orchestrator.pendingApprovals().some((a) => a.taskId === div));
   });
 });
 

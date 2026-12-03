@@ -339,9 +339,11 @@ export function proposalSummary(kind: string, payload: unknown, known: readonly 
     return tasks.flatMap((t) => {
       const o = (t ?? {}) as Record<string, unknown>;
       if (!str(o.key) && !str(o.description)) return [];
-      const deps = Array.isArray(o.dependsOn) ? o.dependsOn.filter((d): d is string => typeof d === 'string') : [];
+      const stackOn = str(o.stackOn);
+      const deps = (Array.isArray(o.dependsOn) ? o.dependsOn.filter((d): d is string => typeof d === 'string') : []).filter((d) => d !== stackOn);
       const desc = str(o.description).replace(/\s+/g, ' ').trim();
-      return [`${str(o.key)}: ${desc.length > 120 ? `${desc.slice(0, 117)}...` : desc}${deps.length ? ` (after ${deps.join(', ')})` : ''}`];
+      const notes = [...(stackOn ? [`on top of ${stackOn}`] : []), ...(deps.length ? [`after ${deps.join(', ')}`] : [])];
+      return [`${str(o.key)}: ${desc.length > 120 ? `${desc.slice(0, 117)}...` : desc}${notes.length ? ` (${notes.join('; ')})` : ''}`];
     });
   }
   if (kind === 'depends_on') return str(p.taskId) && str(p.dependsOn) ? [`${ref(str(p.taskId))} starts after ${ref(str(p.dependsOn))}`] : [];

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import type { CrossEvent, CrossEventStore, NewTaskInput, Proposal, ProposalStore, Task, TaskDepKind, TaskDepStore } from '../db/stores.js';
-import { parseProposalPayload, splitOrder } from './proposals.js';
+import { parseProposalPayload, partDeps, splitOrder } from './proposals.js';
 import { DEFAULT_COORDINATOR_DEBOUNCE_MS, DEFAULT_COORDINATOR_MAX_TURNS } from './coordinator.js';
 import type { HandoffEventPayload } from './crossSession.js';
 import { HandoffDetector, OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
@@ -641,7 +641,9 @@ export class Orchestrator {
                   approvePR: coordinator.approvePR,
                   parentTaskId: coordinator.id,
                 },
-                { dependsOn: (part.dependsOn ?? []).map((k) => ({ taskId: ids.get(k)!, kind: 'after' as const })) },
+                {
+                  dependsOn: partDeps(part).map((k) => ({ taskId: ids.get(k)!, kind: k === part.stackOn ? ('stack' as const) : ('after' as const) })),
+                },
               );
               created.push(task.id);
               ids.set(part.key, task.id);

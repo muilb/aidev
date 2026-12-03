@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-161**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-162**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -791,4 +791,7 @@ Mỗi mục cần một quyết định (D mới) trước hoặc trong item đ�
 | **Template session ("Save as template")** | "New session with same settings" (B-004) và Fork (B-023) đã che phần lớn nhu cầu. | Khi người dùng lặp lại cùng cấu hình ≥ 3 lần. |
 | **`retry_on_flaky` tự gợi ý, xu hướng `metrics`** | Cần dữ liệu từ B-046 trước. | Sau B-047 có dữ liệu thật. |
 | **B-059b — tự phát hiện base của task stack đã tiến** (event `base_advanced`, cross_events) | Theo D-137 task được stack lên chỉ bắt đầu sau khi A PR_CREATED, và A không chạy tiếp; chỉ commit ngoài aidev trên `aidev/<A>` mới làm base tiến, mà D-150 cố ý không tin ref đó. Nút sync tay đã đủ. | Khi aidev theo dõi PR (merge/close) hoặc cho phép resume task PR_CREATED. |
+| **Mobile: nav tự cuộn tới mục đang chọn** (`docs/evidence/README.md` mục 11, ảnh U3, U4) | Lỗi nhẹ; người dùng vẫn cuộn tay được. | Khi dùng aidev trên mobile thật hoặc khi sửa tiếp UI mobile. Sửa: `scrollIntoView({ inline: 'center', block: 'nearest' })` cho mục active trong `Sidebar.tsx`. |
+| **`integrity` đếm test dạng `t.test(` (node:test subtest, tap)** | Regex JS cố ý bỏ `x.test(` để không nhầm `re.test(`; repo viết `const t = require('node:test'); t.test(...)` thì đếm 0 → không bắt được việc xóa test. Phát hiện khi chạy thật trên Windows (2026-12-03, repo sandbox `calc`). | Khi gặp project thật dùng kiểu này; cách sửa gợi ý: đếm `t.test(` khi file có `require('node:test')`/`from 'node:test'` hoặc `tap`. |
+| **Coordinator chiếm 1 slot suốt lúc chờ session con** | `maxParallel=2` → chỉ 1 session con chạy được mỗi lúc (D-154 cố ý, để không chiếm hết slot). | Khi coordinator tách nhiều session độc lập; cân nhắc không giữ slot khi đang "waiting for its sessions". Tạm thời: đặt `maxParallel=3`. |
 | **Chụp lại `docs/evidence/`** | UI đổi liên tục trong M2–M3. | Cuối M3 (một phiên riêng, theo D-14). |

@@ -105,7 +105,7 @@ export function DecisionInbox({ events, sessions, coordinators, locks, onDecided
         Decision inbox <span className="chip" data-testid="inbox-pending">pending {pending}</span>
       </h2>
       {events.length === 0 ? (
-        <Empty>No open events.</Empty>
+        <Empty>No harness event needs a decision.</Empty>
       ) : (
         <ul className="board-events" data-testid="board-events">
           {events.map((e) => (

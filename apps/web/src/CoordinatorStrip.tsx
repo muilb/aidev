@@ -161,83 +161,88 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
         </span>
       </div>
 
-      <div className="coord-section" data-testid="coordinator-split">
-        <span className="coord-heading">◇ Split &amp; order</span>
-        {split.length === 0 ? (
-          <span className="muted small">No split approved yet.</span>
-        ) : (
-          <ol className="coord-split mono small">
-            {split.map((l, i) => (
-              <li key={i} data-testid="coordinator-split-part">
-                {l}
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
+      <div className="coord-body">
+        <div className="coord-col">
+          <div className="coord-section" data-testid="coordinator-split">
+            <span className="coord-heading">◇ Split &amp; order</span>
+            {split.length === 0 ? (
+              <span className="muted small">No split approved yet.</span>
+            ) : (
+              <ol className="coord-split mono small">
+                {split.map((l, i) => (
+                  <li key={i} data-testid="coordinator-split-part">
+                    {l}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
 
-      <div className="coord-section">
-        <span className="coord-label">now</span>
-        <span className="coord-now mono small" data-testid="coordinator-now">
-          › {coordinatorNow(c)}
-        </span>
-      </div>
+          <div className="coord-section">
+            <span className="coord-label">now</span>
+            <span className="coord-now mono small" data-testid="coordinator-now">
+              › {coordinatorNow(c)}
+            </span>
+          </div>
 
-      <dl className="coord-stats small" data-testid="coordinator-stats">
-        <dt>children</dt>
-        <dd data-testid="coordinator-children-done">
-          {counts.done} / {counts.total} done
-        </dd>
-        <dt>running</dt>
-        <dd data-testid="coordinator-children-running">{plural(counts.running, 'session')}</dd>
-        {counts.waiting + counts.ended > 0 && (
-          <>
-            <dt>other</dt>
-            <dd>{[counts.waiting > 0 ? `${counts.waiting} not started` : '', counts.ended > 0 ? `${counts.ended} ended without PR` : ''].filter(Boolean).join(', ')}</dd>
-          </>
-        )}
-        {c.tokensUsed !== undefined && (
-          <>
-            <dt>tokens</dt>
-            <dd data-testid="coordinator-tokens">{formatTokens(c.tokensUsed)}</dd>
-          </>
-        )}
-      </dl>
+          <dl className="coord-stats small" data-testid="coordinator-stats">
+            <dt>children</dt>
+            <dd data-testid="coordinator-children-done">
+              {counts.done} / {counts.total} done
+            </dd>
+            <dt>running</dt>
+            <dd data-testid="coordinator-children-running">{plural(counts.running, 'session')}</dd>
+            {counts.waiting + counts.ended > 0 && (
+              <>
+                <dt>other</dt>
+                <dd>{[counts.waiting > 0 ? `${counts.waiting} not started` : '', counts.ended > 0 ? `${counts.ended} ended without PR` : ''].filter(Boolean).join(', ')}</dd>
+              </>
+            )}
+            {c.tokensUsed !== undefined && (
+              <>
+                <dt>tokens</dt>
+                <dd data-testid="coordinator-tokens">{formatTokens(c.tokensUsed)}</dd>
+              </>
+            )}
+          </dl>
 
-      {c.children.length === 0 ? (
-        <p className="muted small" data-testid="coordinator-no-children">
-          No session yet.
-        </p>
-      ) : (
-        <ul className="coord-children small" data-testid="coordinator-children">
-          {c.children.map((k) => {
-            const dep = childDepLabel(k);
-            return (
-              <li key={k.taskId} data-testid="coordinator-child" data-task-id={k.taskId} data-state={k.state}>
-                <Link to={`/tasks/${k.taskId}`}>#{k.seq}</Link> <span className="muted">{k.state.toLowerCase().replace(/_/g, ' ')}</span>
-                {dep && (
-                  <span className="badge tone-wait" data-testid="coordinator-child-dep">
-                    {dep}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {needsYou > 0 && (
-        <div className="coord-section coord-needs" data-testid="coordinator-needs-you">
-          <span className="coord-heading coord-heading-wait">◇ Needs you · {needsYou}</span>
-          <ul className="coord-proposals" data-testid="coordinator-proposals">
-            {c.openProposals.map((p) => (
-              <ProposalCard key={p.id} p={p} known={known} onDecided={onDecided} />
-            ))}
-          </ul>
+          {c.children.length === 0 ? (
+            <p className="muted small" data-testid="coordinator-no-children">
+              No session yet.
+            </p>
+          ) : (
+            <ul className="coord-children small" data-testid="coordinator-children">
+              {c.children.map((k) => {
+                const dep = childDepLabel(k);
+                return (
+                  <li key={k.taskId} data-testid="coordinator-child" data-task-id={k.taskId} data-state={k.state}>
+                    <Link to={`/tasks/${k.taskId}`}>#{k.seq}</Link> <span className="muted">{k.state.toLowerCase().replace(/_/g, ' ')}</span>
+                    {dep && (
+                      <span className="badge tone-wait" data-testid="coordinator-child-dep">
+                        {dep}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
-      )}
+        <div className="coord-col">
+          {needsYou > 0 && (
+            <div className="coord-section coord-needs" data-testid="coordinator-needs-you">
+              <span className="coord-heading coord-heading-wait">◇ Needs you · {needsYou}</span>
+              <ul className="coord-proposals" data-testid="coordinator-proposals">
+                {c.openProposals.map((p) => (
+                  <ProposalCard key={p.id} p={p} known={known} onDecided={onDecided} />
+                ))}
+              </ul>
+            </div>
+          )}
 
-      <EpicSignoff c={c} onDone={onDecided} />
+          <EpicSignoff c={c} onDone={onDecided} />
+        </div>
+      </div>
     </li>
   );
 }

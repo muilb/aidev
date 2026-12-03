@@ -536,7 +536,7 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .outbox-item .badge { margin-left: auto; }
 
 /* coordinator card (B-086) */
-.coord-cards { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.coord-cards { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .coord-card { border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .coord-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .coord-title { display: flex; flex-direction: column; gap: 2px; margin-right: auto; color: var(--text); text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
@@ -653,3 +653,5 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
   .board-log.epic-log li { grid-template-columns: 10px 58px 30px minmax(0, 1fr); }
   .epic-log-who { display: none; }
 }
+.coord-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 10px 24px; align-items: start; }
+.coord-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

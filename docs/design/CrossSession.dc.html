@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>aidev · Live board</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0E13}
+a{color:#7CB8FF;text-decoration:none}a:hover{color:#A5D2FF}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.pnl{background:#11161E;border:1px solid #263041;border-radius:8px}
+.dash{border:1px dashed #3A4658;border-radius:8px}
+.lbl{color:#8B97A8;font-size:11px}
+.btn{font:600 12px Inter,sans-serif;background:#1B2330;color:#D6DEE8;border:1px solid #33405A;border-radius:6px;height:28px;padding:0 10px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:#7CB8FF}
+.btn.go{background:#D6DEE8;color:#0B0E13;border-color:#D6DEE8}
+.bar{height:9px;background:#1B2330;border-radius:2px;overflow:hidden;display:flex}
+.hatch{background:repeating-linear-gradient(135deg,rgba(255,255,255,.45) 0 2px,transparent 2px 5px)}
+.vline{width:1px;background:#33405A}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes scan{0%{background-position:0 0}100%{background-position:24px 0}}
+@keyframes drop{0%{top:-4px;opacity:0}20%{opacity:1}100%{top:100%;opacity:0}}
+@keyframes blink{50%{opacity:0}}
+.live{animation:pulse 1.4s ease-in-out infinite}
+.run{background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.10) 0 6px,transparent 6px 12px);animation:scan .9s linear infinite}
+.pkt{position:absolute;left:50%;margin-left:-3px;width:6px;height:6px;border-radius:50%;animation:drop 1.5s linear infinite}
+.cur{animation:blink 1s step-end infinite}
+@keyframes side{0%{left:0;opacity:0}20%{opacity:1}100%{left:calc(100% - 6px);opacity:0}}
+.pktx{position:absolute;top:50%;margin-top:-3px;width:6px;height:6px;border-radius:50%;animation:side 1.2s linear infinite alternate}
+.paused .live,.paused .run,.paused .pkt,.paused .pktx,.paused .cur{animation-play-state:paused}
+@media (prefers-reduced-motion: reduce){.live,.run,.pkt,.pktx,.cur{animation:none}}
+</style>
+</helmet>
+<div class="{{ rootCls }}" style="font-family: Inter, system-ui, sans-serif; color: #D6DEE8; background: #0B0E13; min-height: 1880px; padding: 18px 24px 24px; box-sizing: border-box">
+  <div style="max-width: 1392px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px">
+
+    <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px">
+      <a href="Main.dc.html" style="font-size: 13px">← Sessions</a>
+      <h1 style="margin: 0; font-size: 20px; font-weight: 700">Live board</h1>
+      <span class="mono" style="font-size: 12px; color: #8B97A8">project <b style="color:#D6DEE8">aidev</b> · epic #20 · 5 child sessions · slots 4/4</span>
+      <span style="margin-left: auto; display: flex; gap: 8px"><button class="btn" type="button" onClick="{{ restart }}">↺ Replay</button><button class="btn" type="button" onClick="{{ togglePause }}">{{ pauseLabel }}</button></span>
+    </header>
+
+    <div class="mono" style="text-align: center; display: flex; flex-direction: column; gap: 6px">
+      <div style="font-size: 14px; font-weight: 700; letter-spacing: .06em">EPIC #20 · <span style="color:#C4B5FD">COORDINATOR PROPOSES</span> · <span style="color:#4ADE80">HARNESS ENFORCES</span> · <span style="color:#F5BD4F">YOU APPROVE</span></div>
+      <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; font-size: 11px; color: #8B97A8">
+        <span><span style="color:#C4B5FD">■</span> @coordinator · Opus · read-only</span>
+        <span><span style="color:#4ADE80">■</span> orchestrator · aidev code</span>
+        <span><span style="color:#2DD4BF">■</span> jev · decider (typed Q&amp;A)</span>
+        <span><span style="color:#F59E5B">■</span> Claude writers</span>
+        <span><span style="color:#E5E7EB">■</span> Codex reviewer</span>
+        <span><span style="color:#A78BFA">■</span> Copilot reviewer</span>
+        <span><span style="color:#F5BD4F">■</span> you</span>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch">
+      <!-- LEFT: coordinator column -->
+      <aside class="pnl mono" style="flex: 1 1 280px; max-width: 310px; min-width: 250px; padding: 14px; display: flex; flex-direction: column; gap: 12px; border-color: #5B4BB0; font-size: 12px">
+        <div style="text-align: center; display: flex; flex-direction: column; gap: 4px">
+          <span style="color: #C4B5FD; font-size: 15px; font-weight: 700">#20 COORDINATOR</span>
+          <span>Epic: model selection</span>
+          <span style="border: 1px solid #33405A; border-radius: 4px; padding: 2px 6px; font-size: 10px; color: #8B97A8">@coordinator · Claude Opus · read-only</span>
+        </div>
+        <div style="font-weight: 700">◇ Split &amp; order</div>
+        <div style="color: #8B97A8; line-height: 1.7; padding-left: 12px">5 child sessions,<br>deps: #17 ⇡ #12,<br>#18 ⧗ #17,<br>brief per session.</div>
+
+        <div style="border-top: 1px dashed #263041; padding-top: 10px; display: flex; flex-direction: column; gap: 4px">
+          <span class="lbl">now</span>
+          <span style="color: #C4B5FD">› {{ coordNow }} <span class="cur">▌</span></span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; border-top: 1px dashed #263041; padding-top: 10px">
+          <span class="lbl">children</span><span style="text-align:right">{{ doneCount }} / 5 done</span>
+          <span class="lbl">running</span><span style="text-align:right">{{ runCount }} sessions</span>
+          <span class="lbl">runs on</span><span style="text-align:right">events only</span>
+          <span class="lbl">spend</span><span style="text-align:right">${{ coordSpend }}</span>
+        </div>
+
+        <div style="border-top: 1px dashed #263041; padding-top: 10px; display: flex; flex-direction: column; gap: 8px">
+          <span style="font-weight: 700; color: #F5BD4F">◇ Needs you · 2</span>
+          <div style="border: 1px solid #6B4A1E; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; font-family: Inter, sans-serif">
+            <span style="font-size: 12px"><b>Stack #17 on #12?</b> Both edit <span class="mono" style="font-size:11px">routes.ts</span>.</span>
+            <div style="display: flex; gap: 6px"><button class="btn go" type="button">Stack</button><button class="btn" type="button">Run after</button></div>
+          </div>
+          <div style="border: 1px solid #3B3470; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; font-family: Inter, sans-serif">
+            <span style="font-size: 12px"><b>Handoff #12 → #14?</b> Review finding on the shared error matcher. <span style="color:#2DD4BF">Jev target 0.74 &lt; 0.8 → asking you.</span></span>
+            <div style="display: flex; gap: 6px"><button class="btn go" type="button">Send</button><button class="btn" type="button">Dismiss</button></div>
+          </div>
+        </div>
+
+        <div style="margin-top: auto; border-top: 1px dashed #263041; padding-top: 10px; display: flex; flex-direction: column; gap: 4px">
+          <span style="font-weight: 700">◇ Epic sign-off</span>
+          <span class="lbl" style="padding-left: 12px; line-height: 1.6">accepts each child PR against the brief, then writes the epic summary</span>
+        </div>
+      </aside>
+
+      <!-- CENTER: flow diagram -->
+      <main class="mono" style="flex: 999 1 720px; min-width: 0; display: flex; flex-direction: column; font-size: 12px">
+        <!-- row A -->
+        <div style="display: flex; flex-wrap: wrap; gap: 14px; justify-content: center">
+          <div class="dash" style="flex: 0 1 360px; border-color: #5B4BB0; padding: 12px; text-align: center; display: flex; flex-direction: column; gap: 6px">
+            <span style="color: #C4B5FD; font-weight: 700">@coordinator · proposal</span>
+            <span>{{ proposal }}</span>
+            <span class="lbl">from: session state summaries (no transcripts)</span>
+          </div>
+          <div class="dash" style="flex: 0 1 220px; border-color: #6B4A1E; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px">
+            <span style="color: #F5BD4F; text-align: center; font-weight: 700">DECISION INBOX</span>
+            <span class="lbl" style="text-align: center">you approve cross-session moves</span>
+            <span style="display: flex; justify-content: space-between"><span>pending</span><b style="color:#F5BD4F">2</b></span>
+            <span style="display: flex; justify-content: space-between"><span>auto-rules</span><b>rebase · lock</b></span>
+          </div>
+        </div>
+        <div style="height: 34px; position: relative; display: flex; justify-content: center"><span class="vline"></span><span class="pkt" style="background: #C4B5FD"></span></div>
+
+        <!-- row B: orchestrator ⇄ jev -->
+        <div style="display: flex; flex-wrap: wrap; gap: 0; justify-content: center; align-items: stretch">
+          <div class="pnl" style="flex: 1 1 380px; max-width: 470px; border-color: #2F6B45; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box">
+            <div style="display: flex; justify-content: space-between"><span style="color: #4ADE80; font-weight: 700">ORCHESTRATOR · aidev harness</span><span class="lbl">deterministic</span></div>
+            <sc-for list="{{ orch }}" as="o" hint-placeholder-count="4">
+              <div style="display: grid; grid-template-columns: 100px minmax(0, 1fr) 140px; gap: 8px; align-items: center">
+                <span>{{ o.k }}</span>
+                <div class="bar"><div style="width: {{ o.w }}; background: {{ o.c }}"></div><div class="hatch" style="width: 10%"></div></div>
+                <span style="text-align: right; color: #C6D0DD; font-size: 11px">{{ o.v }}</span>
+              </div>
+            </sc-for>
+          </div>
+          <div style="flex: 0 0 56px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; color: #8B97A8; font-size: 10px">
+            <span>asks</span>
+            <span style="position: relative; width: 100%; height: 10px"><span style="position:absolute;left:4px;right:4px;top:50%;height:1px;background:#2DD4BF"></span><span class="pktx" style="background:#2DD4BF"></span></span>
+            <span>answers</span>
+          </div>
+          <div class="pnl" style="flex: 1 1 380px; max-width: 470px; border-color: #1F6F66; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box">
+            <div style="display: flex; justify-content: space-between"><span style="color: #2DD4BF; font-weight: 700">JEV · decider</span><span><span class="lbl">calls</span> <b>{{ jevCalls }}</b> <span class="lbl">· fallback</span> <b>{{ jevFb }}</b></span></div>
+            <sc-for list="{{ jev }}" as="j" hint-placeholder-count="4">
+              <div style="display: grid; grid-template-columns: 120px minmax(0, 1fr) 70px; gap: 8px; align-items: center">
+                <span>{{ j.k }}</span>
+                <div style="position: relative"><div class="bar"><div style="width: {{ j.w }}; background: {{ j.c }}"></div><div class="hatch" style="width: 8%"></div></div><span title="threshold 0.8" style="position: absolute; left: 80%; top: -3px; bottom: -3px; width: 2px; background: #F5BD4F"></span></div>
+                <span style="text-align: right">{{ j.v }}</span>
+              </div>
+            </sc-for>
+            <div style="display: flex; justify-content: space-between; color: #2DD4BF; font-size: 11px; gap: 8px"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">› {{ jevQ }}</span><span style="flex: none">p50 {{ jevMs }}ms</span></div>
+            <div class="lbl">typed yes/no &amp; choice · <span style="color:#F5BD4F">▏0.8</span> threshold · below → fallback rule or ask you · never a security layer</div>
+          </div>
+        </div>
+        <div style="height: 26px; position: relative; display: flex; justify-content: center"><span class="vline"></span><span class="pkt" style="background: #4ADE80"></span></div>
+        <div style="border: 1px solid #1E2633; border-radius: 4px; padding: 5px 10px; text-align: center; max-width: 520px; margin: 0 auto; color: #8B97A8">dispatch to child sessions · {{ runCount }} running · 1 queued · each in its own worktree</div>
+        <div style="height: 26px; display: flex; justify-content: space-around"><span class="vline"></span><span class="vline"></span><span class="vline"></span><span class="vline"></span><span class="vline"></span></div>
+
+        <!-- row C: children -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px">
+          <sc-for list="{{ kids }}" as="k" hint-placeholder-count="5">
+            <button type="button" onClick="{{ k.pick }}" style="all: unset; cursor: pointer; box-sizing: border-box; background: #11161E; border: {{ k.border }}; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 7px; font-family: 'JetBrains Mono', monospace; font-size: 12px">
+              <span style="display: flex; justify-content: space-between; align-items: center"><span style="font-weight: 700; font-size: 13px">#{{ k.id }}</span><span class="live" style="width: 7px; height: 7px; border-radius: 50%; background: {{ k.dot }}"></span></span>
+              <span style="font-family: Inter, sans-serif; font-weight: 600; font-size: 12px; line-height: 1.3; min-height: 32px">{{ k.title }}</span>
+              <span style="color: #7CB8FF">{{ k.flow }} · {{ k.agents }}</span>
+              <span style="display: flex; gap: 2px"><sc-for list="{{ k.segs }}" as="s" hint-placeholder-count="8"><span class="{{ s.cls }}" style="flex: 1; height: 7px; border-radius: 2px; background-color: {{ s.c }}"></span></sc-for></span>
+              <span style="color: #C6D0DD; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">• {{ k.now }}</span>
+              <span style="font-size: 10px; color: {{ k.depC }}">{{ k.dep }}</span>
+            </button>
+          </sc-for>
+        </div>
+        <div style="height: 26px; display: flex; justify-content: space-around"><span class="vline"></span><span class="vline"></span><span class="vline"></span><span class="vline"></span><span class="vline"></span></div>
+
+        <!-- row D -->
+        <div style="display: flex; flex-wrap: wrap; gap: 14px; justify-content: center">
+          <div class="dash" style="flex: 0 1 380px; padding: 12px; text-align: center; display: flex; flex-direction: column; gap: 6px">
+            <span style="color: #C4B5FD; font-weight: 700">back to @coordinator · epic sign-off</span>
+            <span>{{ signoff }}</span>
+          </div>
+          <div class="dash" style="flex: 0 1 240px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; border-color: #2F4F7A">
+            <span style="color: #7CB8FF; font-weight: 700">HANDOFF OUTBOX</span>
+            <span class="lbl">#12 review → #14 next turn</span>
+            <span class="lbl">• {{ outbox }}</span>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- SELECTED SESSION SWIMLANE -->
+    <section aria-label="Agent flow" class="pnl" style="overflow: hidden">
+      <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid #1E2633">
+        <span style="font-weight: 700">#17 Model picker end-to-end · inside the session</span>
+        <span class="mono" style="font-size: 11px; color: #8B97A8">flow fullstack · one row per agent · read left → right · {{ nowCount }} running in parallel</span>
+        <span style="margin-left: auto; display: flex; gap: 10px; font-size: 11px; color: #8B97A8; flex-wrap: wrap">
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;border:1px dashed #4B5568;vertical-align:-1px"></span> next</span>
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#24406E;vertical-align:-1px"></span> running</span>
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#173A27;vertical-align:-1px"></span> done</span>
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#4A1D1D;vertical-align:-1px"></span> fail ↺</span>
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#4A3A12;vertical-align:-1px"></span> needs you</span>
+        </span>
+      </div>
+      <div style="overflow-x: auto">
+        <div style="min-width: 1060px; padding: 12px 16px 14px; display: grid; grid-template-columns: 160px repeat(10, minmax(0, 1fr)); gap: 6px">
+          <span></span>
+          <sc-for list="{{ cols }}" as="c" hint-placeholder-count="10">
+            <div style="border-radius: 6px; padding: 6px; background: {{ c.bg }}; display: flex; flex-direction: column; gap: 2px; min-width: 0">
+              <span class="mono" style="font-size: 10px; color: {{ c.kc }}">{{ c.n }} · {{ c.kind }}</span>
+              <span style="font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ c.name }}</span>
+            </div>
+          </sc-for>
+          <sc-for list="{{ lanes }}" as="l" hint-placeholder-count="8">
+            <div style="display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 6px 8px; border-radius: 6px; background: #0E1219; border-left: 3px solid {{ l.pc }}; min-height: 54px">
+              <span style="display: flex; gap: 6px; align-items: center"><span class="mono" style="font-weight: 600; font-size: 12px">{{ l.name }}</span><sc-if value="{{ l.active }}" hint-placeholder-val="{{ false }}"><span class="live" style="width: 6px; height: 6px; border-radius: 50%; background: #4ADE80"></span></sc-if></span>
+              <span style="font-size: 10px; color: #8B97A8">{{ l.sub }}</span>
+            </div>
+            <sc-for list="{{ l.cells }}" as="x" hint-placeholder-count="10">
+              <div style="position: relative; min-height: 54px; display: flex; align-items: stretch">
+                <span style="position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #1B2330"></span>
+                <sc-if value="{{ x.has }}" hint-placeholder-val="{{ false }}">
+                  <div class="{{ x.cls }}" style="position: relative; flex: 1; min-width: 0; border-radius: 6px; padding: 5px 7px; background-color: {{ x.bg }}; border: {{ x.border }}; display: flex; flex-direction: column; gap: 3px; box-sizing: border-box">
+                    <span style="font-size: 11px; font-weight: 700; color: {{ x.fg }}">{{ x.icon }} {{ x.state }}</span>
+                    <span class="mono" style="font-size: 10px; color: #C6D0DD; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical">{{ x.note }}</span>
+                  </div>
+                </sc-if>
+              </div>
+            </sc-for>
+          </sc-for>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOG -->
+    <section class="pnl mono" aria-label="Event log" style="padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; font-size: 12px">
+      <div style="display: flex; justify-content: space-between"><span class="lbl">epic log</span><span class="lbl">coordinator · orchestrator · agents · tail -f</span></div>
+      <sc-for list="{{ log }}" as="g" hint-placeholder-count="6">
+        <div style="display: grid; grid-template-columns: 14px 70px 44px 150px minmax(0,1fr); gap: 8px; opacity: {{ g.op }}">
+          <span style="color: #F59E5B">{{ g.mark }}</span>
+          <span style="color: #8B97A8">{{ g.ts }}</span>
+          <span>#{{ g.sid }}</span>
+          <span style="color: {{ g.c }}">{{ g.who }}</span>
+          <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ g.msg }}</span>
+        </div>
+      </sc-for>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1880}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { t: 0, paused: false }; }
+  componentDidMount() { this.iv = setInterval(() => { if (!this.state.paused) this.setState({ t: this.state.t + 1 }); }, 700); }
+  componentWillUnmount() { clearInterval(this.iv); }
+  renderVals() {
+    const PH = 3, NPH = 15;
+    const t = this.state.t;
+    const ph = Math.floor(t / PH) % NPH;
+    const C = { claude: '#F59E5B', codex: '#E5E7EB', copilot: '#A78BFA', you: '#F5BD4F', harness: '#4ADE80', coord: '#C4B5FD' };
+
+    // ---- swimlane (#17)
+    const cols = [['agent', 'Plan'], ['gate', 'G_PLAN'], ['you', 'Approve plan'], ['parallel ∥', 'Build'], ['gate', 'G1 per branch'], ['join', 'Join'], ['gate', 'G2 full'], ['review ∥', 'Review'], ['gate', 'G3 + G4'], ['you', 'Approve PR · PR']];
+    const laneDefs = [
+      { key: 'coord', name: '@coordinator', sub: '#20 · Opus · read-only', pc: C.coord },
+      { key: 'you', name: 'you', sub: 'approvals', pc: C.you },
+      { key: 'planner', name: '@planner', sub: 'Claude Opus · read', pc: C.claude },
+      { key: 'frontend', name: '@frontend', sub: 'Claude Sonnet · apps/web/**', pc: C.claude },
+      { key: 'backend', name: '@backend', sub: 'Claude Sonnet · apps/server/**', pc: C.claude },
+      { key: 'harness', name: 'orchestrator', sub: 'aidev code · gates · join', pc: C.harness },
+      { key: 'jev', name: 'jev', sub: 'decider · typed Q&A', pc: '#2DD4BF' },
+      { key: 'codex', name: '@reviewer-codex', sub: 'Codex · read', pc: C.codex },
+      { key: 'security', name: '@security', sub: 'Copilot · read', pc: C.copilot }
+    ];
+    const B = [
+      ['coord', 0, [[0, 'done', 'brief: picker UI + /api/models']]],
+      ['coord', 5, [[8, 'run', 'check contract vs epic'], [9, 'done', 'api/models.ts as agreed']]],
+      ['coord', 9, [[13, 'run', 'accept vs brief'], [14, 'done', 'done → unblock #18']]],
+      ['planner', 0, [[0, 'run', 'reading 14 files'], [1, 'done', 'plan v1 · 2 branches']]],
+      ['jev', 0, [[0, 'done', 'skill implement-feature 0.93 · flow fullstack 0.87']]],
+      ['jev', 7, [[11, 'run', 'same finding? codex F1 vs security'], [12, 'done', 'no duplicate · 0.91']]],
+      ['jev', 8, [[12, 'run', 'F1 resolved by diff?'], [13, 'done', 'minor kept · 0 blocking']]],
+      ['harness', 1, [[1, 'run', 'checking plan'], [2, 'done', 'no files changed']]],
+      ['you', 2, [[2, 'wait', 'approve plan?'], [3, 'done', 'approved']]],
+      ['frontend', 3, [[3, 'run', 'Write ModelPicker.tsx'], [4, 'run', 'Edit NewSession.tsx'], [5, 'done', '3 files · +142']]],
+      ['backend', 3, [[3, 'run', 'Edit routes.ts'], [4, 'run', 'add GET /api/models'], [5, 'done', '2 files · +88'], [6, 'run', '↺1 fix tsc error'], [7, 'done', 'fixed · +3 −1']]],
+      ['harness', 4, [[5, 'run', 'web ✓ · api …'], [6, 'fail', 'api ✗ tsc → @backend'], [7, 'done', 'web ✓ · api ✓']]],
+      ['harness', 5, [[8, 'run', 'merge fe + be'], [9, 'done', 'no conflicts']]],
+      ['harness', 6, [[9, 'run', 'vitest 412 · lock db'], [10, 'done', '412 passed']]],
+      ['codex', 7, [[10, 'run', 'reading diff'], [12, 'done', 'pass · 1 minor']]],
+      ['security', 7, [[10, 'run', 'authz /api/models'], [11, 'done', 'pass · 0']]],
+      ['harness', 8, [[12, 'run', 'merge findings'], [13, 'done', 'crit 0 · major 0']]],
+      ['you', 9, [[13, 'wait', 'create PR?'], [14, 'done', 'PR #231']]]
+    ];
+    const S = {
+      run: ['RUNNING', '▶', '#24406E', '1px solid #3B6BB8', '#A5D2FF', 'run'],
+      done: ['DONE', '✓', '#173A27', '1px solid #2F6B45', '#86EFAC', ''],
+      fail: ['FAIL ↺', '✕', '#4A1D1D', '1px solid #9B3B3B', '#FCA5A5', ''],
+      wait: ['NEEDS YOU', '▲', '#4A3A12', '1px solid #A07A1F', '#FDE68A', 'live'],
+      next: ['NEXT', '·', 'transparent', '1px dashed #33405A', '#6B778A', '']
+    };
+    const stateOf = (seq) => { let c = null; seq.forEach((e) => { if (e[0] <= ph) c = e; }); return c; };
+    const grid = {}, running = [];
+    B.forEach(([lane, col, seq]) => {
+      const e = stateOf(seq), st = e ? e[1] : 'next', s = S[st];
+      grid[lane + ':' + col] = { has: true, state: s[0], icon: s[1], bg: s[2], border: s[3], fg: s[4], cls: s[5], note: e ? e[2] : seq[0][2] };
+      if (st === 'run' || st === 'wait') running.push({ lane, col });
+    });
+    const activeLanes = new Set(running.map((r) => r.lane));
+    const activeCols = new Set(running.map((r) => r.col));
+    const lanes = laneDefs.map((l) => ({ ...l, active: activeLanes.has(l.key), cells: cols.map((_, c) => grid[l.key + ':' + c] || { has: false }) }));
+    const colsView = cols.map(([kind, name], i) => ({ n: i + 1, kind, name, bg: activeCols.has(i) ? '#1B2A44' : '#0E1219', kc: kind.indexOf('∥') >= 0 || kind === 'join' ? '#7DD3FC' : '#8B97A8' }));
+    const step17 = Math.min(10, ([...activeCols].sort((a, b) => a - b)[0] ?? 9) + 1);
+
+    // ---- children
+    const seg = (n, at, failAt) => Array.from({ length: n }, (_, i) => ({ c: i === failAt ? '#F87171' : i < at ? '#3FA866' : i === at ? '#3B82F6' : '#1F2733', cls: i === at && i !== failAt ? 'run' : '' }));
+    const now17 = ['Plan · reading files', 'G_PLAN', 'waiting for plan approval', '@frontend ∥ @backend writing', '@frontend ∥ @backend writing', 'G1 web ✓ · api …', '@backend ↺1 fixing tsc', 'G1 api ✓', 'Join · merging fe + be', 'G2 full · lock db', 'Codex ∥ Copilot reviewing', 'Codex reviewing', 'G3 + G4', 'waiting for PR approval', 'PR #231 opened'][ph];
+    const k12at = ph < 9 ? 5 : ph < 12 ? 6 : 7;
+    const kidsData = [
+      { id: 12, title: 'Classify model errors', flow: 'standard', agents: '3 agents', segs: seg(9, k12at), now: ['G2 full · lock db', 'Review · Codex', 'G3 + G4'][k12at - 5], dep: 'base for #17', depC: '#8B97A8', dot: '#4ADE80' },
+      { id: 17, title: 'Model picker end-to-end', flow: 'fullstack', agents: '6 agents', segs: seg(10, step17 - 1, ph === 6 ? 4 : -1), now: now17, dep: '⇡ stacked on #12', depC: '#C4B5FD', dot: '#4ADE80' },
+      { id: 14, title: 'Retry restarts review', flow: 'bugfix', agents: '4 agents', segs: seg(7, t % 12 < 6 ? 2 : 3), now: t % 12 < 6 ? '@builder fixing ↺1' : 'must pass + G1/G2', dep: '← handoff from #12', depC: '#C4B5FD', dot: '#4ADE80' },
+      { id: 16, title: 'Document flow YAML', flow: 'docs', agents: '2 agents', segs: seg(4, 1, 1), now: 'scope ✗ README outside docs/', dep: 'independent', depC: '#8B97A8', dot: '#F87171' },
+      { id: 18, title: 'Settings model table', flow: 'standard', agents: '3 agents', segs: seg(9, -1), now: 'queued', dep: '⧗ waits for #17', depC: '#F5BD4F', dot: '#F5BD4F' }
+    ];
+    const kids = kidsData.map((k) => ({ ...k, border: k.id === 17 ? '1px solid #7CB8FF' : '1px solid #263041', pick: () => {} }));
+
+    // ---- orchestrator bars
+    const orch = [
+      { k: 'slots', w: '100%', c: '#22C55E', v: '4 / 4 busy · 1 queued' },
+      { k: 'lock db', w: (ph >= 9 && ph < 10 ? 100 : 60) + '%', c: '#22C55E', v: ph >= 9 && ph < 10 ? '#17 holds · #12 waits' : '#12 holds · #17 next' },
+      { k: 'overlap check', w: '92%', c: '#F59E0B', v: '1 file shared · #12/#17' },
+      { k: 'base drift', w: (30 + (t * 7) % 70) + '%', c: '#3B82F6', v: '#15 rebasing (auto)' }
+    ];
+
+    const jitter = (b, k) => Math.max(0.5, Math.min(0.99, b + 0.02 * Math.sin(t / k)));
+    const jevRows = [['pick skill/flow', 0.93, 3], ['finding resolved?', 0.88, 4], ['same finding?', 0.91, 5], ['handoff target', 0.74, 6]];
+    const jev = jevRows.map(([k, b, s]) => { const v = jitter(b, s); return { k, v: v.toFixed(2) + (v < 0.8 ? ' ⚠' : ''), w: Math.round(v * 100) + '%', c: v < 0.8 ? '#F59E0B' : '#14B8A6' }; });
+    const jevQs = [
+      'is #12 finding F2 resolved by diff? → yes 0.88',
+      'which session owns “invalid model” matcher? → #14 0.74 → ask you',
+      'codex F1 ≡ security F1? → no 0.91',
+      'flow for “#18 Settings model table”? → standard 0.90'
+    ];
+    const coordSteps = ['watching 5 child sessions', 'diffing #17 plan against brief', 'proposing: stack #17 on #12', 'matching #12 findings to sessions', 'drafting brief for #18'];
+    const proposals = ['stack #17 on #12 (shared routes.ts)', 'handoff #12 finding → #14', 'hold #18 until #17 merges', 'brief #18: reuse ModelPicker'];
+    const msgs = [
+      [20, '@coordinator', C.coord, 'split epic → #12 #14 #16 #17 #18 (approved by you)'],
+      [17, '@planner', C.claude, 'plan v1 · branches frontend + backend'],
+      [17, 'orchestrator', C.harness, 'fork: worktrees …/fe …/be'],
+      [12, 'orchestrator', '#F59E0B', 'overlap: routes.ts also changed in #17'],
+      [20, '@coordinator', C.coord, 'proposal: stack #17 on #12 → inbox'],
+      [17, 'orchestrator', '#F87171', 'G1 api ✗ tsc routes.ts:44 → @backend'],
+      [17, '@backend', C.claude, '↺1 guard undefined model id'],
+      [12, '@reviewer-codex', C.codex, 'finding major: Claude SDK says “invalid model”'],
+      [20, 'jev', '#2DD4BF', 'handoff target? → #14 · 0.74 < 0.8 → ask you'],
+      [20, '@coordinator', C.coord, 'proposal: handoff #12 finding → #14'],
+      [14, 'jev', '#2DD4BF', 'finding F2 resolved by diff? → yes 0.88 → skip re-review'],
+      [17, 'orchestrator', C.harness, 'join fe + be · 0 conflicts · G2 412 ✓'],
+      [17, '@security', C.copilot, 'pass · 0 findings'],
+      [16, 'orchestrator', '#F87171', 'scope ✗ README.md outside docs/** → @builder'],
+      [17, 'you', C.you, 'PR approved · #231'],
+      [20, '@coordinator', C.coord, '#17 accepted vs brief → #18 unblocked']
+    ];
+    const n = 6, base = 15 * 3600 + 2 * 60;
+    const log = [];
+    for (let k = n - 1; k >= 0; k--) {
+      const i = t - k, m = msgs[((i % msgs.length) + msgs.length) % msgs.length], s = base + i * 2;
+      const ts = [Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, '0')).join(':');
+      log.push({ ts, sid: m[0], who: m[1], c: m[2], msg: m[3], mark: k === 0 ? '›' : '', op: k === 0 ? 1 : 0.5 + 0.08 * (n - k) });
+    }
+    return {
+      cols: colsView, lanes, kids, orch, log, nowCount: running.length,
+      jev, jevQ: jevQs[Math.floor(t / 5) % jevQs.length], jevCalls: 46 + Math.floor(t / 4), jevFb: 3 + Math.floor(t / 40), jevMs: 12 + (t % 4),
+      coordNow: coordSteps[Math.floor(t / 5) % coordSteps.length],
+      proposal: proposals[Math.floor(t / 7) % proposals.length],
+      doneCount: ph >= 14 ? 2 : 1, runCount: 4, coordSpend: (0.38 + (t % 30) * 0.002).toFixed(2),
+      signoff: ph >= 14 ? '#17 accepted · epic 2/5 · #18 unblocked' : 'waiting: #12 PR, #17 PR',
+      outbox: ['awaiting your OK', 'queued for #14 turn 3'][Math.floor(t / 6) % 2],
+      rootCls: this.state.paused ? 'paused' : '',
+      pauseLabel: this.state.paused ? '▶ Resume' : '❚❚ Pause',
+      togglePause: () => this.setState({ paused: !this.state.paused }),
+      restart: () => this.setState({ t: 0 })
+    };
+  }
+}
+</script>
+</body>
+</html>

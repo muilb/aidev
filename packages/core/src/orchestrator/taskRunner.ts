@@ -506,6 +506,8 @@ export class TaskRunner {
   private readonly stop = new AbortController();
   private ctx?: RunContext;
   private pending?: PendingApproval;
+  /** B-086: the end an abort asked for instead of `user_stop` (epic sign-off). */
+  private endOverride?: { reason: EndReason; detail?: string };
   private readonly deps: TaskRunnerDeps;
   private readonly config: Readonly<TaskRunnerConfig>;
 
@@ -529,9 +531,18 @@ export class TaskRunner {
     return this.ctx?.prStarted === true;
   }
 
-  /** Abort the run (user stop, shutdown). What the run records depends on the owner's `isShuttingDown()`. */
-  abort(reason: Error): void {
+  /**
+   * Abort the run (user stop, shutdown). What the run records depends on the owner's `isShuttingDown()`. `end` replaces the
+   * `user_stop` the abort would otherwise end with (B-086: an epic sign-off ends the coordinator `coordinator_done`).
+   */
+  abort(reason: Error, end?: { reason: EndReason; detail?: string }): void {
+    if (end && !this.stop.signal.aborted) this.endOverride = end;
     this.stop.abort(reason);
+  }
+
+  /** The run was aborted (user stop, epic sign-off, shutdown) and is on its way to its end (D-163). */
+  get stopping(): boolean {
+    return this.stop.signal.aborted;
   }
 
   /** The approval this run is waiting for, if any. */
@@ -580,6 +591,8 @@ export class TaskRunner {
           : stop.signal.aborted
             ? new TaskEnd('STOPPED', 'user_stop')
             : new TaskEnd('FAILED', 'internal_error', errorMessage(e));
+      // B-086: an abort that names its own end (epic sign-off) is not recorded as a plain user stop.
+      if (this.endOverride && stop.signal.aborted && end.reason === 'user_stop') end = new TaskEnd('STOPPED', this.endOverride.reason, this.endOverride.detail);
       if (!isTerminalState(ctx.state)) {
         this.transition(ctx, end.state, { reason: end.reason, detail: end.detail });
       }
@@ -1293,6 +1306,7 @@ export class TaskRunner {
         }
       },
       record: (body, actor) => this.record(body, actor),
+      checkStopped: () => this.checkStopped(ctx),
       done: (detail) => {
         throw new TaskEnd('STOPPED', 'coordinator_done', detail);
       },

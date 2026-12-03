@@ -118,6 +118,11 @@ export interface CoordinatorLoopHost {
   /** Resolves once a child session changed state (debounced); rejects on stop. */
   waitForChange(): Promise<void>;
   record(body: OrchestratorEventBody, actor: Actor): void;
+  /**
+   * Throws (TaskEnd STOPPED) once the run was stopped or signed off (D-163). Called after every agent turn returns and
+   * before anything is stored: a sign-off that landed while the turn was finishing must not be followed by new proposals.
+   */
+  checkStopped(): void;
   /** Ends the task STOPPED `coordinator_done` (throws). */
   done(detail: string): never;
 }
@@ -150,6 +155,8 @@ async function coordinatorTurn(h: CoordinatorLoopHost, turn: number, maxTurns: n
   let lastIssues: string[] = [];
   for (let attempt = 1; attempt <= 2; attempt++) {
     const r = await h.turn(attempt === 1 ? prompt : coordinateRetryPrompt({ turn, error: lastIssues.join('; ') }), sessionId);
+    // D-163: the user may have signed off (or stopped) while the turn was finishing; nothing is stored after that.
+    h.checkStopped();
     sessionId = r.sessionId;
     if (r.changed.length > 0) {
       h.record({ type: 'coordinator_turn_failed', taskId: h.taskId, turn, reason: 'read_only', detail: `files changed during a read-only turn (discarded): ${r.changed.join(', ')}` }, 'system');

@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError } from './api';
+import { childCounts, describeSignoffError, isChildRunning, signoffConfirmText, signoffStage, splitLines, type BoardCoordinator, type BoardCoordinatorChild } from './board';
+import { coordinatorNow } from './coordinator';
+
+const child = (seq: number, state: string): BoardCoordinatorChild => ({ taskId: `t${seq}`, seq, state, waitingOn: [] });
+
+const coord = (over: Partial<BoardCoordinator> = {}): BoardCoordinator => ({
+  taskId: 'c',
+  seq: 20,
+  projectId: 'p',
+  description: 'Epic',
+  state: 'AWAITING_PLAN_APPROVAL',
+  endReason: null,
+  turn: 2,
+  maxTurns: 5,
+  children: [],
+  openProposals: [],
+  ...over,
+});
+
+describe('coordinator card (B-086)', () => {
+  it('counts children: done = PR_CREATED, running = started and not ended', () => {
+    expect(childCounts([])).toEqual({ done: 0, running: 0, waiting: 0, ended: 0, total: 0 });
+    expect(childCounts([child(1, 'PR_CREATED'), child(2, 'IMPLEMENTING'), child(3, 'AWAITING_PR_APPROVAL'), child(4, 'CREATED'), child(5, 'FAILED'), child(6, 'STOPPED')])).toEqual({ done: 1, running: 2, waiting: 1, ended: 2, total: 6 });
+    expect(isChildRunning('REVIEWING')).toBe(true);
+    expect(isChildRunning('CREATED')).toBe(false);
+    expect(isChildRunning('PR_CREATED')).toBe(false);
+  });
+
+  it('lists split parts with their order and dependencies', () => {
+    expect(splitLines([])).toEqual([]);
+    expect(
+      splitLines([
+        { key: 'api', description: 'API', taskId: 'a', seq: 12, after: [], stackOn: null },
+        { key: 'ui', description: 'UI', taskId: 'b', seq: 14, after: ['api'], stackOn: null },
+        { key: 'pow', description: 'pow', taskId: 'c', seq: 17, after: ['ui'], stackOn: 'api' },
+        { key: 'gone', description: '', taskId: null, seq: null, after: ['zzz'], stackOn: null },
+      ]),
+    ).toEqual(['#12 api', '#14 ui · after #12', '#17 pow · on top of #12 · after #14', 'gone · after zzz']);
+  });
+
+  it('resolves after / stackOn within the same split only (D-163: keys repeat across splits)', () => {
+    expect(
+      splitLines([
+        { proposalId: 1, key: 'api', description: 'API', taskId: 'a', seq: 12, after: [], stackOn: null },
+        { proposalId: 1, key: 'ui', description: 'UI', taskId: 'b', seq: 14, after: ['api'], stackOn: null },
+        { proposalId: 2, key: 'api', description: 'API v2', taskId: 'c', seq: 20, after: [], stackOn: null },
+        { proposalId: 2, key: 'docs', description: 'docs', taskId: 'd', seq: 21, after: [], stackOn: 'api' },
+        { proposalId: 3, key: 'x', description: 'x', taskId: 'e', seq: 30, after: ['ui'], stackOn: null },
+      ]),
+    ).toEqual(['#12 api', '#14 ui · after #12', '#20 api', '#21 docs · on top of #20', '#30 x · after ui']);
+  });
+
+  it('hides the sign-off button once a sign-off succeeded (D-163)', () => {
+    expect(signoffStage({ confirming: false, signedOff: false })).toBe('button');
+    expect(signoffStage({ confirming: true, signedOff: false })).toBe('confirm');
+    expect(signoffStage({ confirming: false, signedOff: true })).toBe('done');
+    expect(signoffStage({ confirming: true, signedOff: true })).toBe('done');
+  });
+
+  it('says what the coordinator does now', () => {
+    expect(coordinatorNow(coord({ queued: true }))).toBe('queued: waiting for a free slot');
+    expect(coordinatorNow(coord({ state: 'CREATED' }))).toBe('queued: waiting for a free slot');
+    expect(coordinatorNow(coord({ state: 'PLANNING', turn: 1 }))).toBe('turn 1 / 5: reading the epic');
+    expect(coordinatorNow(coord({ state: 'PLANNING', turn: 3, maxTurns: 0, children: [child(1, 'IMPLEMENTING'), child(2, 'CREATED')] }))).toBe('turn 3: reading 2 sessions');
+    expect(coordinatorNow(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }] }))).toBe('1 proposal waits for you');
+    expect(coordinatorNow(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }, { id: 2, kind: 'split', payload: {} }] }))).toBe('2 proposals wait for you');
+    expect(coordinatorNow(coord())).toBe('waiting: no session yet');
+    expect(coordinatorNow(coord({ children: [child(12, 'IMPLEMENTING'), child(14, 'REVIEWING'), child(16, 'CREATED')] }))).toBe('waiting for #12 #14');
+    expect(coordinatorNow(coord({ children: [child(16, 'CREATED'), child(17, 'CREATED')] }))).toBe('waiting: 2 sessions not started yet');
+    expect(coordinatorNow(coord({ children: [child(12, 'PR_CREATED'), child(14, 'FAILED')] }))).toBe('every session ended: wraps up next turn');
+  });
+
+  it('explains the sign-off and maps its errors (D-162)', () => {
+    expect(signoffConfirmText(coord())).toBe('Sign off epic #20? The coordinator stops for good. No proposal is open.');
+    expect(signoffConfirmText(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }], children: [child(1, 'IMPLEMENTING'), child(2, 'PR_CREATED')] }))).toBe(
+      'Sign off epic #20? The coordinator stops for good. The open proposal will be rejected. Its unfinished session keeps running; their PRs need no sign-off.',
+    );
+    expect(signoffConfirmText(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }, { id: 2, kind: 'brief', payload: {} }], children: [child(1, 'IMPLEMENTING'), child(2, 'CREATED')] }))).toMatch(/The 2 open proposals will be rejected\. Its 2 unfinished sessions keep running/);
+    expect(describeSignoffError(new ApiError('x', 409, { code: 'terminal' }))).toBe('This coordinator has already ended (or is being stopped).');
+    expect(describeSignoffError(new ApiError('raw', 500, {}))).toBe('raw');
+    expect(describeSignoffError(new Error('net'))).toBe('net');
+  });
+});

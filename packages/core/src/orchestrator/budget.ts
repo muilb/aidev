@@ -16,6 +16,14 @@ export function tokensUsedBy(audit: AuditLog, taskId: string): number {
   return total;
 }
 
+/**
+ * D-163: tokens used by several tasks together (an epic: the coordinator and its children), aggregated in SQL. Same total
+ * as `tokensUsedBy` summed over `taskIds` (tested), without reading every audit event into memory.
+ */
+export function tokensUsedByAll(audit: AuditLog, taskIds: readonly string[]): number {
+  return audit.usageTokens([...new Set(taskIds)]);
+}
+
 /** Cap of a task: task → skill → app default (D-128 order); null = no limit. A cap of 0 or less counts as none. */
 export function effectiveBudgetCap(
   task: { budgetCap: number | null },

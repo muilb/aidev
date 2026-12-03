@@ -53,9 +53,11 @@ export const api = {
   board: (projectId?: string) => request<BoardData>(`/api/board${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   /** B-058 / D-137: 409 `stack_started` carries `hint: 'fork'`. */
   decideCrossEvent: (id: number, body: { action: DecideAction; first?: string }) => post(`/api/cross-events/${id}/decide`, body),
-  /** B-063 / B-064b: 400 `invalid_payload`/`cycle`, 409 `stack_started`/`not_open`/... (`code` in the body). */
+  /** B-063 / B-064b: 400 `invalid_payload`/`cycle`, 409 `stack_started`/`not_open`/`coordinator_ended` (D-163)/... (`code` in the body). */
   approveProposal: (id: number) => post<{ proposal: unknown; createdTasks?: string[] }>(`/api/proposals/${id}/approve`),
   rejectProposal: (id: number, body: { reason?: string }) => post<{ proposal: unknown }>(`/api/proposals/${id}/reject`, body),
+  /** B-086 (D-162): sign off an epic; 409 `terminal` once the coordinator ended. */
+  signoffCoordinator: (taskId: string) => post<{ task: unknown; openRejected: number[]; children: string[] }>(`/api/coordinators/${taskId}/signoff`),
   slots: () => request<Slots>('/api/slots'),
   meta: () => request<Meta>('/api/meta'),
   projects: () => request<{ projects: Project[] }>('/api/projects').then((r) => r.projects),

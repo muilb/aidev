@@ -23,6 +23,8 @@ export interface AuditQuery {
   from?: string;
   to?: string;
   afterId?: number;
+  /** Only these event types (D-163: bounded reads of one kind of event). */
+  types?: readonly string[];
   limit?: number;
 }
 
@@ -133,12 +135,33 @@ export class AuditLog {
       where.push('id > ?');
       params.push(query.afterId);
     }
+    if (query.types !== undefined) {
+      if (query.types.length === 0) return [];
+      where.push(`type IN (${query.types.map(() => '?').join(', ')})`);
+      params.push(...query.types);
+    }
     let sql = `SELECT * FROM audit_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`;
     if (query.limit !== undefined) {
       sql += ' LIMIT ?';
       params.push(query.limit);
     }
     return (this.db.prepare(sql).all(...params) as AuditRow[]).map(toEvent);
+  }
+
+  /**
+   * D-163: input + output tokens of every `usage` agent event of these tasks, summed in SQL (no payload is parsed in JS).
+   * Gives the same number as summing `tokensUsedBy` over the tasks; used where many tasks are counted per request (board).
+   */
+  usageTokens(taskIds: readonly string[]): number {
+    if (taskIds.length === 0) return 0;
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(COALESCE(json_extract(payload, '$.event.inputTokens'), 0) + COALESCE(json_extract(payload, '$.event.outputTokens'), 0)), 0) AS n
+         FROM audit_events
+         WHERE task_id IN (${taskIds.map(() => '?').join(', ')}) AND type = 'agent_event' AND json_extract(payload, '$.event.type') = 'usage'`,
+      )
+      .get(...taskIds) as { n: number };
+    return row.n;
   }
 
   /** One JSON object per line (for the Audit screen export). */

@@ -5,7 +5,7 @@ import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
-import { readableCoordinatorOutput } from './lib/coordinator';
+import { coordinatorEndNote, readableCoordinatorOutput } from './lib/coordinator';
 import type { InspectorTab } from './lib/timeline';
 import type { AgentEntry, FindingView, GateResultView, TimelineItem, TimelineModel } from './lib/timeline';
 
@@ -538,7 +538,15 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           )}
         </Card>
       );
-    case 'finished':
+    case 'finished': {
+      // real run (#8): a coordinator that finished normally reads "Coordinator done", not "Stopped" + the long reason
+      const doneNote = coordinatorEndNote({ state: item.state, endReason: item.reason ?? null, endDetail: item.detail ?? null });
+      if (doneNote)
+        return (
+          <Card kind="finished" tone="ok" ts={item.ts} title="Coordinator done" meta={`${plural(item.iterations, 'turn')} · `}>
+            <p className="small">{doneNote}</p>
+          </Card>
+        );
       return (
         <Card
           kind="finished"
@@ -555,6 +563,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           )}
         </Card>
       );
+    }
   }
 }
 

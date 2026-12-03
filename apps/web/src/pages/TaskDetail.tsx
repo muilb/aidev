@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { depLabel, queuedNote } from '../lib/board';
 import { roundCap } from '../lib/sessions';
-import { coordinatorBadge, coordinatorTurnText, isCoordinator } from '../lib/coordinator';
+import { coordinatorBadge, coordinatorEndNote, coordinatorTurnText, isCoordinator } from '../lib/coordinator';
 import { CoordinatorSessionPanel } from '../CoordinatorStrip';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
@@ -288,7 +288,7 @@ export function TaskDetailPage() {
         </span>
       </div>
 
-      <div className="task-layout">
+      <div className={coordinator ? 'task-layout task-layout-single' : 'task-layout'}>
         <div className="task-main">
       {t.state === 'PR_CREATED' && t.prUrl && (
         <div className="alert alert-ok" data-testid="pr-result">
@@ -301,7 +301,12 @@ export function TaskDetailPage() {
           )}
         </div>
       )}
-      {(t.state === 'FAILED' || t.state === 'STOPPED') && (
+      {coordinator && coordinatorEndNote(t) && (
+        <div className="alert alert-ok" data-testid="end-reason">
+          {coordinatorEndNote(t)}
+        </div>
+      )}
+      {(t.state === 'FAILED' || t.state === 'STOPPED') && !(coordinator && coordinatorEndNote(t)) && (
         <div className={`alert ${t.state === 'FAILED' ? 'alert-bad' : 'alert-wait'}`} data-testid="end-reason">
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
@@ -329,7 +334,8 @@ export function TaskDetailPage() {
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />
         </div>
-        <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} taskId={t.id} flowSteps={stepsFromFlowDef(t.flowDef) ?? flowDetail.data?.flow.steps} flowEvents={history.data} />
+        {/* a coordinator has no diff, plan, gates or review: no inspector (its turn steps are in the timeline) */}
+        {!coordinator && <Inspector model={model} plan={t.plan} reviewer={meta.data?.reviewer} tab={tab} onTab={setTab} taskId={t.id} flowSteps={stepsFromFlowDef(t.flowDef) ?? flowDetail.data?.flow.steps} flowEvents={history.data} />}
       </div>
       {showJump && live && (
         <div className="jump-bar">

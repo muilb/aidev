@@ -313,6 +313,7 @@ details[open] > summary::before { content: '▼'; }
 .worktree-path { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .small-btn { padding: 1px 8px; font-size: 0.75rem; margin-left: 6px; }
 .task-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.task-layout.task-layout-single { grid-template-columns: minmax(0, 1fr); max-width: 960px; }
 .task-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .task-main .section-title { display: none; }
 .inspector { position: sticky; top: 64px; max-height: calc(100vh - 80px); display: flex; flex-direction: column; padding: 0; overflow: hidden; }

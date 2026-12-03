@@ -35,6 +35,17 @@ export function coordinatorBadge(t: { state: string; endReason: string | null; q
   return { label: 'Waiting for its sessions', needsYou: false };
 }
 
+/**
+ * Real-run fix: the end note of a coordinator that finished normally (`coordinator_done`): a calm "done" line, not the
+ * yellow "Stopped: <reason> (<detail>)" of a stopped session (it repeated "every session of the epic ended").
+ * Null for any other end (user stop, budget, failure keep the usual note).
+ */
+export function coordinatorEndNote(t: { state: string; endReason: string | null; endDetail?: string | null }): string | null {
+  if (t.endReason !== 'coordinator_done') return null;
+  const detail = (t.endDetail ?? '').trim().replace(/\.$/, '');
+  return `Coordinator done${detail ? `: ${detail}` : ''}.`;
+}
+
 /** "Turn 2 / 5"; the cap only when known. */
 export function coordinatorTurnText(turn: number, maxTurns: number | undefined): string {
   return maxTurns && maxTurns > 0 ? `${turn} / ${maxTurns}` : String(turn);

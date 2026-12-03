@@ -9,6 +9,7 @@ describe('coordinator strip (B-064b)', () => {
   ];
   it('summarises each proposal kind', () => {
     expect(proposalSummary('split', { tasks: [{ key: 'api', description: 'Build   the API' }, { key: 'ui', description: 'x'.repeat(200), dependsOn: ['api'] }] })).toEqual(['api: Build the API', `ui: ${'x'.repeat(117)}... (after api)`]);
+    expect(proposalSummary('split', { tasks: [{ key: 'div', description: 'a' }, { key: 'pow', description: 'b', stackOn: 'div', dependsOn: ['div', 'x'] }] })).toEqual(['div: a', 'pow: b (on top of div; after x)']);
     expect(proposalSummary('depends_on', { taskId: 'tb', dependsOn: 'ta' }, known)).toEqual(['#5 starts after #3']);
     expect(proposalSummary('stack', { taskId: 'tb', on: 'zzzzzzzzzzzz' }, known)).toEqual(['#5 is stacked on zzzzzzzz']);
     expect(proposalSummary('brief', { text: 'Use the v2 API' })).toEqual(['Use the v2 API']);

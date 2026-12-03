@@ -444,7 +444,7 @@ export function NewTaskPage() {
             )}
             <div className="skill-cards" role="group" aria-label="Flow">
               <button type="button" className="skill-card" aria-pressed={flowChoice === 'auto'} data-testid="task-flow-card" data-flow="auto" onClick={() => pickFlow('auto')}>
-                <strong>Auto — để Decider chọn</strong>
+                <strong>Auto — the Decider picks</strong>
                 <span className="skill-card-desc">The Decider picks a flow that fits the description; falls back to the skill&apos;s default, then standard.</span>
               </button>
               {flowList.map((f) => (

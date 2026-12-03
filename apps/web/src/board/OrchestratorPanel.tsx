@@ -3,10 +3,11 @@ import { gateText, windowText, type BoardStats } from '../lib/boardPanels';
 /** B-088: board-wide orchestrator counters (gate runs, approvals waiting, PRs created) over the stats window. */
 export function OrchestratorPanel({ stats }: { stats: BoardStats | undefined }) {
   return (
-    <section aria-label="Orchestrator" data-testid="orchestrator-panel">
+    <section aria-label="Orchestrator" className="flow-box box-harness" data-testid="orchestrator-panel">
       <h2 className="section-title">
-        Orchestrator {stats && <span className="muted small">{windowText(stats.windowHours)}</span>}
+        Orchestrator · aidev harness {stats && <span className="muted small">{windowText(stats.windowHours)}</span>}
       </h2>
+      <p className="flow-box-sub muted small">deterministic: gates, locks, approvals</p>
       {!stats ? (
         <p className="muted small">No stats.</p>
       ) : (

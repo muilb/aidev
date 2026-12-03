@@ -97,7 +97,10 @@ describe('GET /api/board coordinators (B-064b)', () => {
 
     expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(200);
     await until(() => ctx.tasks.get(id)!.state === 'STOPPED');
-    expect((await getJson('/api/board')).coordinators).toEqual([]);
+    const stopped = await getJson('/api/board');
+    expect(stopped.coordinators).toEqual([]);
+    // B-098: children still on the board keep their epic, marked as ended (stopped, not signed off).
+    for (const s of stopped.sessions.filter((x: { epic?: unknown }) => x.epic)) expect(s.epic).toEqual({ taskId: id, seq: 1, description: 'Epic: greeting API', ended: 'ended' });
     for (const k of ctx.orchestrator.children(id)) ctx.orchestrator.stop(k.id);
     await ctx.orchestrator.whenIdle();
   });
@@ -128,7 +131,12 @@ describe('GET /api/board coordinators (B-064b)', () => {
     expect(ctx.deps.proposals!.list({ coordinatorTaskId: id, status: ['open'] })).toEqual([]);
     expect(ctx.audit.list({ taskId: id }).filter((e) => e.type === 'epic_signed_off')).toEqual([expect.objectContaining({ actor: 'user', payload: { children: kids, openRejected: open } })]);
     expect(kids.every((k) => ctx.tasks.get(k)!.state !== 'STOPPED')).toBe(true);
-    expect((await getJson('/api/board')).coordinators).toEqual([]);
+    const signed = await getJson('/api/board');
+    expect(signed.coordinators).toEqual([]);
+    // B-098: the children still on the board carry the signed-off epic.
+    const onBoard = signed.sessions.filter((x: { taskId: string }) => kids.includes(x.taskId));
+    expect(onBoard.length).toBeGreaterThan(0);
+    for (const s of onBoard) expect(s.epic).toMatchObject({ taskId: id, ended: 'signed_off' });
     const again = await post(`/api/coordinators/${id}/signoff`);
     expect(again.statusCode).toBe(409);
     expect(again.json()).toMatchObject({ code: 'terminal' });

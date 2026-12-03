@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { BoardCoordinator, BoardLogEntry, BoardSession } from './board';
 import {
   agentTone,
+  bannerParts,
   bannerText,
+  boardEpics,
   boardLegend,
   boardSummary,
   groupLog,
@@ -13,7 +15,6 @@ import {
   sessionAgents,
   sessionDeps,
   sessionNow,
-  swimlaneOpenByDefault,
 } from './boardLayout';
 import { buildSwimlane, rowNowText, type SwimStep } from './swimlane';
 
@@ -104,7 +105,48 @@ describe('boardSummary / bannerText / boardLegend (B-084)', () => {
   });
 });
 
-describe('sessionNow / sessionDeps / swimlaneOpenByDefault (B-085)', () => {
+describe('B-098: a signed-off epic stays while its child sessions are on the board', () => {
+  const slots = { running: 2, max: 3, queued: 0 };
+  const epic = { taskId: 'c20', seq: 20, description: 'Epic: model selection', ended: 'signed_off' as const };
+  it('boardEpics: running coordinators (all children) and signed-off epics (children on the board), by #seq', () => {
+    // c30 came from an older server (no `ended`): shown as ended.
+    const sessions = [session({ seq: 31, taskId: 't31', epic: { taskId: 'c30', seq: 30, description: 'Next' } }), session({ seq: 21, taskId: 't21', epic }), session({ seq: 22, taskId: 't22', epic }), session({ seq: 5, taskId: 't5' })];
+    expect(boardEpics({ sessions })).toEqual([
+      { taskId: 'c20', seq: 20, description: 'Epic: model selection', ended: 'signed_off', children: 2 },
+      { taskId: 'c30', seq: 30, description: 'Next', ended: 'ended', children: 1 },
+    ]);
+    // A running coordinator counts all its children once, whether or not they carry `epic`.
+    const running = boardEpics({ sessions, coordinators: [coord({ children: [child('t21', 21), child('t22', 22), child('t23', 23)] })] });
+    expect(running.map((e) => [e.seq, e.ended, e.children])).toEqual([
+      [20, null, 3],
+      [30, 'ended', 1],
+    ]);
+    expect(boardEpics({ sessions: [session()] })).toEqual([]);
+  });
+  it('header keeps "epic #20 (signed off) · n child sessions" and the banner keeps the epic', () => {
+    const sessions = [session({ seq: 21, taskId: 't21', epic }), session({ seq: 22, taskId: 't22', epic }), session({ seq: 5, taskId: 't5' })];
+    expect(boardSummary({ sessions, coordinators: [], slots }, { p1: 'aidev' }).map((p) => p.text)).toEqual(['project aidev', 'epic #20 (signed off)', '2 child sessions', 'slots 2/3']);
+    const epics = boardEpics({ sessions });
+    expect(bannerText(epics)).toBe('EPIC #20 (SIGNED OFF) · COORDINATOR PROPOSES · HARNESS ENFORCES · YOU APPROVE');
+    expect(boardLegend(sessions, epics)[0]!.key).toBe('coordinator');
+    // Stopped or failed instead of signed off: "ended".
+    const stopped = sessions.map((s) => (s.epic ? { ...s, epic: { ...s.epic, ended: 'ended' as const } } : s));
+    expect(boardSummary({ sessions: stopped, slots })[0]!.text).toBe('project p1');
+    expect(boardSummary({ sessions: stopped, slots }).map((p) => p.text)).toContain('epic #20 (ended)');
+    expect(groupSessionsByEpic(stopped).map((g) => g.title)).toEqual(['Epic #20 (ended): Epic: model selection', 'Other sessions']);
+  });
+  it('banner parts carry the role colours', () => {
+    expect(bannerParts([{ seq: 20, ended: null }])).toEqual([
+      { text: 'EPIC #20', tone: null },
+      { text: 'COORDINATOR PROPOSES', tone: 'coord' },
+      { text: 'HARNESS ENFORCES', tone: 'harness' },
+      { text: 'YOU APPROVE', tone: 'you' },
+    ]);
+    expect(bannerParts([]).map((p) => p.tone)).toEqual(['coord', 'harness', 'you']);
+  });
+});
+
+describe('sessionNow / sessionDeps (B-085)', () => {
   it('needs you, waiting on dependencies, waiting for a slot', () => {
     expect(sessionNow(session({ pendingApproval: 'pr' }))).toMatchObject({ text: 'needs you: approve the pull request', kind: 'needs-you' });
     expect(sessionNow(session({ queued: true, waitingOn: [{ taskId: 'x', seq: 3, state: 'IMPLEMENTING', kind: 'after' }] }))).toMatchObject({ text: 'waiting for #3', kind: 'waiting' });
@@ -121,12 +163,9 @@ describe('sessionNow / sessionDeps / swimlaneOpenByDefault (B-085)', () => {
     expect(sessionNow(session())).toEqual({ text: 'Implement', kind: 'running' });
     expect(sessionNow(session({ currentStep: null, steps: [] }))).toEqual({ text: 'starting', kind: 'idle' });
   });
-  it('deps label and swimlane folding', () => {
+  it('deps label', () => {
     expect(sessionDeps(session({ waitingOn: [{ taskId: 'x', seq: 3, state: 'IMPLEMENTING', kind: 'stack' }, { taskId: 'y', seq: 5, state: 'CREATED', kind: 'after' }] }))).toBe('stacked on #3, after #5');
     expect(sessionDeps(session())).toBe('');
-    expect(swimlaneOpenByDefault(session())).toBe(true);
-    expect(swimlaneOpenByDefault(session({ pendingApproval: 'plan' }))).toBe(true);
-    expect(swimlaneOpenByDefault(session({ queued: true }))).toBe(false);
   });
 });
 
@@ -146,11 +185,11 @@ describe('groupSessionsByEpic (B-085)', () => {
     expect(groupSessionsByEpic([])).toEqual([]);
   });
   it('children under "Epic #n: …" (coordinator children, else the session epic), then Other sessions', () => {
-    const sessions = [session({ seq: 5, taskId: 't5' }), session({ seq: 21, taskId: 't21' }), session({ seq: 31, taskId: 't31', epic: { taskId: 'c30', seq: 30, description: 'Old epic' } }), session({ seq: 22, taskId: 't22' })];
+    const sessions = [session({ seq: 5, taskId: 't5' }), session({ seq: 21, taskId: 't21' }), session({ seq: 31, taskId: 't31', epic: { taskId: 'c30', seq: 30, description: 'Old epic', ended: 'signed_off' } }), session({ seq: 22, taskId: 't22' })];
     const g = groupSessionsByEpic(sessions, [coord({ children: [child('t21', 21), child('t22', 22)] })]);
     expect(g.map((x) => [x.title, x.epicTaskId, x.sessions.map((s) => s.seq)])).toEqual([
       ['Epic #20: Epic: model selection', 'c20', [21, 22]],
-      ['Epic #30: Old epic', 'c30', [31]],
+      ['Epic #30 (signed off): Old epic', 'c30', [31]],
       ['Other sessions', null, [5]],
     ]);
   });

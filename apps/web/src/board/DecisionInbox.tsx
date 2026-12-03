@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Empty } from '../components';
 import { api } from '../lib/api';
 import {
   decideBody,
@@ -100,12 +99,15 @@ export function DecisionInbox({ events, sessions, coordinators, locks, onDecided
   const proposals = proposalCount(coordinators);
   const pending = pendingCount(events, coordinators);
   return (
-    <section aria-label="Decision inbox" data-testid="decision-inbox">
+    <section aria-label="Decision inbox" className="flow-box box-you" data-testid="decision-inbox">
       <h2 className="section-title">
         Decision inbox <span className="chip" data-testid="inbox-pending">pending {pending}</span>
       </h2>
+      <p className="flow-box-sub muted small">you approve cross-session moves</p>
       {events.length === 0 ? (
-        <Empty>No harness event needs a decision.</Empty>
+        <p className="muted small" data-testid="inbox-empty">
+          No harness event needs a decision.
+        </p>
       ) : (
         <ul className="board-events" data-testid="board-events">
           {events.map((e) => (

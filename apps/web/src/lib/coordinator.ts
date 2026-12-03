@@ -67,7 +67,10 @@ export function coordinatorNow(c: Pick<BoardCoordinator, 'state' | 'turn' | 'max
   if (k.total === 0) return 'waiting: no session yet';
   if (k.running + k.waiting === 0) return 'every session ended: wraps up next turn';
   const running = c.children.filter((x) => isChildRunning(x.state)).map((x) => `#${x.seq}`);
-  return running.length > 0 ? `waiting for ${running.join(' ')}` : `waiting: ${k.waiting === 1 ? '1 session' : `${k.waiting} sessions`} not started yet`;
+  // B-097: also name the queued (not started) children
+  const queued = c.children.filter((x) => x.state === 'CREATED').map((x) => `#${x.seq}`);
+  if (running.length > 0) return `waiting for ${running.join(' ')}${queued.length > 0 ? ` (${queued.join(' ')} queued)` : ''}`;
+  return `waiting: ${k.waiting === 1 ? '1 session' : `${k.waiting} sessions`} not started yet`;
 }
 
 /** "Turn 2 / 5"; the cap only when known. */

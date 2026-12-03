@@ -23,7 +23,8 @@ describe('token budget helpers (B-072)', () => {
 
   it('roleTokens: per role totals, empty roles left out', () => {
     expect(roleTokens(undefined)).toEqual([]);
-    expect(roleTokens({ implementer: { inputTokens: 10, outputTokens: 5 }, reviewer: { inputTokens: 0, outputTokens: 0 } })).toEqual([{ role: 'implementer', tokens: 15 }]);
+    expect(roleTokens({ implementer: { inputTokens: 10, outputTokens: 5 }, reviewer: { inputTokens: 0, outputTokens: 0 } })).toEqual([{ role: 'implementer', label: 'implementer', tokens: 15 }]);
+    expect(roleTokens({ implementer: { inputTokens: 10, outputTokens: 5 }, reviewer: { inputTokens: 0, outputTokens: 0 } }, true)).toEqual([{ role: 'implementer', label: 'coordinator', tokens: 15 }]);
   });
 
   it('parseBudgetCap: empty is unset; k/m suffixes; must exceed what was used', () => {

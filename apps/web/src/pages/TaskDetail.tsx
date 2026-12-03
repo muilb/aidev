@@ -256,10 +256,10 @@ export function TaskDetailPage() {
         {totalTokens(summary.data) > 0 && (
           <span data-testid="task-tokens">
             <span className="muted">Tokens</span> {formatTokens(totalTokens(summary.data))}
-            {roleTokens(summary.data?.tokens.byRole).map((r) => (
+            {roleTokens(summary.data?.tokens.byRole, coordinator).map((r) => (
               <span key={r.role} className="muted" data-testid={`task-tokens-${r.role}`}>
                 {' '}
-                · {r.role} {formatTokens(r.tokens)}
+                · {r.label} {formatTokens(r.tokens)}
               </span>
             ))}
           </span>

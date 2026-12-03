@@ -45,7 +45,7 @@ interface Base {
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
-  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number } })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
@@ -207,6 +207,26 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       }
       return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, entries: [entry], finished });
     }
+    case 'coordinator_output_invalid': {
+      // B-097: the reply of the newest coordinate turn was rejected; the coordinator is asked again in the same session.
+      const issues = Array.isArray(d.issues) ? (d.issues as unknown[]).map(String) : [];
+      const attempt = Number(d.attempt) || 1;
+      let marked = m;
+      for (let i = m.sections.length - 1; i >= 0 && marked === m; i--) {
+        const items = m.sections[i]!.items;
+        for (let j = items.length - 1; j >= 0; j--) {
+          const x = items[j]!;
+          if (x.kind === 'agent' && x.phase === 'coordinate') {
+            const sections = m.sections.map((s, si) => (si === i ? { ...s, items: s.items.map((y, yi) => (yi === j ? { ...x, rejected: { issues, attempt } } : y)) } : s));
+            marked = { ...m, sections };
+            break;
+          }
+        }
+      }
+      return addItem(marked, it, { ...base, kind: 'info', title: `Coordinator reply not valid (turn ${Number(d.turn) || '?'}, attempt ${attempt}): asked again` });
+    }
+    case 'coordinator_turn_failed':
+      return addItem(m, it, { ...base, kind: 'info', title: `Coordinator turn ${Number(d.turn) || '?'} failed (${d.reason === 'read_only' ? 'read-only turn changed files' : 'no valid reply'})`, detail: typeof d.detail === 'string' ? d.detail : undefined });
     case 'gate_results': {
       const results = (d.results ?? []) as GateResultView[];
       return addItem(m, it, { ...base, kind: 'gate', stage: d.stage, attempt: d.attempt ?? 1, results, status: gateStatus(results) });

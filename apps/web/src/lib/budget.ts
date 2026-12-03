@@ -23,10 +23,14 @@ export function budgetBar(used: number, cap: number | null | undefined): BudgetB
 }
 
 /** "implementer 8000 · reviewer 4000" parts of a summary's per-role totals; roles with nothing are left out. */
-export function roleTokens(byRole: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }> | undefined): { role: 'implementer' | 'reviewer'; tokens: number }[] {
+export function roleTokens(
+  byRole: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }> | undefined,
+  /** B-097: a coordinator's turns are recorded as `implementer`; label that share "coordinator". */
+  coordinator = false,
+): { role: 'implementer' | 'reviewer'; label: string; tokens: number }[] {
   if (!byRole) return [];
   return (['implementer', 'reviewer'] as const)
-    .map((role) => ({ role, tokens: (byRole[role]?.inputTokens ?? 0) + (byRole[role]?.outputTokens ?? 0) }))
+    .map((role) => ({ role, label: coordinator && role === 'implementer' ? 'coordinator' : role, tokens: (byRole[role]?.inputTokens ?? 0) + (byRole[role]?.outputTokens ?? 0) }))
     .filter((r) => r.tokens > 0);
 }
 

@@ -27,6 +27,9 @@ describe('coordinator strip (B-064b)', () => {
     expect(coordinatorStatus({ state: 'PLANNING', endReason: null, openProposals: [] })).toBe('thinking');
     expect(coordinatorStatus({ state: 'AWAITING_PLAN_APPROVAL', endReason: null, openProposals: [{ id: 1, kind: 'brief', payload: {} }] })).toBe('waiting for your decision');
     expect(coordinatorStatus({ state: 'AWAITING_PLAN_APPROVAL', endReason: null, openProposals: [] })).toBe('waiting for its sessions');
+    // B-091 / B-092 (D-164)
+    expect(coordinatorStatus({ state: 'AWAITING_PLAN_APPROVAL', endReason: null, openProposals: [], slot: 'requested' })).toBe('waiting for a free slot');
+    expect(coordinatorStatus({ state: 'AWAITING_PLAN_APPROVAL', endReason: null, openProposals: [{ id: 1, kind: 'brief', payload: {} }], turn: 3, maxTurns: 3 })).toBe('turn cap reached: waiting for your decision');
     expect(coordinatorStatus({ state: 'STOPPED', endReason: 'coordinator_done', openProposals: [] })).toBe('done');
     expect(coordinatorStatus({ state: 'STOPPED', endReason: 'user_stop', openProposals: [] })).toBe('stopped (user stop)');
   });
@@ -36,10 +39,10 @@ describe('coordinator strip (B-064b)', () => {
     expect(describeProposalError(new ApiError('boom', 409, { code: 'stack_started', hint: 'fork' }))).toMatch(/Fork/);
     expect(describeProposalError(new ApiError('raw message', 400, { code: 'weird' }))).toBe('raw message');
     expect(describeProposalError(new Error('net'))).toBe('net');
-    expect(describeCoordinatorCreateError(new ApiError('x', 409, { code: 'coordinator_slots' }))).toMatch(/maxParallel/);
+    expect(describeCoordinatorCreateError(new ApiError('x', 409, { code: 'coordinator_slots' }))).toBeNull(); // B-091: no such cap any more
     expect(describeCoordinatorCreateError(new ApiError('x', 409, { code: 'coordinator_disabled' }))).toMatch(/Settings/);
     expect(describeCoordinatorCreateError(new ApiError('x', 409, { code: 'other' }))).toBeNull();
-    expect(describeCoordinatorCreateError(new ApiError('x', 400, { code: 'coordinator_slots' }))).toBeNull();
+    expect(describeCoordinatorCreateError(new ApiError('x', 400, { code: 'coordinator_disabled' }))).toBeNull();
     expect(rejectBody('  ')).toEqual({});
     expect(rejectBody(' too big ')).toEqual({ reason: 'too big' });
     expect(isBoardEvent({ type: 'proposals_created' })).toBe(true);

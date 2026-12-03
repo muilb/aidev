@@ -1,4 +1,4 @@
-import { childCounts, isChildRunning, proposalSummary, proposalTitle, type BoardCoordinator } from './board';
+import { childCounts, coordinatorAtCap, isChildRunning, proposalSummary, proposalTitle, type BoardCoordinator } from './board';
 
 /*
  * B-083: the session page of a `kind: coordinator` task (D-154, D-155). A coordinator runs no flow: PLANNING = a turn
@@ -20,7 +20,7 @@ export interface CoordinatorBadge {
  * Badge of a coordinator session. `openProposals` = number of open proposals, undefined while unknown (board not
  * loaded, or the coordinator already ended and is not on the board any more).
  */
-export function coordinatorBadge(t: { state: string; endReason: string | null; queued?: boolean }, openProposals: number | undefined): CoordinatorBadge {
+export function coordinatorBadge(t: { state: string; endReason: string | null; queued?: boolean }, openProposals: number | undefined, atCap = false): CoordinatorBadge {
   const n = openProposals ?? 0;
   if (t.state === 'STOPPED' || t.state === 'FAILED') {
     if (t.endReason === 'coordinator_done') return { label: 'Coordinator done', needsYou: false };
@@ -30,7 +30,8 @@ export function coordinatorBadge(t: { state: string; endReason: string | null; q
   }
   if (t.queued || t.state === 'CREATED') return { label: 'Queued', needsYou: false };
   if (t.state === 'PLANNING') return { label: 'Coordinator turn running', needsYou: false };
-  if (n > 0) return { label: n === 1 ? '1 proposal to review' : `${n} proposals to review`, needsYou: true };
+  // B-092: `atCap` = no turn left (coordinatorAtCap of its board entry): it ends once these are decided.
+  if (n > 0) return { label: `${atCap ? 'Turn cap reached: ' : ''}${n === 1 ? '1 proposal to review' : `${n} proposals to review`}`, needsYou: true };
   if (openProposals === undefined) return { label: 'Waiting', needsYou: false };
   return { label: 'Waiting for its sessions', needsYou: false };
 }
@@ -50,7 +51,7 @@ export function coordinatorEndNote(t: { state: string; endReason: string | null;
  * B-086: the live "now" line of a coordinator card: what it is doing right now (D-154: PLANNING = a turn is running,
  * AWAITING_PLAN_APPROVAL = waiting for your decision or for its sessions).
  */
-export function coordinatorNow(c: Pick<BoardCoordinator, 'state' | 'turn' | 'maxTurns' | 'queued' | 'children' | 'openProposals'>): string {
+export function coordinatorNow(c: Pick<BoardCoordinator, 'state' | 'turn' | 'maxTurns' | 'queued' | 'children' | 'openProposals'> & Partial<Pick<BoardCoordinator, 'slot'>>): string {
   const n = c.openProposals.length;
   const k = childCounts(c.children);
   if (c.queued || c.state === 'CREATED') return 'queued: waiting for a free slot';
@@ -58,7 +59,11 @@ export function coordinatorNow(c: Pick<BoardCoordinator, 'state' | 'turn' | 'max
     const turn = `turn ${coordinatorTurnText(c.turn, c.maxTurns)}`;
     return k.total === 0 ? `${turn}: reading the epic` : `${turn}: reading ${k.total === 1 ? '1 session' : `${k.total} sessions`}`;
   }
+  // B-092: no turn is left; it ends once you decided every open proposal.
+  if (n > 0 && coordinatorAtCap(c)) return `turn cap reached: decide the remaining ${n === 1 ? 'proposal' : `${n} proposals`}`;
   if (n > 0) return n === 1 ? '1 proposal waits for you' : `${n} proposals wait for you`;
+  // B-091: its next turn is due but every parallel slot is busy (it holds none while waiting).
+  if (c.slot === 'requested') return `turn ${c.turn + 1} waits for a free slot`;
   if (k.total === 0) return 'waiting: no session yet';
   if (k.running + k.waiting === 0) return 'every session ended: wraps up next turn';
   const running = c.children.filter((x) => isChildRunning(x.state)).map((x) => `#${x.seq}`);

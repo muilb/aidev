@@ -1015,7 +1015,7 @@ describe('server (fake mode)', () => {
 
   it('B-026: scheduler settings (defaults, validation, applied live), GET /api/slots, slots_changed on /api/events', async () => {
     expect(await getJson('/api/settings')).toMatchObject({ maxParallel: 2, maxPerProject: 1, providerConcurrency: {} });
-    expect(await getJson('/api/slots')).toEqual({ running: 0, max: 2, queued: 0 });
+    expect(await getJson('/api/slots')).toEqual({ running: 0, max: 2, queued: 0, waiting: 0 });
     const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
     for (const bad of [{ maxParallel: 0 }, { maxParallel: 17 }, { maxPerProject: 1.5 }, { providerConcurrency: { claude: 0 } }, { providerConcurrency: { 'Bad Id': 1 } }, { providerConcurrency: [] }]) {
       expect((await put(bad)).statusCode, JSON.stringify(bad)).toBe(400);
@@ -1024,7 +1024,7 @@ describe('server (fake mode)', () => {
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toMatchObject({ maxParallel: 3, maxPerProject: 2, providerConcurrency: { claude: 1 } });
     expect(ctx.settings.get()).toMatchObject({ maxParallel: 3, maxPerProject: 2, providerConcurrency: { claude: 1 } });
-    expect(await getJson('/api/slots')).toEqual({ running: 0, max: 3, queued: 0 });
+    expect(await getJson('/api/slots')).toEqual({ running: 0, max: 3, queued: 0, waiting: 0 });
 
     const projectId = await registerProject();
     await app.listen({ port: 0, host: '127.0.0.1' });
@@ -1035,13 +1035,13 @@ describe('server (fake mode)', () => {
         return e.type === 'slots_changed';
       },
     });
-    expect(events.at(-1)).toEqual({ type: 'slots_changed', running: 1, max: 3, queued: 0 });
+    expect(events.at(-1)).toEqual({ type: 'slots_changed', running: 1, max: 3, queued: 0, waiting: 0 });
     await until(async () => (await getJson('/api/slots')).running === 0);
   });
   it('B-061: GET /api/board lists the active sessions with their step, open cross events, locks and the harness log', async () => {
     expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: { maxParallel: 2, maxPerProject: 2 } })).statusCode).toBe(200);
     const projectId = await registerProject();
-    expect(await getJson(`/api/board?projectId=${projectId}`)).toMatchObject({ slots: { running: 0, max: 2, queued: 0 }, sessions: [], events: [], locks: [], harnessLog: [] });
+    expect(await getJson(`/api/board?projectId=${projectId}`)).toMatchObject({ slots: { running: 0, max: 2, queued: 0, waiting: 0 }, sessions: [], events: [], locks: [], harnessLog: [] });
 
     const ids: string[] = [];
     for (const d of ['first', 'second']) ids.push((await post('/api/tasks', { projectId, description: d, approvePlan: true })).json().task.id as string);

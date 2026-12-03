@@ -60,14 +60,21 @@ describe('coordinator tasks (B-064)', () => {
     expect((await put('/api/settings', { coordinatorMaxTurns: 0 })).statusCode).toBe(400);
   });
 
-  it('coordinators always leave a slot for their children: maxParallel 2 → one active coordinator (409 coordinator_slots)', async () => {
+  it('B-091 (D-164): no coordinator cap; a waiting coordinator holds no slot — /api/slots and the board say so', async () => {
     await put('/api/settings', { coordinatorEnabled: true, maxParallel: 2 });
-    expect((await post('/api/tasks', { projectId, description: 'epic 1', kind: 'coordinator' })).statusCode).toBe(201);
+    const first = await post('/api/tasks', { projectId, description: 'epic 1', kind: 'coordinator' });
+    expect(first.statusCode).toBe(201);
     const second = await post('/api/tasks', { projectId, description: 'epic 2', kind: 'coordinator' });
-    expect(second.statusCode).toBe(409);
-    expect(second.json()).toMatchObject({ code: 'coordinator_slots' });
-    await put('/api/settings', { maxParallel: 3 });
-    expect((await post('/api/tasks', { projectId, description: 'epic 2', kind: 'coordinator' })).statusCode).toBe(201);
+    expect(second.statusCode).toBe(201); // was 409 coordinator_slots (maxParallel − 1)
+    const ids = [first.json().task.id as string, second.json().task.id as string];
+    await until(() => ids.every((id) => ctx.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL'));
+    await until(async () => (await getJson('/api/slots')).waiting === 2);
+    expect(await getJson('/api/slots')).toEqual({ running: 0, max: 2, queued: 0, waiting: 2 });
+    const board = await getJson(`/api/board?projectId=${projectId}`);
+    expect(board.slots).toEqual({ running: 0, max: 2, queued: 0, waiting: 2 });
+    expect(board.coordinators.map((c: { slot?: string }) => c.slot)).toEqual(['released', 'released']);
+    for (const id of ids) expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBeLessThan(300);
+    await until(() => ids.every((id) => ctx.tasks.get(id)!.state === 'STOPPED'));
   });
 
   it('on: the coordinator runs, its proposals appear (open), a flow is refused, a child wakes turn 2, stop ends it', async () => {

@@ -6,6 +6,8 @@ import {
   fakeScenario,
   parseCoordinatorOutput,
   isTerminalState,
+  InMemorySkillRegistry,
+  Orchestrator,
   runCoordinatorLoop,
   type CoordinatorLoopHost,
   type FakeProviderOptions,
@@ -57,7 +59,9 @@ describe('coordinator (B-064)', () => {
     expect(x.implementer.calls[0]!.prompt).toContain('## Epic\nEpic: add a greeting API');
     expect(x.states(c.id)).toEqual(['CREATED', 'PLANNING', 'AWAITING_PLAN_APPROVAL']);
     expect(x.tasks.get(c.id)!.iteration).toBe(1);
-    expect(x.orchestrator.slots().running).toBe(1); // holds a maxParallel slot while waiting
+    // B-091 (D-164): a waiting coordinator holds no maxParallel slot; it is counted as `waiting`.
+    expect(x.orchestrator.slots()).toEqual({ running: 0, max: 3, queued: 0, waiting: 1 });
+    expect(x.orchestrator.coordinatorSlot(c.id)).toBe('released');
     expect(x.orchestrator.resumeCheck(c.id, 'IMPLEMENTING')).toBe('not_resumable_state');
     expect(x.orchestrator.stop(c.id)).toBe(true);
     await x.orchestrator.whenIdle();
@@ -100,6 +104,10 @@ describe('coordinator (B-064)', () => {
     const [split] = x.proposals.list({ coordinatorTaskId: c.id });
     x.orchestrator.approveProposal(split!.id);
     // maxPerProject 1: the coordinator does not take the project slot, so a child of the same project starts.
+    // B-092: turn 2 is the last one, but the second split of turn 1 is still open → it waits for that decision first.
+    await until(() => x.tasks.get(c.id)!.iteration === 2 && x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [left] = x.proposals.list({ coordinatorTaskId: c.id, status: ['open'] });
+    x.orchestrator.rejectProposal(left!.id, 'not needed');
     await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
     expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', iteration: 2 });
     const second = x.implementer.calls.filter((k) => k.phase === 'coordinate')[1]!;
@@ -174,11 +182,13 @@ describe('epic sign-off (B-086, D-162)', () => {
 });
 
 describe('coordinator end closes its proposals (D-163)', () => {
-  it('the turn cap ends the coordinator: proposals still open are rejected "coordinator ended"', async () => {
+  it('Stop of a coordinator waiting at its turn cap (B-092): proposals still open are rejected "coordinator ended"', async () => {
     const x = setup({ config: { coordinatorMaxTurns: 1 } });
     const c = coordinator(x);
-    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    expect(x.orchestrator.stop(c.id)).toBe(true);
     await x.orchestrator.whenIdle();
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
     const props = x.proposals.list({ coordinatorTaskId: c.id });
     expect(props).toHaveLength(2);
     for (const p of props) expect(p).toMatchObject({ status: 'rejected', decision: { reason: 'coordinator ended' } });
@@ -245,6 +255,7 @@ describe('coordinator end closes its proposals (D-163)', () => {
         return { finalText: coordinateJson([{ kind: 'brief', payload: { text: 'late' } }]), sessionId: 's1', changed: [] };
       },
       waitForChange: () => new Promise(() => undefined),
+      waitForDecisions: () => new Promise(() => undefined),
       record: (body) => recorded.push(body.type),
       checkStopped: () => {
         if (stopped) throw new End('stopped');
@@ -267,5 +278,155 @@ describe('parseCoordinatorOutput', () => {
     expect(parseCoordinatorOutput(coordinateJson([{ kind: 'handoff', payload: {} }]))).toMatchObject({ ok: false });
     expect(parseCoordinatorOutput(coordinateJson([{ kind: 'split', payload: { tasks: [] } }]))).toMatchObject({ ok: false });
     expect(parseCoordinatorOutput('{"proposals":[],"extra":1}')).toMatchObject({ ok: false });
+  });
+});
+
+describe('coordinator slot only during a turn (B-091, D-164)', () => {
+  it('maxParallel 2: two children run while the coordinator waits; its next turn takes the next free slot before a queued task', async () => {
+    const x = setup({ config: { maxParallel: 2, maxPerProject: 2 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [apiUi, docs] = x.proposals.list({ coordinatorTaskId: c.id });
+    x.orchestrator.approveProposal(docs!.id);
+    x.orchestrator.approveProposal(apiUi!.id);
+    const kids = x.orchestrator.children(c.id);
+    expect(kids).toHaveLength(3); // docs, api, ui (ui waits for api)
+    const [ui] = kids.filter((k) => x.orchestrator.waitingOn(k.id).length > 0);
+    const running = kids.filter((k) => k.id !== ui!.id);
+    // Both startable children hold the two slots (they wait at their plan approval, inherited); the coordinator holds none.
+    await until(() => running.every((k) => x.tasks.get(k.id)!.state === 'AWAITING_PLAN_APPROVAL'));
+    expect(x.orchestrator.runningTaskIds()).toEqual(expect.arrayContaining([c.id, ...running.map((k) => k.id)]));
+    // The children changed state → the coordinator wants turn 2, but no slot is free: it asks for one and keeps waiting.
+    await until(() => x.orchestrator.coordinatorSlot(c.id) === 'requested');
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'AWAITING_PLAN_APPROVAL', iteration: 1 });
+    expect(x.orchestrator.slots()).toMatchObject({ running: 2, max: 2, waiting: 0 });
+    const plain = x.orchestrator.createTask({ projectId: x.project.id, description: 'an ordinary session', approvePlan: true });
+    expect(x.orchestrator.queuedTaskIds()).toContain(plain.id);
+    expect(x.orchestrator.slots().queued).toBe(3); // ui, the plain task, the coordinator's request
+
+    // A slot frees up: the coordinator's turn goes first, the plain task starts only once that turn released it again.
+    x.orchestrator.stop(running[0]!.id);
+    await until(() => x.tasks.get(c.id)!.iteration === 2);
+    await until(() => x.tasks.get(plain.id)!.state !== 'CREATED');
+    const idx = (pred: (e: OrchestratorEvent) => boolean) => x.events.findIndex(pred);
+    const turn2 = idx((e) => e.type === 'task_state' && e.taskId === c.id && e.to === 'PLANNING' && e.iteration === 2);
+    const turn2Done = idx((e) => e.type === 'task_state' && e.taskId === c.id && e.from === 'PLANNING' && e.iteration === 2);
+    const plainStart = idx((e) => e.type === 'task_state' && e.taskId === plain.id);
+    expect(turn2).toBeGreaterThan(-1);
+    expect(turn2Done).toBeGreaterThan(turn2);
+    expect(plainStart).toBeGreaterThan(turn2Done);
+    expect(x.orchestrator.coordinatorSlot(c.id)).not.toBe('held');
+
+    for (const k of [...x.orchestrator.children(c.id), plain]) x.orchestrator.stop(k.id);
+    x.orchestrator.stop(c.id);
+    await x.orchestrator.whenIdle();
+    expect(x.orchestrator.slots()).toEqual({ running: 0, max: 2, queued: 0, waiting: 0 });
+  });
+
+  it('sign-off and Stop of a coordinator waiting for a slot: the request is dropped, slots stay truthful', async () => {
+    const x = setup({ config: { maxParallel: 1, maxPerProject: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const docs = x.proposals.list({ coordinatorTaskId: c.id })[1]!;
+    x.orchestrator.approveProposal(docs.id);
+    const [child] = x.orchestrator.children(c.id);
+    // maxParallel 1: the child gets the only slot, which the waiting coordinator gave back.
+    await until(() => x.tasks.get(child!.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    await until(() => x.orchestrator.coordinatorSlot(c.id) === 'requested');
+    expect(x.orchestrator.slots()).toEqual({ running: 1, max: 1, queued: 1, waiting: 0 });
+    expect(x.orchestrator.signOffEpic(c.id).openRejected).toHaveLength(1);
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'signed off by user', iteration: 1 });
+    expect(x.implementer.calls.filter((k) => k.phase === 'coordinate')).toHaveLength(1);
+    await until(() => x.orchestrator.slots().queued === 0);
+    expect(x.orchestrator.slots()).toEqual({ running: 1, max: 1, queued: 0, waiting: 0 });
+    // The child keeps running (D-162).
+    expect(x.tasks.get(child!.id)!.state).toBe('AWAITING_PLAN_APPROVAL');
+
+    const c2 = coordinator(x, 'Epic two');
+    expect(x.orchestrator.queuedTaskIds()).toContain(c2.id); // its first turn needs a slot like any task
+    x.orchestrator.stop(child!.id);
+    await until(() => x.tasks.get(c2.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    expect(x.orchestrator.coordinatorSlot(c2.id)).toBe('released');
+    expect(x.orchestrator.stop(c2.id)).toBe(true);
+    await x.orchestrator.whenIdle();
+    expect(x.tasks.get(c2.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(x.orchestrator.slots()).toEqual({ running: 0, max: 1, queued: 0, waiting: 0 });
+  });
+});
+
+describe('turn cap with open proposals (B-092, D-164)', () => {
+  it('waits without a slot for the decisions; approve still creates children, their changes start no turn; ends after the last decision', async () => {
+    const x = setup({ config: { coordinatorMaxTurns: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    expect(x.tasks.get(c.id)!.iteration).toBe(1);
+    expect(x.orchestrator.coordinatorSlot(c.id)).toBe('released');
+    const [apiUi, docs] = x.proposals.list({ coordinatorTaskId: c.id });
+    x.orchestrator.approveProposal(docs!.id);
+    const [child] = x.orchestrator.children(c.id);
+    // The child runs to its plan approval (several state changes) — no further coordinator turn.
+    await until(() => x.tasks.get(child!.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    x.orchestrator.stop(child!.id);
+    await until(() => x.tasks.get(child!.id)!.state === 'STOPPED');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(x.tasks.get(c.id)!.state).toBe('AWAITING_PLAN_APPROVAL');
+    expect(x.implementer.calls.filter((k) => k.phase === 'coordinate')).toHaveLength(1);
+
+    x.orchestrator.rejectProposal(apiUi!.id, 'later');
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'coordinator used its 1 turn(s)', iteration: 1 });
+    expect(x.proposals.get(docs!.id)!.status).toBe('approved');
+    expect(x.proposals.get(apiUi!.id)).toMatchObject({ status: 'rejected', decision: { reason: 'later' } });
+    expect(of(x, 'proposal_decided', c.id).map((e) => e.reason ?? e.action)).toEqual(['approve', 'later']); // nothing "coordinator ended"
+    await x.orchestrator.whenIdle();
+  });
+
+  it('no proposal open at the cap: ends at once', async () => {
+    const x = setup({ provider: { phases: { coordinate: { finalText: coordinateJson([]) } } }, config: { coordinatorMaxTurns: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'coordinator used its 1 turn(s)' });
+    expect(x.states(c.id)).toEqual(['CREATED', 'PLANNING', 'STOPPED']);
+  });
+
+  it('sign-off while waiting at the cap rejects the open proposals at once and ends "signed off by user"', async () => {
+    const x = setup({ config: { coordinatorMaxTurns: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const open = x.proposals.list({ coordinatorTaskId: c.id, status: ['open'] }).map((p) => p.id);
+    // Rejecting the last open proposal would also end it: the sign-off must still win with its own end.
+    expect(x.orchestrator.signOffEpic(c.id)).toMatchObject({ openRejected: open });
+    await x.orchestrator.whenIdle();
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'coordinator_done', endDetail: 'signed off by user' });
+    for (const id of open) expect(x.proposals.get(id)).toMatchObject({ status: 'rejected', decision: { reason: 'epic signed off' } });
+  });
+
+  it('raising the cap while it waits there lets it carry on', async () => {
+    const x = setup({ config: { coordinatorMaxTurns: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    x.orchestrator.setCoordinatorMaxTurns(2);
+    const [apiUi, docs] = x.proposals.list({ coordinatorTaskId: c.id });
+    x.orchestrator.rejectProposal(apiUi!.id);
+    x.orchestrator.approveProposal(docs!.id); // last decision: the cap is 2 now, so it waits for its sessions instead of ending
+    await until(() => x.tasks.get(c.id)!.iteration === 2);
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'coordinator used its 2 turn(s)' });
+    for (const k of x.orchestrator.children(c.id)) x.orchestrator.stop(k.id);
+    await x.orchestrator.whenIdle();
+  });
+
+  it('a restart while waiting at the cap: FAILED interrupted, open proposals rejected (D-163 unchanged)', async () => {
+    const x = setup({ config: { coordinatorMaxTurns: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    await x.orchestrator.shutdown();
+    expect(x.tasks.get(c.id)!.state).toBe('AWAITING_PLAN_APPROVAL');
+    const next = new Orchestrator({ tasks: x.tasks, projects: x.projects, audit: x.audit, proposals: x.proposals, taskDeps: x.taskDeps, implementer: x.implementer, reviewer: x.reviewer, gates: x.gates, workspace: x.workspace, decider: x.decider, skills: new InMemorySkillRegistry([]) });
+    expect(next.recover().interrupted).toEqual([c.id]);
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
+    for (const p of x.proposals.list({ coordinatorTaskId: c.id })) expect(p).toMatchObject({ status: 'rejected', decision: { reason: 'coordinator ended' } });
+    await next.shutdown();
   });
 });

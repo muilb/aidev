@@ -280,14 +280,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (coordinator && !settings.get().coordinatorEnabled) {
       return reply.code(409).send({ error: 'the coordinator is turned off; enable it in Settings (coordinatorEnabled) first', code: 'coordinator_disabled' });
     }
-    if (coordinator) {
-      // B-064 review: a waiting coordinator keeps its maxParallel slot (D-124), so coordinators must always leave at least
-      // one slot free for the sessions they propose — otherwise approved children never start.
-      const active = tasks.list({}).filter((t) => t.kind === 'coordinator' && !isTerminalState(t.state)).length;
-      if (active >= settings.get().maxParallel - 1) {
-        return reply.code(409).send({ error: `at most ${Math.max(0, settings.get().maxParallel - 1)} coordinator(s) can be active with maxParallel ${settings.get().maxParallel}; raise maxParallel or stop a coordinator`, code: 'coordinator_slots' });
-      }
-    }
+    // B-091 (D-164): no cap on active coordinators any more — a waiting coordinator holds no maxParallel slot, so it can
+    // never keep its own sessions from starting (the old `maxParallel − 1` limit, 409 coordinator_slots, is gone).
     if (coordinator && (body.flow || body.flowOverride || body.dependsOn?.length || (body.skill && body.skill.trim().toLowerCase() !== 'auto'))) {
       throw new HttpError(400, 'a coordinator task takes no flow, flowOverride, skill or dependsOn');
     }

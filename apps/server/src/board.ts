@@ -1,4 +1,4 @@
-import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedByAll, type Proposal, type Task } from '@aidev/core';
+import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedByAll, type CoordinatorSlot, type Proposal, type Task } from '@aidev/core';
 import type { AppContext } from './app.js';
 import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
@@ -148,6 +148,11 @@ export interface BoardCoordinator {
   openProposals: { id: number; kind: string; payload: unknown; rationale?: string }[];
   /** B-086: waiting in the queue for a slot (not started yet). */
   queued: boolean;
+  /**
+   * B-091 (D-164): while running, where it stands with its `maxParallel` slot: `held` (a turn runs), `released` (waiting
+   * between turns, no slot), `requested` (its next turn waits for a free slot). Absent when queued.
+   */
+  slot?: CoordinatorSlot;
   /** B-086: tokens used by the epic: the coordinator's agent turns plus every child session's (`tokensUsedBy`, D-143). */
   tokensUsed: number;
   /** B-086: the parts of every approved `split`, in the order they were created (dependencies first), with the session each became. */
@@ -387,6 +392,7 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
         openProposals: proposals.filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
         queued: queued.has(t.id),
+        ...(orchestrator.coordinatorSlot(t.id) ? { slot: orchestrator.coordinatorSlot(t.id) } : {}),
         tokensUsed: tokensUsedByAll(ctx.audit, [t.id, ...children.map((k) => k.id)]),
         split: splitPartsOf(proposals, (id) => tasks.get(id)?.seq ?? null),
       };

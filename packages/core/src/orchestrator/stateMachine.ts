@@ -137,7 +137,8 @@ export type ResumeBlocker =
    * outcome). REVIEWING: always (IMPLEMENTING finishes the sync first); IMPLEMENTING: only when the branch and
    * base_ref match neither "before" nor "after" the rebase.
    */
-  | 'base_sync_incomplete';
+  | 'base_sync_incomplete'
+  | 'no_plan';
 
 /**
  * Why a task cannot be resumed (into `to`, or into any resume state when `to` is omitted), or null when it can.
@@ -147,6 +148,8 @@ export type ResumeBlocker =
  *    checked when the field is given (the orchestrator always passes `TaskStore.getGateBaseline()`);
  *  - integrity_failed: the most recent G1 run (last `g1` entry of `gateStages`, in audit order) has an
  *    `integrity` result with status `fail`. Resuming would let REVIEWING/PR follow a failed integrity check.
+ *  - no_plan (B-080): into IMPLEMENTING only, when `plan` is given and empty and the task ended in CREATED/PLANNING: no plan was ever
+ *    produced, so there is nothing to implement; start a new session instead;
  *  REVIEWING only (B-019) — the review continues on the last commit without re-running G1/G2:
  *  - integrity_unverified: the most recent G1 has no `integrity` result with status `pass` (env_error,
  *    or no G1 at all); only IMPLEMENTING may follow (D-103);
@@ -160,7 +163,7 @@ export type ResumeBlocker =
  * REVIEWING, or when a recorded run has a failed `integrity` result); it returns undefined for `standard`.
  */
 export function resumeBlocker(
-  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number; lastActiveState?: TaskState },
+  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; plan?: string | null; iteration?: number; lastActiveState?: TaskState },
   gateStages: readonly RecordedGateStage[],
   to?: ResumeState,
   flowArg?: ResumeFlowShape | (() => ResumeFlowShape | undefined),
@@ -168,6 +171,7 @@ export function resumeBlocker(
   if (task.state !== 'FAILED' && task.state !== 'STOPPED') return 'not_resumable_state';
   if (!task.worktreePath) return 'no_worktree';
   if (task.gateBaseline === null) return 'no_baseline';
+  if (to === 'IMPLEMENTING' && task.plan !== undefined && !task.plan?.trim() && (task.lastActiveState === 'PLANNING' || task.lastActiveState === 'CREATED')) return 'no_plan';
   const needsFlow = to === 'REVIEWING' || gateStages.some((s) => s.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail'));
   const flow = typeof flowArg === 'function' ? (needsFlow ? flowArg() : undefined) : flowArg;
   if (flow) return flowResumeBlocker(task, gateStages, to, flow);

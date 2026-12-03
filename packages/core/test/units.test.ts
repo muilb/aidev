@@ -103,6 +103,16 @@ describe('state machine', () => {
     }
   });
 
+  it('resumeBlocker: no_plan into IMPLEMENTING when the task ended before a plan existed (B-080)', () => {
+    const base = { state: 'FAILED' as const, worktreePath: '/w', gateBaseline: '{}' };
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING')).toBe('no_plan');
+    expect(resumeBlocker({ ...base, plan: '  ', lastActiveState: 'CREATED' }, [], 'IMPLEMENTING')).toBe('no_plan');
+    expect(resumeBlocker({ ...base, plan: 'do it', lastActiveState: 'IMPLEMENTING' }, [], 'IMPLEMENTING')).toBeNull();
+    // a flow without a plan step fails later and keeps working; an unknown plan field is not judged
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'IMPLEMENTING' }, [], 'IMPLEMENTING')).toBeNull();
+    expect(resumeBlocker({ ...base, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING')).toBeNull();
+  });
+
   it('resumeBlocker: a flow given as a function is asked only when it decides (REVIEWING, or a failed integrity run)', () => {
     const task = { state: 'FAILED' as const, worktreePath: '/w', gateBaseline: '{}' };
     let calls = 0;

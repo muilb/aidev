@@ -244,7 +244,9 @@ describe('inspector selectors (B-017)', () => {
 
   it('computes badges, current model and tab for an item', () => {
     const m = applyEvents(emptyTimeline, evs());
-    expect(inspectorBadges(m, null)).toMatchObject({ diff: 1, plan: undefined, gates: 1, review: 0 });
+    expect(inspectorBadges(m, null)).toMatchObject({ diff: 1, plan: undefined, gates: 1, review: 2 });
+    // B-081: the review badge counts reviews (rounds), not the findings of the latest one (0 for a passing review).
+    expect(reviewRounds(m)).toHaveLength(2);
     expect(inspectorBadges(m, 'plan').plan).toBe(1);
     expect(currentModel(m)).toBe('m-1');
     expect(tabForItem(m.sections.flatMap((s) => s.items).find((i) => i.kind === 'gate')!)).toBe('gates');

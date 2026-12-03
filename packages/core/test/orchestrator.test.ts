@@ -1092,6 +1092,14 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     expect(h.audit.verify().ok).toBe(true);
   });
 
+  it('B-080: a task that failed in planning (no plan) cannot be resumed into IMPLEMENTING', async () => {
+    h = resumable({ provider: { phases: { plan: { error: UNAVAILABLE }, implement: IMPL } } });
+    const failed = await h.run();
+    expect(failed).toMatchObject({ state: 'FAILED', plan: null, iteration: 0 });
+    expect(h.orchestrator.resumeCheck(failed.id, 'IMPLEMENTING')).toBe('no_plan');
+    await expectCode(() => h.orchestrator.resume(failed.id, { from: 'IMPLEMENTING' }), 'no_plan');
+  });
+
   it('B-020: gate findings of the last round are restored (and a G2 failure does not block IMPLEMENTING)', async () => {
     h = resumable({
       provider: { phases: { plan: PLAN, implement: [IMPL, impl(2)] } },

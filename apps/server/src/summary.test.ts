@@ -96,6 +96,8 @@ describe('B-055: flowStepKeys / stepsFor with a flow', () => {
   it('maps flow steps onto the display keys and the standard flow gives the six', async () => {
     const { loadFlow } = await import('@aidev/core');
     expect(flowStepKeys(await loadFlow('standard'))).toEqual(['plan', 'approval', 'implement', 'gates', 'review', 'pr']);
+    // bugfix: repro and fix are writing steps, shown as Implement (they were dropped, so the stepper read Gates/Review/PR)
+    expect(flowStepKeys(await loadFlow('bugfix'))).toEqual(['implement', 'gates', 'review', 'pr']);
     const keys = flowStepKeys({ steps: [{ id: 'i', kind: 'implement' }, { id: 'g', kind: 'gate', gates: ['quick'] }, { id: 'p', kind: 'pr' }] });
     expect(keys).toEqual(['implement', 'gates', 'pr']);
     // A state whose step the flow lacks marks nothing as done.

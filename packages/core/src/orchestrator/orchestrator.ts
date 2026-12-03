@@ -247,6 +247,8 @@ interface CoordinatorRun {
   slot: CoordinatorSlot;
   grant?: () => void;
   decided?: () => void;
+  /** D-164: a decision left nothing to react to after the wake, while it waited for its slot: the turn is skipped. */
+  settleOnGrant?: boolean;
 }
 
 export class Orchestrator {
@@ -329,6 +331,7 @@ export class Orchestrator {
         ...(this.deps.proposals ? { proposals: this.deps.proposals } : {}),
         maxTurns: () => this.config.coordinatorMaxTurns,
         waitForChange: (taskId, signal) => this.coordinatorWait(taskId, signal),
+        takeSlot: (taskId, signal) => this.coordinatorTakeSlot(taskId, signal),
         waitForDecisions: (taskId, signal) => this.coordinatorWaitDecisions(taskId, signal),
       },
     };
@@ -566,20 +569,36 @@ export class Orchestrator {
 
   /**
    * B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait.
-   * B-091 (D-164): the slot is given back for the wait and asked for again (ahead of the task queue) before this resolves.
-   * D-164: resolves `settled` (no slot taken) when a proposal decision left no proposal open and no child session unfinished.
+   * B-091 (D-164): the slot is given back for the wait; the next turn takes one with `coordinatorTakeSlot`. Resolves `settled`
+   * when a proposal decision left no proposal open and no child session unfinished (D-164).
    */
   private async coordinatorWait(taskId: string, signal: AbortSignal): Promise<CoordinatorWake> {
     const c = this.coordinators.get(taskId);
     if (!c) throw new Error(`coordinator ${taskId} is not running`);
+    c.settleOnGrant = false;
     if (c.dirty && !c.timer) {
       c.dirty = false;
       return 'change';
     }
     this.releaseCoordinatorSlot(c);
-    const why = await this.coordinatorChange(c, signal);
-    if (why === 'change') await this.acquireCoordinatorSlot(taskId, c, signal);
-    return why;
+    return this.coordinatorChange(c, signal);
+  }
+
+  /**
+   * B-091 (D-164): before every turn after the first — whatever the wait before it was (a child change, the cap wait, the
+   * fast path) — the coordinator takes a `maxParallel` slot (no-op when it holds one). A decision that left nothing to react
+   * to while it waited for the slot (D-164 f) → the slot is given back and this resolves `settled`: no turn runs.
+   */
+  private async coordinatorTakeSlot(taskId: string, signal: AbortSignal): Promise<CoordinatorWake> {
+    const c = this.coordinators.get(taskId);
+    if (!c) throw new Error(`coordinator ${taskId} is not running`);
+    await this.acquireCoordinatorSlot(taskId, c, signal);
+    const settle = c.settleOnGrant === true;
+    c.settleOnGrant = false;
+    // Only a decision settles it: a turn woken by the last child ending is the epic's wrap-up turn (D-154) and still runs.
+    if (!settle || !this.coordinatorSettled(taskId)) return 'change';
+    this.releaseCoordinatorSlot(c);
+    return 'settled';
   }
 
   /** D-164: nothing left for coordinator `taskId` to react to: no proposal open, every child session (if any) ended. */
@@ -1450,6 +1469,8 @@ export class Orchestrator {
       if (c?.decided && !this.hasOpenProposals(body.taskId)) c.decided();
       // D-164: waiting between turns, the decision left nothing to react to (no open proposal, every child ended): it ends.
       else if (c?.wake && this.coordinatorSettled(body.taskId)) c.wake('settled');
+      // Woken already, its next turn waits for a slot: skip that turn once the slot is granted (coordinatorTakeSlot).
+      else if (c && c.slot !== 'held' && this.coordinatorSettled(body.taskId)) c.settleOnGrant = true;
     }
     // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
     if (this.overlaps) {

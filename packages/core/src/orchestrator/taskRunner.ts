@@ -129,6 +129,8 @@ export interface TaskRunnerHost {
      * abort. B-091: the coordinator's `maxParallel` slot is given back for the wait and taken again before this resolves.
      */
     waitForChange(taskId: string, signal: AbortSignal): Promise<'change' | 'settled'>;
+    /** B-091 (D-164): take a `maxParallel` slot for the next turn; `settled` = nothing left to react to (slot given back). */
+    takeSlot(taskId: string, signal: AbortSignal): Promise<'change' | 'settled'>;
     /** B-092: resolves once no proposal of `taskId` is open (slot given back meanwhile); rejects on abort. */
     waitForDecisions(taskId: string, signal: AbortSignal): Promise<void>;
   };
@@ -1303,6 +1305,7 @@ export class TaskRunner {
         return { ...r, changed };
       },
       waitForChange: () => this.coordinatorWait(ctx, () => co.waitForChange(task.id, signal)),
+      takeSlot: () => this.coordinatorWait(ctx, () => co.takeSlot(task.id, signal)),
       waitForDecisions: () => this.coordinatorWait(ctx, () => co.waitForDecisions(task.id, signal)),
       record: (body, actor) => this.record(body, actor),
       checkStopped: () => this.checkStopped(ctx),

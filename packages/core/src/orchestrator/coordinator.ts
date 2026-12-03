@@ -117,10 +117,15 @@ export interface CoordinatorLoopHost {
   turn(prompt: string, sessionId?: string): Promise<{ finalText: string; sessionId: string; changed: string[] }>;
   /**
    * Resolves once a child session changed state (debounced); rejects on stop. B-091 (D-164): the `maxParallel` slot is given
-   * back for the wait and taken again (ahead of queued tasks) before this resolves. D-164: `settled` (no slot taken) = a
+   * back for the wait (`takeSlot` takes one for the next turn). D-164: `settled` (no slot taken) = a
    * proposal decision left no proposal open and no child session unfinished, so there is nothing left to react to.
    */
   waitForChange(): Promise<'change' | 'settled'>;
+  /**
+   * B-091 (D-164): take a `maxParallel` slot for the next turn (no-op when held; ahead of queued tasks). `settled` = a decision
+   * meanwhile left nothing to react to: the slot is given back and no turn may run.
+   */
+  takeSlot(): Promise<'change' | 'settled'>;
   /** B-092 (D-164): resolves once no proposal is open (slot given back meanwhile); child changes do not wake it; rejects on stop. */
   waitForDecisions(): Promise<void>;
   record(body: OrchestratorEventBody, actor: Actor): void;
@@ -148,6 +153,8 @@ export async function runCoordinatorLoop(h: CoordinatorLoopHost): Promise<void> 
       if ((await h.waitForChange()) === 'settled') h.done(SETTLED_DETAIL);
       // The cap may have been lowered (Settings) while it waited.
       await settleAtCap(h, turn - 1);
+      // Every turn after the first runs on a slot taken right here, whichever wait came before (B-091).
+      if ((await h.takeSlot()) === 'settled') h.done(SETTLED_DETAIL);
     }
     h.checkBudget();
     const maxTurns = h.maxTurns();

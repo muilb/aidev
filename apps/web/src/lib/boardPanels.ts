@@ -5,7 +5,8 @@ import { JEV_THRESHOLD } from './swimlane';
 
 export interface BoardStats {
   windowHours: number;
-  orchestrator: { gatePass: number; gateFail: number; approvalsWaiting: number; prsCreated: number };
+  /** Gate runs by run status; `gateEnvError` = runs that could not run (D-163; absent from an older server). Empty runs are not counted. */
+  orchestrator: { gatePass: number; gateFail: number; gateEnvError?: number; approvalsWaiting: number; prsCreated: number };
   jev: { calls: number; fallbacks: number; errors: number; p50Confidence: number | null; threshold: number };
 }
 
@@ -47,7 +48,8 @@ export function autoRulesText(locks: readonly { held: boolean; waiting: number }
   return `rebase before PR · gate lock (${held} held, ${waiting} waiting) — the harness does these without asking`;
 }
 
-export const gateText = (o: BoardStats['orchestrator']): string => `${o.gatePass} pass · ${o.gateFail} fail`;
+/** "3 pass · 1 fail", plus "· 2 env_error" when some runs could not run (env_error is neither a pass nor a fail, D-163). */
+export const gateText = (o: BoardStats['orchestrator']): string => `${o.gatePass} pass · ${o.gateFail} fail${o.gateEnvError ? ` · ${o.gateEnvError} env_error` : ''}`;
 
 /** Median confidence as `0.82`, with the verdict against the threshold; "n/a" when no decision carried a confidence. */
 export function confidenceText(j: Pick<BoardStats['jev'], 'p50Confidence' | 'threshold'>): string {

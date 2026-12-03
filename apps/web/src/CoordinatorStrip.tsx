@@ -11,6 +11,7 @@ import {
   proposalTitle,
   rejectBody,
   signoffConfirmText,
+  signoffStage,
   splitLines,
   turnText,
   type BoardCoordinator,
@@ -96,13 +97,16 @@ function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { task
 function EpicSignoff({ c, onDone }: { c: BoardCoordinator; onDone: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [signedOff, setSignedOff] = useState(false);
   const [error, setError] = useState<string>();
+  const stage = signoffStage({ confirming, signedOff });
   const signOff = async () => {
     setBusy(true);
     setError(undefined);
     try {
       await api.signoffCoordinator(c.taskId);
       setConfirming(false);
+      setSignedOff(true);
     } catch (err) {
       setError(describeSignoffError(err));
     } finally {
@@ -114,7 +118,11 @@ function EpicSignoff({ c, onDone }: { c: BoardCoordinator; onDone: () => void })
     <div className="coord-section coord-signoff" data-testid="coordinator-signoff">
       <span className="coord-heading">◇ Epic sign-off</span>
       <span className="muted small">Ends the coordinator and rejects its open proposals. Child sessions keep running; their PRs need no sign-off.</span>
-      {!confirming ? (
+      {stage === 'done' ? (
+        <span className="small" role="status" data-testid="coordinator-signoff-done">
+          Signed off — the coordinator is ending.
+        </span>
+      ) : stage === 'button' ? (
         <button type="button" className="btn" data-testid="coordinator-signoff-button" disabled={busy} onClick={() => setConfirming(true)}>
           Epic sign-off
         </button>

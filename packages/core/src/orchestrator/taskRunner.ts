@@ -540,6 +540,11 @@ export class TaskRunner {
     this.stop.abort(reason);
   }
 
+  /** The run was aborted (user stop, epic sign-off, shutdown) and is on its way to its end (D-163). */
+  get stopping(): boolean {
+    return this.stop.signal.aborted;
+  }
+
   /** The approval this run is waiting for, if any. */
   pendingApproval(): { taskId: string; kind: ApprovalKind } | undefined {
     return this.pending && { taskId: this.pending.taskId, kind: this.pending.kind };
@@ -1301,6 +1306,7 @@ export class TaskRunner {
         }
       },
       record: (body, actor) => this.record(body, actor),
+      checkStopped: () => this.checkStopped(ctx),
       done: (detail) => {
         throw new TaskEnd('STOPPED', 'coordinator_done', detail);
       },

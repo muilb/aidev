@@ -311,6 +311,8 @@ export interface BoardCoordinator {
 
 /** B-086: one part of an approved split (server `BoardSplitPart`). */
 export interface BoardSplitPart {
+  /** D-163: the approved split this part belongs to; keys (and `after` / `stackOn`) are only unique within it. Absent from an older server. */
+  proposalId?: number;
   key: string;
   description: string;
   taskId: string | null;
@@ -357,9 +359,14 @@ export function childCounts(children: readonly Pick<BoardCoordinatorChild, 'stat
  * "#17 pow · on top of #12". A part without a session (gone) shows its key only; dependencies name sessions when known.
  */
 export function splitLines(parts: readonly BoardSplitPart[]): string[] {
-  const seqOf = new Map(parts.filter((p) => p.seq !== null).map((p) => [p.key, p.seq as number]));
-  const ref = (key: string) => (seqOf.has(key) ? `#${seqOf.get(key)}` : key);
+  // D-163: two splits may both have a part `api`; a reference resolves within its own proposal only.
+  const id = (proposalId: number | undefined, key: string) => `${proposalId ?? ''}\u0000${key}`;
+  const seqOf = new Map(parts.filter((p) => p.seq !== null).map((p) => [id(p.proposalId, p.key), p.seq as number]));
   return parts.map((p) => {
+    const ref = (key: string) => {
+      const seq = seqOf.get(id(p.proposalId, key));
+      return seq !== undefined ? `#${seq}` : key;
+    };
     const notes = [...(p.stackOn ? [`on top of ${ref(p.stackOn)}`] : []), ...(p.after.length ? [`after ${p.after.map(ref).join(', ')}`] : [])];
     return `${p.seq !== null ? `#${p.seq} ` : ''}${p.key}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
   });
@@ -375,10 +382,19 @@ export function signoffConfirmText(c: Pick<BoardCoordinator, 'seq' | 'openPropos
 }
 
 const SIGNOFF_ERRORS: Record<string, string> = {
-  terminal: 'This coordinator has already ended.',
+  terminal: 'This coordinator has already ended (or is being stopped).',
   not_found: 'This coordinator no longer exists.',
   not_coordinator: 'This session is not a coordinator.',
 };
+
+/**
+ * What the Epic sign-off section shows (D-163): the button, the confirmation, or — once a sign-off succeeded — only a note,
+ * until the board drops the coordinator (no second sign-off from the same card).
+ */
+export function signoffStage(s: { confirming: boolean; signedOff: boolean }): 'button' | 'confirm' | 'done' {
+  if (s.signedOff) return 'done';
+  return s.confirming ? 'confirm' : 'button';
+}
 
 /** Message of a failed sign-off call, shown under the button. */
 export function describeSignoffError(err: unknown): string {

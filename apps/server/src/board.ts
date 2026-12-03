@@ -1,10 +1,11 @@
-import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedBy, type Proposal, type Task } from '@aidev/core';
+import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedByAll, type Proposal, type Task } from '@aidev/core';
 import type { AppContext } from './app.js';
 import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
 
 /** B-061: audit types worth showing in the harness log (besides every event of actor `gate`). */
 export const HARNESS_LOG_TYPES = ['gate_results', 'overlap_detected', 'flow_selected', 'decider_error', 'workspace_restored', 'task_warning', 'task_state', 'awaiting_approval', 'pr_created', 'handoff_proposed', 'handoff_applied'] as const;
+/** Newest entries per epic group (each coordinator's epic, and "other"), D-163: one noisy epic cannot hide the others. */
 export const HARNESS_LOG_LIMIT = 50;
 
 export interface BoardSession {
@@ -153,8 +154,12 @@ export interface BoardCoordinator {
   split: BoardSplitPart[];
 }
 
-/** B-086: one part of an approved coordinator `split` (keys are the coordinator's; `seq` null when the session is gone). */
+/**
+ * B-086: one part of an approved coordinator `split` (`seq` null when the session is gone). Keys are only unique within one
+ * proposal (D-163): `after` / `stackOn` name parts of the same `proposalId`.
+ */
 export interface BoardSplitPart {
+  proposalId: number;
   key: string;
   description: string;
   taskId: string | null;
@@ -165,7 +170,7 @@ export interface BoardSplitPart {
 }
 
 /** B-086: the parts of the approved `split` proposals of a coordinator, oldest proposal first, each in creation order. */
-export function splitPartsOf(proposals: readonly Pick<Proposal, 'kind' | 'status' | 'payload' | 'decision'>[], seqOf: (taskId: string) => number | null): BoardSplitPart[] {
+export function splitPartsOf(proposals: readonly Pick<Proposal, 'id' | 'kind' | 'status' | 'payload' | 'decision'>[], seqOf: (taskId: string) => number | null): BoardSplitPart[] {
   const out: BoardSplitPart[] = [];
   for (const p of proposals) {
     if (p.kind !== 'split' || p.status !== 'approved') continue;
@@ -177,6 +182,7 @@ export function splitPartsOf(proposals: readonly Pick<Proposal, 'kind' | 'status
       const taskId = typeof keys[t.key] === 'string' ? (keys[t.key] as string) : null;
       const stackOn = typeof t.stackOn === 'string' ? t.stackOn : null;
       out.push({
+        proposalId: p.id,
         key: t.key,
         description: typeof t.description === 'string' ? t.description : '',
         taskId,
@@ -229,7 +235,7 @@ async function flowStepsOf(ctx: AppContext, t: Task, cache: Map<string, Promise<
 const agentOf = (a: EffectiveAgent) => ({ provider: a.provider, model: a.model });
 
 export async function buildBoard(ctx: AppContext, projectId: string | undefined, toView: (t: Task) => Promise<TaskView>): Promise<Board> {
-  const { orchestrator, tasks, db } = ctx;
+  const { orchestrator, tasks } = ctx;
   const active = new Set([...orchestrator.runningTaskIds(), ...orchestrator.pendingApprovals().map((a) => a.taskId), ...orchestrator.queuedTaskIds()]);
   const rows = tasks
     .list({ projectId })
@@ -279,30 +285,66 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     .map((l) => ({ ...parseGateLockKey(l.key), held: l.held, waiting: l.waiting }))
     .filter((l) => !projectId || l.projectId === projectId);
 
-  const typeList = HARNESS_LOG_TYPES.map(() => '?').join(', ');
-  const logRows = db
-    .prepare(
-      `SELECT a.id, a.task_id, a.ts, a.actor, a.type, a.payload FROM audit_events a
-       WHERE (a.actor = 'gate' OR a.type IN (${typeList}))
-       ${projectId ? 'AND a.task_id IN (SELECT id FROM tasks WHERE project_id = ?)' : ''}
-       ORDER BY a.id DESC LIMIT ?`,
-    )
-    .all(...HARNESS_LOG_TYPES, ...(projectId ? [projectId] : []), HARNESS_LOG_LIMIT) as { id: number; task_id: string | null; ts: string; actor: string; type: string; payload: string }[];
-  const harnessLog: BoardLogEntry[] = logRows.map((r) => {
-    const t = r.task_id ? tasks.get(r.task_id) : undefined;
-    return {
-      id: r.id,
-      ts: r.ts,
-      taskId: r.task_id,
-      seq: t?.seq || null,
-      actor: r.actor,
-      type: r.type,
-      payload: JSON.parse(r.payload) as unknown,
-      epicTaskId: epicTaskIdOf(t, (id) => tasks.get(id)),
-    };
-  });
+  const harnessLog = buildHarnessLog(ctx, projectId);
 
   return { slots: orchestrator.slots(), sessions, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId), stats: buildBoardStats(ctx, projectId), handoffs: buildHandoffs(ctx, projectId) };
+}
+
+type LogRow = { id: number; task_id: string | null; ts: string; actor: string; type: string; payload: string };
+
+/**
+ * B-061 / B-090: the harness log, newest `HARNESS_LOG_LIMIT` entries per epic group (D-163), newest first overall.
+ * Groups: the epic of every task that has not ended (a running coordinator, or a running child of a signed-off one), every
+ * epic seen among the newest `HARNESS_LOG_LIMIT` entries overall, and "other" (entries of no epic). One bounded query
+ * (LIMIT) per group.
+ */
+export function buildHarnessLog(ctx: AppContext, projectId: string | undefined): BoardLogEntry[] {
+  const { db, tasks } = ctx;
+  const typeList = HARNESS_LOG_TYPES.map(() => '?').join(', ');
+  const project = projectId ? 'AND a.task_id IN (SELECT id FROM tasks WHERE project_id = ?)' : '';
+  const query = (scope: string, scopeParams: unknown[]): LogRow[] =>
+    db
+      .prepare(
+        `SELECT a.id, a.task_id, a.ts, a.actor, a.type, a.payload FROM audit_events a
+         WHERE (a.actor = 'gate' OR a.type IN (${typeList})) ${scope} ${project}
+         ORDER BY a.id DESC LIMIT ?`,
+      )
+      .all(...HARNESS_LOG_TYPES, ...scopeParams, ...(projectId ? [projectId] : []), HARNESS_LOG_LIMIT) as LogRow[];
+  const epicOf = (taskId: string | null) => epicTaskIdOf(taskId ? tasks.get(taskId) : undefined, (id) => tasks.get(id));
+  const newest = query('', []);
+  const epics = new Set<string>();
+  for (const t of tasks.list({ projectId })) {
+    if (isTerminalState(t.state)) continue;
+    const e = epicOf(t.id);
+    if (e) epics.add(e);
+  }
+  for (const r of newest) {
+    const e = epicOf(r.task_id);
+    if (e) epics.add(e);
+  }
+  const byId = new Map<number, LogRow>();
+  for (const id of epics) {
+    for (const r of query('AND a.task_id IN (SELECT t.id FROM tasks t WHERE t.id = ? OR t.parent_task_id = ?)', [id, id])) byId.set(r.id, r);
+  }
+  // "other": no task, or a task that is neither a coordinator nor the child of one.
+  const other = `AND (a.task_id IS NULL OR a.task_id NOT IN (
+      SELECT t.id FROM tasks t WHERE t.kind = 'coordinator' OR t.parent_task_id IN (SELECT c.id FROM tasks c WHERE c.kind = 'coordinator')))`;
+  for (const r of query(other, [])) byId.set(r.id, r);
+  return [...byId.values()]
+    .sort((a, b) => b.id - a.id)
+    .map((r) => {
+      const t = r.task_id ? tasks.get(r.task_id) : undefined;
+      return {
+        id: r.id,
+        ts: r.ts,
+        taskId: r.task_id,
+        seq: t?.seq || null,
+        actor: r.actor,
+        type: r.type,
+        payload: JSON.parse(r.payload) as unknown,
+        epicTaskId: epicOf(r.task_id),
+      };
+    });
 }
 
 /** B-064b: rationale of each proposal id, from the `proposals_created` audit events of the coordinator (rationales live only there, D-154). */
@@ -330,7 +372,7 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
     .filter((t) => t.kind === 'coordinator' && !isTerminalState(t.state))
     .sort((a, b) => a.seq - b.seq)
     .map((t) => {
-      const rationales = rationalesOf(ctx.audit.list({ taskId: t.id, limit: 1_000_000 }));
+      const rationales = rationalesOf(ctx.audit.list({ taskId: t.id, types: ['proposals_created'] }));
       const children = orchestrator.children(t.id).sort((a, b) => a.seq - b.seq);
       const proposals = ctx.deps.proposals?.list({ coordinatorTaskId: t.id }) ?? [];
       return {
@@ -345,7 +387,7 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
         openProposals: proposals.filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
         queued: queued.has(t.id),
-        tokensUsed: [t, ...children].reduce((n, k) => n + tokensUsedBy(ctx.audit, k.id), 0),
+        tokensUsed: tokensUsedByAll(ctx.audit, [t.id, ...children.map((k) => k.id)]),
         split: splitPartsOf(proposals, (id) => tasks.get(id)?.seq ?? null),
       };
     });
@@ -353,15 +395,21 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
 
 /**
  * B-088: the stats window is the last 24 hours of audit (not "active sessions"): finished sessions drop off the board, but
- * the Jev / gate counters stay meaningful for the day. Bounded by `BOARD_STATS_ROW_LIMIT` rows (newest first).
+ * the Jev / gate counters stay meaningful for the day. Counted with SQL aggregates (D-163): exact, no row limit, and no
+ * payload parsed in JS (index `audit_events_type_ts`, migration 12).
  */
 export const BOARD_STATS_WINDOW_HOURS = 24;
-export const BOARD_STATS_ROW_LIMIT = 5000;
 export const JEV_CONFIDENCE_THRESHOLD = 0.8;
 
 export interface BoardStats {
   windowHours: number;
-  orchestrator: { gatePass: number; gateFail: number; approvalsWaiting: number; prsCreated: number };
+  /**
+   * Gate runs (`gate_results` events) by run status, as the timeline reads a run (apps/web/src/lib/timeline.ts gateStatus):
+   * any result `fail` → fail; else any `env_error` → envError (the gate could not run: neither a pass nor a fail of the
+   * code, so it is counted on its own); else every result `pass` → pass. A run with no results (no gate configured for
+   * the stage) is not counted at all (D-163).
+   */
+  orchestrator: { gatePass: number; gateFail: number; gateEnvError: number; approvalsWaiting: number; prsCreated: number };
   jev: { calls: number; fallbacks: number; errors: number; p50Confidence: number | null; threshold: number };
 }
 
@@ -375,68 +423,61 @@ export function median(xs: number[]): number | null {
 
 const STATS_TYPES = ['gate_results', 'pr_created', 'skill_selected', 'flow_selected', 'finding_check', 'decider_error'] as const;
 
-/** B-088: gate runs, PRs created and Decider (Jev) calls from `audit_events` since `now - window`; approvals waiting are live. */
+/**
+ * B-088: gate runs, PRs created and Decider (Jev) calls from `audit_events` since `now - window`; approvals waiting are live.
+ * Jev decisions: `flow_selected`, `finding_check` and automatic `skill_selected` (`auto` not false); a decision whose source
+ * is not `jev` is a fallback. As in the swimlane, chooseSkill / isFindingResolved errors are followed by a decision carrying
+ * the fallback, chooseFlow errors are not, so a chooseFlow `decider_error` also counts as one call and one fallback.
+ */
 export function buildBoardStats(ctx: AppContext, projectId: string | undefined, now: Date = new Date()): BoardStats {
   const since = new Date(now.getTime() - BOARD_STATS_WINDOW_HOURS * 3_600_000).toISOString();
-  const rows = ctx.db
+  const ev = `ev AS (
+      SELECT a.type, a.payload FROM audit_events a
+      WHERE a.type IN (${STATS_TYPES.map(() => '?').join(', ')}) AND a.ts >= ?
+      ${projectId ? 'AND a.task_id IN (SELECT id FROM tasks WHERE project_id = ?)' : ''})`;
+  const bind = [...STATS_TYPES, since, ...(projectId ? [projectId] : [])];
+  const dec = `dec AS (
+      SELECT
+        CASE type WHEN 'finding_check' THEN json_extract(payload, '$.resolution.source') ELSE json_extract(payload, '$.choice.source') END AS src,
+        CASE type WHEN 'finding_check' THEN json_extract(payload, '$.resolution.confidence') ELSE json_extract(payload, '$.choice.confidence') END AS conf,
+        CASE type WHEN 'finding_check' THEN json_type(payload, '$.resolution.confidence') ELSE json_type(payload, '$.choice.confidence') END AS conf_type
+      FROM ev
+      WHERE type IN ('flow_selected', 'finding_check') OR (type = 'skill_selected' AND json_type(payload, '$.auto') IS NOT 'false'))`;
+  const gates = `gates AS (
+      SELECT
+        (SELECT COUNT(*) FROM json_each(ev.payload, '$.results')) AS n,
+        (SELECT COUNT(*) FROM json_each(ev.payload, '$.results') WHERE json_extract(value, '$.status') = 'pass') AS pass,
+        (SELECT COUNT(*) FROM json_each(ev.payload, '$.results') WHERE json_extract(value, '$.status') = 'fail') AS fail,
+        (SELECT COUNT(*) FROM json_each(ev.payload, '$.results') WHERE json_extract(value, '$.status') = 'env_error') AS env
+      FROM ev WHERE ev.type = 'gate_results' AND json_type(ev.payload, '$.results') = 'array')`;
+  const c = ctx.db
     .prepare(
-      `SELECT a.type, a.payload FROM audit_events a
-       WHERE a.ts >= ? AND a.type IN (${STATS_TYPES.map(() => '?').join(', ')})
-       ${projectId ? 'AND a.task_id IN (SELECT id FROM tasks WHERE project_id = ?)' : ''}
-       ORDER BY a.id DESC LIMIT ?`,
+      `WITH ${ev}, ${dec}, ${gates}
+       SELECT
+         (SELECT COUNT(*) FROM gates WHERE fail > 0) AS gateFail,
+         (SELECT COUNT(*) FROM gates WHERE fail = 0 AND env > 0) AS gateEnvError,
+         (SELECT COUNT(*) FROM gates WHERE n > 0 AND pass = n) AS gatePass,
+         (SELECT COUNT(*) FROM ev WHERE type = 'pr_created') AS prsCreated,
+         (SELECT COUNT(*) FROM dec) AS decisions,
+         (SELECT COUNT(*) FROM dec WHERE src IS NOT 'jev') AS decisionFallbacks,
+         (SELECT COUNT(*) FROM dec WHERE conf_type IN ('integer', 'real')) AS confidences,
+         (SELECT COUNT(*) FROM ev WHERE type = 'decider_error') AS errors,
+         (SELECT COUNT(*) FROM ev WHERE type = 'decider_error' AND json_extract(payload, '$.call') = 'chooseFlow') AS flowErrors`,
     )
-    .all(since, ...STATS_TYPES, ...(projectId ? [projectId] : []), BOARD_STATS_ROW_LIMIT) as { type: string; payload: string }[];
-  let gatePass = 0;
-  let gateFail = 0;
-  let prsCreated = 0;
-  let calls = 0;
-  let fallbacks = 0;
-  let errors = 0;
-  const confidences: number[] = [];
-  const decision = (choice: { source?: unknown; confidence?: unknown } | undefined) => {
-    calls++;
-    if (choice?.source !== 'jev') fallbacks++;
-    if (typeof choice?.confidence === 'number') confidences.push(choice.confidence);
-  };
-  for (const r of rows) {
-    let p: Record<string, any>;
-    try {
-      p = JSON.parse(r.payload) as Record<string, any>;
-    } catch {
-      continue;
-    }
-    switch (r.type) {
-      case 'gate_results':
-        if (Array.isArray(p.results) && p.results.every((x: { status?: string }) => x.status === 'pass')) gatePass++;
-        else gateFail++;
-        break;
-      case 'pr_created':
-        prsCreated++;
-        break;
-      case 'skill_selected':
-        if (p.auto !== false) decision(p.choice);
-        break;
-      case 'flow_selected':
-        decision(p.choice);
-        break;
-      case 'finding_check':
-        decision(p.resolution);
-        break;
-      case 'decider_error':
-        errors++;
-        // As in the swimlane: chooseSkill / isFindingResolved errors are followed by a decision carrying the fallback; chooseFlow is not.
-        if (p.call === 'chooseFlow') {
-          calls++;
-          fallbacks++;
-        }
-        break;
-    }
+    .get(...bind) as { gateFail: number; gateEnvError: number; gatePass: number; prsCreated: number; decisions: number; decisionFallbacks: number; confidences: number; errors: number; flowErrors: number };
+  // Exact median without loading every confidence: the one or two middle values, by OFFSET.
+  let p50Confidence: number | null = null;
+  if (c.confidences > 0) {
+    const mid = ctx.db
+      .prepare(`WITH ${ev}, ${dec} SELECT conf FROM dec WHERE conf_type IN ('integer', 'real') ORDER BY conf LIMIT ? OFFSET ?`)
+      .all(...bind, c.confidences % 2 ? 1 : 2, (c.confidences - 1) >> 1) as { conf: number }[];
+    p50Confidence = median(mid.map((r) => r.conf));
   }
   const approvalsWaiting = ctx.orchestrator.pendingApprovals().filter((a) => !projectId || ctx.tasks.get(a.taskId)?.projectId === projectId).length;
   return {
     windowHours: BOARD_STATS_WINDOW_HOURS,
-    orchestrator: { gatePass, gateFail, approvalsWaiting, prsCreated },
-    jev: { calls, fallbacks, errors, p50Confidence: median(confidences), threshold: JEV_CONFIDENCE_THRESHOLD },
+    orchestrator: { gatePass: c.gatePass, gateFail: c.gateFail, gateEnvError: c.gateEnvError, approvalsWaiting, prsCreated: c.prsCreated },
+    jev: { calls: c.decisions + c.flowErrors, fallbacks: c.decisionFallbacks + c.flowErrors, errors: c.errors, p50Confidence, threshold: JEV_CONFIDENCE_THRESHOLD },
   };
 }
 
@@ -460,7 +501,6 @@ export interface BoardHandoff {
 export function buildHandoffs(ctx: AppContext, projectId: string | undefined): BoardHandoff[] {
   const store = ctx.deps.crossEvents;
   if (!store) return [];
-  const inProject = (e: { taskIds: string[] }) => !projectId || ctx.tasks.get(e.taskIds[0] ?? '')?.projectId === projectId;
   const toEntry = (e: ReturnType<typeof store.list>[number]): BoardHandoff => {
     const p = (e.payload ?? {}) as { from?: unknown; to?: unknown; findings?: unknown; summary?: unknown };
     const from = typeof p.from === 'string' ? p.from : (e.taskIds[0] ?? '');
@@ -480,12 +520,9 @@ export function buildHandoffs(ctx: AppContext, projectId: string | undefined): B
       updatedAt: e.updatedAt,
     };
   };
-  const open = store.list({ kind: 'handoff', status: 'open' }).filter(inProject).map(toEntry);
-  const decided = store
-    .list({ kind: 'handoff', status: ['resolved', 'dismissed'] })
-    .filter(inProject)
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : b.id - a.id))
-    .slice(0, HANDOFF_OUTBOX_RECENT)
-    .map(toEntry);
+  const inProject = projectId ? { projectId } : {};
+  const open = store.list({ kind: 'handoff', status: 'open', ...inProject }).map(toEntry);
+  // D-163: the limit is applied in SQL (most recently decided first), not after loading every decided handoff.
+  const decided = store.list({ kind: 'handoff', status: ['resolved', 'dismissed'], ...inProject, recentFirst: true, limit: HANDOFF_OUTBOX_RECENT }).map(toEntry);
   return [...open, ...decided];
 }

@@ -5,7 +5,11 @@ import {
   coordinateJson,
   fakeScenario,
   parseCoordinatorOutput,
+  isTerminalState,
+  runCoordinatorLoop,
+  type CoordinatorLoopHost,
   type FakeProviderOptions,
+  type Proposal,
   type OrchestratorConfig,
   type OrchestratorEvent,
 } from '../src/index.js';
@@ -166,6 +170,92 @@ describe('epic sign-off (B-086, D-162)', () => {
     expect(x.orchestrator.queuedTaskIds()).not.toContain(c.id);
     x.orchestrator.stop(s.id);
     await x.orchestrator.whenIdle();
+  });
+});
+
+describe('coordinator end closes its proposals (D-163)', () => {
+  it('the turn cap ends the coordinator: proposals still open are rejected "coordinator ended"', async () => {
+    const x = setup({ config: { coordinatorMaxTurns: 1 } });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    await x.orchestrator.whenIdle();
+    const props = x.proposals.list({ coordinatorTaskId: c.id });
+    expect(props).toHaveLength(2);
+    for (const p of props) expect(p).toMatchObject({ status: 'rejected', decision: { reason: 'coordinator ended' } });
+    expect(of(x, 'proposal_decided', c.id).map((e) => [e.action, e.reason])).toEqual([
+      ['reject', 'coordinator ended'],
+      ['reject', 'coordinator ended'],
+    ]);
+    expect(() => x.orchestrator.approveProposal(props[0]!.id)).toThrow(expect.objectContaining({ code: 'not_open' }));
+  });
+
+  it('approve is refused (coordinator_ended) once the coordinator is stopping; Stop then closes the proposals', async () => {
+    const x = setup();
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [first] = x.proposals.list({ coordinatorTaskId: c.id });
+    expect(x.orchestrator.stop(c.id)).toBe(true);
+    // Synchronously after the stop: the run has not ended yet, the proposal is still open, but approving it is refused.
+    expect(x.proposals.get(first!.id)!.status).toBe('open');
+    expect(() => x.orchestrator.approveProposal(first!.id)).toThrow(expect.objectContaining({ code: 'coordinator_ended' }));
+    // Sign-off after Stop: Stop won (no second end, no epic_signed_off).
+    expect(() => x.orchestrator.signOffEpic(c.id)).toThrow(expect.objectContaining({ code: 'terminal' }));
+    await x.orchestrator.whenIdle();
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+    expect(of(x, 'epic_signed_off', c.id)).toEqual([]);
+    expect(x.proposals.list({ coordinatorTaskId: c.id, status: ['open'] })).toEqual([]);
+    expect(x.proposals.get(first!.id)).toMatchObject({ status: 'rejected', decision: { reason: 'coordinator ended' } });
+  });
+
+  it('a second sign-off while the first is still ending the run is refused (one epic_signed_off)', async () => {
+    const x = setup();
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    x.orchestrator.signOffEpic(c.id);
+    expect(isTerminalState(x.tasks.get(c.id)!.state)).toBe(false); // still ending asynchronously
+    expect(() => x.orchestrator.signOffEpic(c.id)).toThrow(expect.objectContaining({ code: 'terminal' }));
+    expect(x.orchestrator.stop(c.id)).toBe(true); // a Stop now does not change the end
+    await x.orchestrator.whenIdle();
+    expect(of(x, 'epic_signed_off', c.id)).toHaveLength(1);
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'coordinator_done', endDetail: 'signed off by user' });
+  });
+
+  it('a sign-off that lands while a turn is finishing stores no proposal (race, deterministic)', async () => {
+    let stopped = false;
+    const created: unknown[] = [];
+    const recorded: string[] = [];
+    class End extends Error {}
+    const host: CoordinatorLoopHost = {
+      taskId: 't1',
+      epic: 'Epic',
+      maxTurns: () => 5,
+      childLines: () => [],
+      allChildrenEnded: () => false,
+      proposals: () => [],
+      createProposal: (p) => {
+        created.push(p);
+        return { id: created.length } as unknown as Proposal;
+      },
+      enter: () => undefined,
+      checkBudget: () => undefined,
+      // The fake hook: the user signs off while the agent turn is finishing (after it produced its reply).
+      turn: async () => {
+        await Promise.resolve();
+        stopped = true;
+        return { finalText: coordinateJson([{ kind: 'brief', payload: { text: 'late' } }]), sessionId: 's1', changed: [] };
+      },
+      waitForChange: () => new Promise(() => undefined),
+      record: (body) => recorded.push(body.type),
+      checkStopped: () => {
+        if (stopped) throw new End('stopped');
+      },
+      done: (detail) => {
+        throw new End(detail);
+      },
+    };
+    await expect(runCoordinatorLoop(host)).rejects.toBeInstanceOf(End);
+    expect(created).toEqual([]);
+    expect(recorded).not.toContain('proposals_created');
   });
 });
 

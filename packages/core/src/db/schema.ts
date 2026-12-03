@@ -142,6 +142,10 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN budget_cap INTEGER;
   `,
+  // 12: board stats (B-088, D-163): `type IN (...) AND ts >= ?` over the last 24 hours of audit.
+  `
+  CREATE INDEX audit_events_type_ts ON audit_events(type, ts);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

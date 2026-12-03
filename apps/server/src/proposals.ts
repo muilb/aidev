@@ -35,14 +35,15 @@ function proposalId(raw: string): number {
  * - `GET /api/tasks/:id/proposals?status=` → `{proposals: Proposal[]}` (oldest first; 404 for an unknown task);
  * - `POST /api/proposals/:id/approve` → `{proposal, createdTasks?}`; `createdTasks` = ids of the tasks a `split` created;
  * - `POST /api/proposals/:id/reject {reason?}` → `{proposal}`.
- * Errors `{error, code}`: 404 not_found; 409 not_open (already decided), unsupported (`handoff`, B-060),
+ * Errors `{error, code}`: 404 not_found; 409 not_open (already decided), unsupported (`handoff`, B-060), coordinator_ended
+ * (approve only: the coordinator has ended or is stopping, D-163),
  * and the DependencyError codes of a depends_on/stack that cannot apply (stack_started, already_finished...);
  * 400 invalid_payload (the proposal is marked `failed`), cycle, bad body.
  *
  * B-086 (D-162): `POST /api/coordinators/:id/signoff` → `{task, openRejected, children}`: rejects every open proposal
  * ("epic signed off"), audits `epic_signed_off`, stops the coordinator `coordinator_done` ("signed off by user"; a running one
  * ends asynchronously, `task` is the row at reply time). Child sessions keep running. 404 not_found; 400 not_coordinator;
- * 409 terminal (already ended).
+ * 409 terminal (already ended, or already stopping after a Stop or an earlier sign-off, D-163).
  */
 export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { orchestrator } = ctx;

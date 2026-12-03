@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { END_REASONS, ResumeError, effectiveBudgetCap, gatePass, reviewJson, tokensUsedBy, type FakeTurn, type Skill } from '../src/index.js';
+import { END_REASONS, ResumeError, effectiveBudgetCap, gatePass, reviewJson, tokensUsedBy, tokensUsedByAll, type FakeTurn, type Skill } from '../src/index.js';
 import { createHarness, type Harness } from './helpers.js';
 
 let h: Harness;
@@ -68,6 +68,23 @@ describe('token budget (B-072)', () => {
     expect(h.workspace.commits).toHaveLength(1); // nothing re-implemented
     expect(h.audit.list({ taskId: task.id }).find((e) => e.type === 'task_resumed')).toMatchObject({ payload: { budgetCap: 1000 } });
     expect(tokensUsedBy(h.audit, task.id)).toBe(135);
+  });
+
+  it('tokensUsedByAll (SQL aggregate, D-163) agrees with tokensUsedBy summed over the tasks', async () => {
+    h = harness();
+    const a = await h.run({ budgetCap: 1 });
+    await h.orchestrator.resume(a.id, { from: 'REVIEWING', budgetCap: 1000 });
+    await h.orchestrator.whenIdle();
+    const b = await h.run({});
+    // Odd shapes: a usage event with only one side, and a non-usage agent event with token-looking fields.
+    h.audit.append({ taskId: b.id, actor: 'claude', type: 'agent_event', payload: { event: { type: 'usage', inputTokens: 7 } } });
+    h.audit.append({ taskId: b.id, actor: 'claude', type: 'agent_event', payload: { event: { type: 'message', inputTokens: 1000 } } });
+    const sum = tokensUsedBy(h.audit, a.id) + tokensUsedBy(h.audit, b.id);
+    expect(sum).toBeGreaterThan(135);
+    expect(tokensUsedByAll(h.audit, [a.id, b.id, a.id])).toBe(sum);
+    expect(tokensUsedByAll(h.audit, [a.id])).toBe(tokensUsedBy(h.audit, a.id));
+    expect(tokensUsedByAll(h.audit, [])).toBe(0);
+    expect(tokensUsedByAll(h.audit, ['missing'])).toBe(0);
   });
 
   it('the cap counts tokens of earlier runs: a resume whose new cap is crossed again stops once more', async () => {

@@ -195,11 +195,12 @@ export class ForkError extends Error {
  */
 /**
  * Thrown by Orchestrator.approveProposal / rejectProposal (B-063); `code` maps to HTTP: `not_found` 404;
- * `not_open`, `unsupported` 409; `invalid_payload` 400 (the proposal is then marked `failed`).
+ * `not_open`, `unsupported`, `coordinator_ended` 409; `invalid_payload` 400 (the proposal is then marked `failed`).
+ * `coordinator_ended` (D-163): the proposal's coordinator has ended or is stopping, so its proposals can only be rejected.
  */
 export class ProposalError extends Error {
   constructor(
-    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload',
+    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended',
     message: string,
   ) {
     super(message);
@@ -207,7 +208,10 @@ export class ProposalError extends Error {
   }
 }
 
-/** Thrown by Orchestrator.signOffEpic (B-086, D-162): `not_found` 404, `not_coordinator` 400, `terminal` 409. */
+/**
+ * Thrown by Orchestrator.signOffEpic (B-086, D-162): `not_found` 404, `not_coordinator` 400, `terminal` 409 — also while a
+ * stop or an earlier sign-off is still ending the run (D-163), so a second sign-off never writes a second `epic_signed_off`.
+ */
 export class EpicSignoffError extends Error {
   constructor(
     readonly code: 'not_found' | 'not_coordinator' | 'terminal',
@@ -229,6 +233,8 @@ export interface EpicSignoff {
 /** Reason stored on the proposals a sign-off rejects, and the end detail of the coordinator (D-162). */
 export const EPIC_SIGNOFF_REJECT_REASON = 'epic signed off';
 export const EPIC_SIGNOFF_DETAIL = 'signed off by user';
+/** Reason stored on the proposals still open when their coordinator ends for any other reason (D-163). */
+export const COORDINATOR_ENDED_REJECT_REASON = 'coordinator ended';
 
 export class Orchestrator {
   private readonly listeners = new Set<OrchestratorListener>();
@@ -604,6 +610,10 @@ export class Orchestrator {
   approveProposal(id: number): Proposal {
     const store = this.proposalStore();
     const row = this.openProposal(id);
+    const owner = this.deps.tasks.get(row.coordinatorTaskId);
+    if (owner && (isTerminalState(owner.state) || this.runners.get(owner.id)?.stopping)) {
+      throw new ProposalError('coordinator_ended', `coordinator #${owner.seq} has ended; its proposals can only be rejected`);
+    }
     if (row.kind === 'handoff') throw new ProposalError('unsupported', 'handoff proposals are not supported yet (B-060)');
     const fail = (reason: string): never => {
       store.decide(id, 'failed', { reason });
@@ -716,6 +726,8 @@ export class Orchestrator {
     if (!task) throw new EpicSignoffError('not_found', `task not found: ${taskId}`);
     if (task.kind !== 'coordinator') throw new EpicSignoffError('not_coordinator', `task #${task.seq} is not a coordinator`);
     if (isTerminalState(task.state) || this.resumes.has(taskId)) throw new EpicSignoffError('terminal', `coordinator #${task.seq} has already ended`);
+    // D-163: a run already aborted (Stop, or a sign-off still ending it) counts as ended: first one wins.
+    if (this.runners.get(taskId)?.stopping) throw new EpicSignoffError('terminal', `coordinator #${task.seq} is already stopping`);
     const open = this.deps.proposals?.list({ coordinatorTaskId: taskId, status: ['open'] }) ?? [];
     const openRejected: number[] = [];
     for (const p of open) {
@@ -1268,6 +1280,22 @@ export class Orchestrator {
     );
   }
 
+  /**
+   * D-163: a coordinator that ended (any end reason: turn cap, budget, stop, sign-off, failure, restart) leaves no proposal
+   * open — each one still open is rejected ("coordinator ended"), audited like any rejection. Never throws.
+   */
+  private closeProposalsOf(taskId: string): void {
+    const store = this.deps.proposals;
+    if (!store || this.deps.tasks.get(taskId)?.kind !== 'coordinator') return;
+    for (const p of store.list({ coordinatorTaskId: taskId, status: ['open'] })) {
+      try {
+        this.rejectProposal(p.id, COORDINATOR_ENDED_REJECT_REASON);
+      } catch {
+        // best effort: the proposal may have been decided meanwhile
+      }
+    }
+  }
+
   private record(body: OrchestratorEventBody, actor: Actor): void {
     const { type, taskId, ...payload } = body;
     const stored = this.deps.audit.append({ taskId, actor, type, payload });
@@ -1279,7 +1307,10 @@ export class Orchestrator {
         // a faulty listener must not break the run
       }
     }
-    if (body.type === 'task_finished') this.baseSyncs.delete(body.taskId); // B-059: a sync not applied by the end is dropped
+    if (body.type === 'task_finished') {
+      this.baseSyncs.delete(body.taskId); // B-059: a sync not applied by the end is dropped
+      this.closeProposalsOf(body.taskId);
+    }
     // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
     if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
     if (body.type === 'task_state') this.childChanged(body.taskId);

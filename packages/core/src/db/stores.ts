@@ -433,9 +433,12 @@ export class CrossEventStore {
 
   /**
    * Oldest first. `taskId`: events that involve this task; `taskIds`: events over exactly this set of tasks
-   * (order and duplicates ignored); `status`: one or several.
+   * (order and duplicates ignored); `status`: one or several. `projectId`: events whose first task belongs to that
+   * project. `recentFirst`: most recently updated first (then newest id). `limit`: at most that many rows (D-163).
    */
-  list(filter: { kind?: string; status?: CrossEventStatus | CrossEventStatus[]; taskId?: string; taskIds?: string[] } = {}): CrossEvent[] {
+  list(
+    filter: { kind?: string; status?: CrossEventStatus | CrossEventStatus[]; taskId?: string; taskIds?: string[]; projectId?: string; recentFirst?: boolean; limit?: number } = {},
+  ): CrossEvent[] {
     const where: string[] = [];
     const params: unknown[] = [];
     if (filter.kind !== undefined) {
@@ -455,7 +458,15 @@ export class CrossEventStore {
       where.push('task_ids = ?');
       params.push(sortedIds(filter.taskIds));
     }
-    const sql = `SELECT * FROM cross_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`;
+    if (filter.projectId !== undefined) {
+      where.push("json_extract(cross_events.task_ids, '$[0]') IN (SELECT id FROM tasks WHERE project_id = ?)");
+      params.push(filter.projectId);
+    }
+    let sql = `SELECT * FROM cross_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${filter.recentFirst ? 'updated_at DESC, id DESC' : 'id'}`;
+    if (filter.limit !== undefined) {
+      sql += ' LIMIT ?';
+      params.push(filter.limit);
+    }
     return (this.db.prepare(sql).all(...params) as CrossEventRow[]).map(toCrossEvent);
   }
 

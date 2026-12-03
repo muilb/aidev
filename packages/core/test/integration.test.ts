@@ -743,11 +743,20 @@ loop: { max_iterations: 3 }
     let taskId = '';
     let tip = '';
     let headAtConflict = '';
+    let round2Start: { head: string; hello: string } | undefined;
     let fired = false;
     env = setup(yaml, {
       script: async (call): Promise<FakeTurn> => {
         if (call.phase === 'plan') return PLAN;
-        if (call.phase === 'implement') return { files: { 'hello.txt': call.phaseIndex === 0 ? 'hello\n' : 'hello again\n' } };
+        if (call.phase === 'implement') {
+          // The branch and worktree as the aborted rebase left them, read when round 2 starts (before it writes): reading
+          // them after `waitFor(base_rebase_conflict)` raced round 2's commit on a loaded machine.
+          if (call.phaseIndex !== 0) {
+            const wt = env.tasks.get(taskId)!.worktreePath!;
+            round2Start = { head: sh(env.repo, 'rev-parse', `aidev/${taskId}`), hello: readFileSync(join(wt, 'hello.txt'), 'utf8') };
+          }
+          return { files: { 'hello.txt': call.phaseIndex === 0 ? 'hello\n' : 'hello again\n' } };
+        }
         if (!fired) {
           fired = true;
           tip = upstream(env.repo, { 'hello.txt': 'upstream hello\n' });
@@ -761,9 +770,9 @@ loop: { max_iterations: 3 }
     taskId = t.id;
     const startBase = sh(env.repo, 'rev-parse', 'HEAD');
     await waitFor(() => ofType(env.events, 'base_rebase_conflict').length > 0);
-    // At the conflict the branch and worktree are exactly as before the rebase.
-    expect(sh(env.repo, 'rev-parse', `aidev/${t.id}`)).toBe(headAtConflict);
     await env.orchestrator.whenIdle();
+    // At the conflict the branch and worktree are exactly as before the rebase.
+    expect(round2Start).toEqual({ head: headAtConflict, hello: 'hello\n' });
 
     expect(ofType(env.events, 'base_rebase_conflict')).toEqual([expect.objectContaining({ from: startBase, to: tip, files: ['hello.txt'], iteration: 1 })]);
     expect(ofType(env.events, 'base_rebased')).toEqual([]);

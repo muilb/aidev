@@ -136,8 +136,9 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-095 | Settings: ô Max parallel / Max per project | fix | S | — | done |
 | B-096 | Coordinator: trường tùy chọn rỗng trong split không làm hỏng lượt | fix | S | B-064a | done |
 | B-097 | Coordinator: timeline hiện output không hợp lệ; nhãn token "coordinator"; dòng now nhắc session xếp hàng | fix | S | B-086 | done |
-| B-098 | Live board: header/banner giữ epic đã sign-off khi các session con còn trên board | fix | S | B-084 | todo |
+| B-098 | Live board: header/banner giữ epic đã sign-off khi các session con còn trên board | fix | S | B-084 | done (gộp vào B-100) |
 | B-099 | Ô slot: tách session chờ phụ thuộc khỏi "queued" (chờ slot) | fix | S | B-091 | todo |
+| B-100 | Live board: bố cục theo thiết kế (cột coordinator, sơ đồ luồng, thẻ session gọn, swimlane rộng) | M10 | M | B-084…B-090 | done |
 
 ## 4. Chi tiết từng item
 
@@ -765,6 +766,16 @@ Kết quả: epic 3 phần chạy song song (B-091 đúng: `2/2 (+1 queued, 1 wa
 - **B-097** Timeline hiện thẻ split hai lần (lượt bị loại trông như hợp lệ); header ghi token "implementer" cho coordinator; dòng now không nhắc session xếp hàng.
 - **B-098** Sau sign-off, header ghi "3 sessions", banner mất "EPIC #n", chú thích mất `@coordinator`, trong khi session vẫn nhóm dưới "Epic #n". Giữ "epic #n (signed off) · n child sessions" khi còn session con của epic trên board.
 - **B-099** `slots 1/2 (+2 queued)` đếm cả session chờ phụ thuộc (stack/after) dù còn slot trống. Tách: "+n queued" chỉ cho session chờ slot, "n waiting on others" cho session chờ phụ thuộc (sidebar, board header).
+
+### B-100 — Live board: bố cục theo thiết kế (2026-12-03)
+
+B-084…B-090 đã có đủ **nội dung** của `docs/design/CrossSession.dc.html` nhưng chưa có **bố cục**: board vẫn là danh sách card dọc + cột phải. D-167.
+
+- Trang board rộng tối đa 1392 px. Desktop: **cột trái** coordinator (~300 px, dính khi cuộn; mỗi coordinator một khối, xếp chồng) gồm tiêu đề/epic, Split & order, now, số liệu, Needs you (Approve/Reject), Epic sign-off. **Bên phải là sơ đồ luồng**: hàng trên `@coordinator · proposal` (đề xuất mở mới nhất, hoặc "no open proposal") cạnh Decision inbox; Orchestrator ⇄ Jev nối bằng "asks / answers"; dải "dispatch to child sessions · n running · n queued · each in its own worktree"; các card session gọn xếp ngang (wrap), vẫn nhóm theo epic rồi "Other sessions"; hàng dưới "back to @coordinator · epic sign-off" cạnh Handoff outbox. Đường nối chỉ là CSS.
+- Card session gọn: #seq + tiêu đề, flow · agents, thanh bước (mỗi bước một ô màu), now, badge phụ thuộc, badge trạng thái, link "open". Bấm card (chuột/bàn phím, `aria-pressed`) để chọn; swimlane của session được chọn hiện **một lần**, rộng hết trang, dưới sơ đồ: "#n … · inside the session", chú thích next / running / done / fail / needs you, các chip bước. Mặc định chọn session đầu tiên cần bạn, rồi session đầu tiên đang chạy, rồi session đầu tiên.
+- Không có coordinator: không có cột trái, ô proposal, ô sign-off; sơ đồ vẫn hiện. Board trống: ô gọn, không có vùng trống lớn. Gate locks và Epic log rộng hết trang ở dưới. Banner to hơn, canh giữa, mỗi cụm một màu vai trò. Màn hẹp (≤ 960 px, điện thoại 390 px) xếp dọc, không cuộn ngang.
+- **B-098** gộp vào đây: server gửi `epic.ended` (`signed_off` khi có audit `epic_signed_off`, khác thì `ended`) cho session con khi coordinator đã kết thúc; header ghi "epic #n (signed off) · n child sessions", banner "EPIC #N (SIGNED OFF) · …", chú thích giữ `@coordinator`, nhóm "Epic #n (signed off): …", ô sign-off "#n signed off · n child sessions still on the board". Coordinator bị Stop/lỗi thì ghi "(ended)".
+- Logic: `web/lib/boardFlow.ts` (chọn session, dải dispatch, badge trạng thái, ô proposal/sign-off), `web/lib/boardLayout.ts` (`boardEpics`, `bannerParts`); test `web/lib/boardFlow.test.ts`, `web/lib/boardLayout.test.ts`, `server/boardCoordinators.test.ts`. Ảnh: `docs/evidence/` V1–V4, U1, U5.
 
 ## 5. Làm tiếp theo
 

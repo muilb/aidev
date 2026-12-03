@@ -261,3 +261,15 @@ describe('inspector selectors (B-017)', () => {
     expect(segs.filter((s) => s.kind === 'item').length).toBeGreaterThan(0);
   });
 });
+
+describe('stopped agent turn (real run, session #7)', () => {
+  it('a turn cut off by Stop is closed when the task finishes, and says it stopped before any output', () => {
+    const m = applyEvents(emptyTimeline, [
+      ev('agent_prompt', { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, prompt: 'p' }),
+      ev('task_finished', { state: 'STOPPED', reason: 'user_stop', iterations: 1 }),
+    ]);
+    const turn = m.sections.flatMap((x) => x.items).find((i) => i.kind === 'agent');
+    expect(turn).toMatchObject({ kind: 'agent', finished: true, interrupted: true, entries: [] });
+  });
+});
+

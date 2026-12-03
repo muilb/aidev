@@ -45,7 +45,7 @@ interface Base {
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
-  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
@@ -144,6 +144,16 @@ function addItem(model: TimelineModel, iteration: number, item: TimelineItem): T
 /** Replace the last item of a section. */
 function replaceLast(model: TimelineModel, iteration: number, item: TimelineItem): TimelineModel {
   const sections = model.sections.map((s) => (s.iteration === iteration ? { ...s, items: [...s.items.slice(0, -1), item] } : s));
+  return { ...model, sections };
+}
+
+/** The task ended: no agent turn is still running (a turn cut off by Stop or a failure never sends `done`). */
+function closeOpenAgents(model: TimelineModel): TimelineModel {
+  const sections = model.sections.map((s) =>
+    s.items.some((i) => i.kind === 'agent' && !i.finished)
+      ? { ...s, items: s.items.map((i) => (i.kind === 'agent' && !i.finished ? { ...i, finished: true, interrupted: true } : i)) }
+      : s,
+  );
   return { ...model, sections };
 }
 
@@ -268,7 +278,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         ...(d.previousEnd && typeof d.previousEnd === 'object' ? { previousEnd: d.previousEnd } : {}),
       });
     case 'task_finished':
-      return addItem(m, it, { ...base, kind: 'finished', state: d.state, reason: d.reason, detail: d.detail, iterations: d.iterations ?? 0, pr: m.pr });
+      return addItem(closeOpenAgents(m), it, { ...base, kind: 'finished', state: d.state, reason: d.reason, detail: d.detail, iterations: d.iterations ?? 0, pr: m.pr });
     default:
       return m;
   }

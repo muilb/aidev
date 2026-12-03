@@ -329,7 +329,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
               {item.entries.map((e, i) => (
                 <AgentEntryView key={i} e={e} worktree={worktree} />
               ))}
-              {item.entries.length === 0 && <div className="muted small">Waiting for output…</div>}
+              {item.entries.length === 0 && <div className="muted small">{item.interrupted ? 'Stopped before any output.' : 'Waiting for output…'}</div>}
             </div>
           </details>
           {item.prompt && !compact && (

@@ -115,8 +115,19 @@ export interface CoordinatorLoopHost {
   checkBudget(): void;
   /** One read-only agent turn; `changed` = files the turn changed (already discarded and audited). */
   turn(prompt: string, sessionId?: string): Promise<{ finalText: string; sessionId: string; changed: string[] }>;
-  /** Resolves once a child session changed state (debounced); rejects on stop. */
-  waitForChange(): Promise<void>;
+  /**
+   * Resolves once a child session changed state (debounced); rejects on stop. B-091 (D-164): the `maxParallel` slot is given
+   * back for the wait (`takeSlot` takes one for the next turn). D-164: `settled` (no slot taken) = a
+   * proposal decision left no proposal open and no child session unfinished, so there is nothing left to react to.
+   */
+  waitForChange(): Promise<'change' | 'settled'>;
+  /**
+   * B-091 (D-164): take a `maxParallel` slot for the next turn (no-op when held; ahead of queued tasks). `settled` = a decision
+   * meanwhile left nothing to react to: the slot is given back and no turn may run.
+   */
+  takeSlot(): Promise<'change' | 'settled'>;
+  /** B-092 (D-164): resolves once no proposal is open (slot given back meanwhile); child changes do not wake it; rejects on stop. */
+  waitForDecisions(): Promise<void>;
   record(body: OrchestratorEventBody, actor: Actor): void;
   /**
    * Throws (TaskEnd STOPPED) once the run was stopped or signed off (D-163). Called after every agent turn returns and
@@ -128,24 +139,48 @@ export interface CoordinatorLoopHost {
 }
 
 /**
- * The loop: turn 1 at once; after each turn wait (AWAITING_PLAN_APPROVAL, slot kept) for a child session to change state,
- * then the next turn, until `maxTurns` turns ran → STOPPED `coordinator_done`. An invalid reply is retried once in the same
- * session (as the review, SPEC §4); still invalid, or files changed → the turn ends without proposals (audited) and the loop
- * waits as after any turn.
+ * The loop: turn 1 at once; after each turn wait (AWAITING_PLAN_APPROVAL, no slot held: B-091) for a child session to change
+ * state, then the next turn. At `maxTurns` turns (B-092): with proposals still open the coordinator waits (no slot) until
+ * the user decided every one of them, then ends STOPPED `coordinator_done` — unless the cap was raised meanwhile, then it
+ * carries on. An invalid reply is retried once in the same session (as the review, SPEC §4); still invalid, or files changed
+ * → the turn ends without proposals (audited) and the loop waits as after any turn.
  */
 export async function runCoordinatorLoop(h: CoordinatorLoopHost): Promise<void> {
   for (let turn = 1; ; turn++) {
     if (turn > 1) {
       h.enter('AWAITING_PLAN_APPROVAL', turn - 1);
-      await h.waitForChange();
+      // D-164: the user decided the last open proposal while every session had ended: end like the natural end below.
+      if ((await h.waitForChange()) === 'settled') h.done(SETTLED_DETAIL);
+      // The cap may have been lowered (Settings) while it waited.
+      await settleAtCap(h, turn - 1);
+      // Every turn after the first runs on a slot taken right here, whichever wait came before (B-091).
+      if ((await h.takeSlot()) === 'settled') h.done(SETTLED_DETAIL);
     }
     h.checkBudget();
     const maxTurns = h.maxTurns();
     h.enter('PLANNING', turn);
     await coordinatorTurn(h, turn, maxTurns);
-    if (turn >= h.maxTurns()) h.done(`coordinator used its ${turn} turn(s)`);
+    await settleAtCap(h, turn);
     // Nothing left to react to: every child session ended and no proposal is waiting for the user.
-    if (h.allChildrenEnded() && !h.proposals().some((p) => p.status === 'open')) h.done('every session of the epic has ended');
+    if (h.allChildrenEnded() && !hasOpen(h)) h.done('every session of the epic has ended');
+  }
+}
+
+const SETTLED_DETAIL = 'no proposal is open and every session of the epic has ended';
+
+function hasOpen(h: CoordinatorLoopHost): boolean {
+  return h.proposals().some((p) => p.status === 'open');
+}
+
+/**
+ * B-092 (D-164): no further turn is allowed after `turn` → end once no proposal is open, waiting for the user's decisions
+ * first (child sessions finishing meanwhile change nothing). Returns only when the cap was raised above `turn` meanwhile.
+ */
+async function settleAtCap(h: CoordinatorLoopHost, turn: number): Promise<void> {
+  while (turn >= h.maxTurns()) {
+    if (!hasOpen(h)) h.done(`coordinator used its ${turn} turn(s)`);
+    h.enter('AWAITING_PLAN_APPROVAL', turn);
+    await h.waitForDecisions();
   }
 }
 

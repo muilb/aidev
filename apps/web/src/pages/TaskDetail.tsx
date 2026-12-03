@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { depLabel, queuedNote } from '../lib/board';
+import { coordinatorAtCap, depLabel, queuedNote } from '../lib/board';
 import { roundCap } from '../lib/sessions';
 import { coordinatorBadge, coordinatorEndNote, coordinatorTurnText, isCoordinator } from '../lib/coordinator';
 import { CoordinatorSessionPanel } from '../CoordinatorStrip';
@@ -196,7 +196,7 @@ export function TaskDetailPage() {
 
   const live = !isTerminal(t.state);
   const coordinator = isCoordinator(t);
-  const coordBadge = coordinator ? coordinatorBadge(t, boardCoord?.openProposals.length) : undefined;
+  const coordBadge = coordinator ? coordinatorBadge(t, boardCoord?.openProposals.length, boardCoord ? coordinatorAtCap(boardCoord) : false) : undefined;
   return (
     <section className="page" data-testid="task-detail" data-task-id={t.id}>
       <div className="page-head">

@@ -72,6 +72,15 @@ describe('coordinator card (B-086)', () => {
     expect(coordinatorNow(coord({ children: [child(12, 'PR_CREATED'), child(14, 'FAILED')] }))).toBe('every session ended: wraps up next turn');
   });
 
+  it('B-091 / B-092 (D-164): next turn waiting for a slot; turn cap reached with proposals left', () => {
+    expect(coordinatorNow(coord({ state: 'AWAITING_PLAN_APPROVAL', turn: 2, slot: 'requested', children: [child(12, 'IMPLEMENTING')] }))).toBe('turn 3 waits for a free slot');
+    expect(coordinatorNow(coord({ state: 'AWAITING_PLAN_APPROVAL', turn: 2, slot: 'released', children: [child(12, 'IMPLEMENTING')] }))).toBe('waiting for #12');
+    const open = [{ id: 1, kind: 'brief', payload: {} }];
+    expect(coordinatorNow(coord({ state: 'AWAITING_PLAN_APPROVAL', turn: 5, maxTurns: 5, openProposals: open }))).toBe('turn cap reached: decide the remaining proposal');
+    expect(coordinatorNow(coord({ state: 'AWAITING_PLAN_APPROVAL', turn: 5, maxTurns: 5, openProposals: [...open, { id: 2, kind: 'split', payload: {} }] }))).toBe('turn cap reached: decide the remaining 2 proposals');
+    expect(coordinatorNow(coord({ state: 'AWAITING_PLAN_APPROVAL', turn: 4, maxTurns: 5, openProposals: open }))).toBe('1 proposal waits for you');
+  });
+
   it('explains the sign-off and maps its errors (D-162)', () => {
     expect(signoffConfirmText(coord())).toBe('Sign off epic #20? The coordinator stops for good. No proposal is open.');
     expect(signoffConfirmText(coord({ openProposals: [{ id: 1, kind: 'brief', payload: {} }], children: [child(1, 'IMPLEMENTING'), child(2, 'PR_CREATED')] }))).toBe(

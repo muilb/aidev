@@ -17,7 +17,7 @@ import type { GateResult } from './types.js';
 
 export const INTEGRITY_GATE = 'integrity';
 /** Recorded as the scriptHash of the built-in gate; bump when the rules change. */
-export const INTEGRITY_VERSION = 'builtin:integrity@2';
+export const INTEGRITY_VERSION = 'builtin:integrity@3';
 
 // ------------------------------------------------------------------ languages
 
@@ -206,10 +206,40 @@ function countMatches(text: string, patterns: RegExp[] | undefined): number {
   return n;
 }
 
+const RUNNER_MODULE = String.raw`['"](?:node:test|tap)['"]`;
+const RUNNER_IMPORT = new RegExp(String.raw`\bfrom\s*${RUNNER_MODULE}|\brequire\s*\(\s*${RUNNER_MODULE}\s*\)|\bimport\s*${RUNNER_MODULE}|\bimport\s*\(\s*${RUNNER_MODULE}\s*\)`);
+/** `const t = require('node:test')` / `import t from 'tap'` / `import * as t from 'node:test'` / `const t = await import('tap')`. */
+const RUNNER_BINDING = new RegExp(
+  String.raw`(?:\b(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*${RUNNER_MODULE}|\bimport\s+(?:\*\s+as\s+)?(\w+)\s*(?:,\s*\{[^}]*\}\s*)?from\s*${RUNNER_MODULE})`,
+  'g',
+);
+/** Callback parameter of a test/suite call: `test('x', async (t) => …)`, `t.test('x', {…}, function (t) {…})`, `it('x', t => …)`. */
+const TEST_CALLBACK_PARAM =
+  /(?<![\w$])(?:test|it|describe|suite)(?:\s*\.\s*\w+)*\s*\(\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`]*`)\s*,\s*(?:\{[^{}]*\}\s*,\s*)?(?:async\s*)?(?:function\s*\w*\s*\(\s*(\w+)|\(\s*(\w+)|(\w+)\s*=>)/g;
+
+/**
+ * node:test / tap subtests: `t.test('name', …)`. Only in files that import/require `node:test` or `tap`
+ * (ESM, CJS, dynamic import), and only when the receiver is the imported binding or a parameter of a
+ * test callback (`async (t) => { await t.test(…) }`). `re.test(x)` / `/re/.test(x)` therefore never count,
+ * and files without such an import are not affected.
+ */
+function countRunnerSubtests(stripped: string): number {
+  if (!RUNNER_IMPORT.test(stripped)) return 0;
+  const receivers = new Set<string>();
+  for (const m of stripped.matchAll(RUNNER_BINDING)) receivers.add((m[1] ?? m[2])!);
+  for (const m of stripped.matchAll(TEST_CALLBACK_PARAM)) receivers.add((m[1] ?? m[2] ?? m[3])!);
+  // `test.test(` / `it.test(` are already matched by the bare-call pattern.
+  for (const bare of ['test', 'it', 'describe', 'suite', 'specify']) receivers.delete(bare);
+  if (receivers.size === 0) return 0;
+  const names = [...receivers].map((r) => r.replace(/\$/g, '\\$')).join('|');
+  return stripped.match(new RegExp(String.raw`(?<![\w.$])(?:${names})\s*\.\s*test(?:\s*\.\s*\w+)*\s*[(`+'`'+String.raw`]`, 'g'))?.length ?? 0;
+}
+
 /** Number of tests in a source file (comments stripped). Defaults to JS/TS rules. */
 export function countTests(source: string, lang: TestLanguage = 'js'): number {
   const p = PATTERNS[lang];
-  return countMatches(stripComments(source, lang), p.tests) + countMatches(source, p.rawTests);
+  const stripped = stripComments(source, lang);
+  return countMatches(stripped, p.tests) + countMatches(source, p.rawTests) + (lang === 'js' ? countRunnerSubtests(stripped) : 0);
 }
 
 /** Number of skip / only / disabled markers in a source file (comments stripped). */

@@ -12,6 +12,7 @@ describe('coordinator session (B-083)', () => {
     const waiting = { state: 'AWAITING_PLAN_APPROVAL', endReason: null };
     expect(coordinatorBadge(waiting, 2)).toEqual({ label: '2 proposals to review', needsYou: true });
     expect(coordinatorBadge(waiting, 1)).toEqual({ label: '1 proposal to review', needsYou: true });
+    expect(coordinatorBadge(waiting, 2, true)).toEqual({ label: 'Turn cap reached: 2 proposals to review', needsYou: true }); // B-092
     expect(coordinatorBadge(waiting, 0)).toEqual({ label: 'Waiting for its sessions', needsYou: false });
     expect(coordinatorBadge(waiting, undefined)).toEqual({ label: 'Waiting', needsYou: false });
     expect(coordinatorBadge({ state: 'PLANNING', endReason: null }, 3).label).toBe('Coordinator turn running');

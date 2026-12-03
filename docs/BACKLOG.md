@@ -129,6 +129,10 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-088 | Live board: panel Orchestrator / Jev | M10 | S | B-071 | done |
 | B-089 | Live board: Handoff outbox | M10 | S | B-060 | done |
 | B-090 | Live board: epic log nhóm theo epic | M10 | S | B-061 | done |
+| B-091 | Coordinator không giữ slot khi đang chờ session con | fix | M | B-064a | done |
+| B-092 | Coordinator chạm trần lượt: chờ duyệt đề xuất của lượt cuối rồi mới kết thúc | fix | S | B-086 | done |
+| B-093 | Gate `integrity` đếm test `t.test(` (node:test, tap) | fix | S | — | done |
+| B-094 | Mobile: nav tự cuộn tới mục đang chọn | fix | S | B-076 | done |
 
 ## 4. Chi tiết từng item
 
@@ -740,6 +744,13 @@ Thiết kế: `docs/design/CrossSession.dc.html` (bản lưu của artifact thi�
 - **B-089** Handoff outbox: handoff đang chờ duyệt và đã gửi gần đây (from → to, finding).
 - **B-090** Harness log gom theo epic (coordinator) và "khác", kiểu tail -f.
 
+### B-091 … B-094 — Gói sửa sau lần chạy thật (2026-12-03)
+
+- **B-091** D-154 để coordinator chiếm một slot `maxParallel` suốt đời; với `maxParallel=2` chỉ một session con chạy được. Sửa: coordinator chỉ giữ slot khi đang chạy một lượt (PLANNING); lúc chờ (AWAITING_PLAN_APPROVAL, không lượt nào chạy) nhả slot, xếp hàng lại khi cần chạy lượt kế. Bỏ/sửa giới hạn `maxParallel − 1` nếu không còn cần.
+- **B-092** D-163 từ chối mọi đề xuất mở khi coordinator kết thúc, nên đề xuất của lượt cuối (trần lượt) mất. Sửa: chạm trần lượt mà còn đề xuất mở → không kết thúc, chờ người dùng duyệt/từ chối; hết đề xuất mở (và không chạy thêm lượt) mới kết thúc `coordinator_done`. Sign-off/Stop vẫn từ chối ngay.
+- **B-093** `integrity` không đếm `t.test(` → xóa subtest node:test/tap không bị bắt (repo `calc`). Đếm `t.test(` khi file import `node:test` hoặc `tap`; không nhầm `re.test(`.
+- **B-094** Mục nav đang chọn nằm ngoài vùng nhìn ở 390 px (evidence mục 11, U3, U4): `scrollIntoView({ inline: 'center', block: 'nearest' })` cho mục active.
+
 ## 5. Làm tiếp theo
 
 Năm item đầu, theo thứ tự. Sau B-004 người dùng đã đổi được model và có nút hành động khi gặp lỗi model.
@@ -810,7 +821,4 @@ Mỗi mục cần một quyết định (D mới) trước hoặc trong item đ�
 | **Template session ("Save as template")** | "New session with same settings" (B-004) và Fork (B-023) đã che phần lớn nhu cầu. | Khi người dùng lặp lại cùng cấu hình ≥ 3 lần. |
 | **`retry_on_flaky` tự gợi ý, xu hướng `metrics`** | Cần dữ liệu từ B-046 trước. | Sau B-047 có dữ liệu thật. |
 | **B-059b — tự phát hiện base của task stack đã tiến** (event `base_advanced`, cross_events) | Theo D-137 task được stack lên chỉ bắt đầu sau khi A PR_CREATED, và A không chạy tiếp; chỉ commit ngoài aidev trên `aidev/<A>` mới làm base tiến, mà D-150 cố ý không tin ref đó. Nút sync tay đã đủ. | Khi aidev theo dõi PR (merge/close) hoặc cho phép resume task PR_CREATED. |
-| **Mobile: nav tự cuộn tới mục đang chọn** (`docs/evidence/README.md` mục 11, ảnh U3, U4) | Lỗi nhẹ; người dùng vẫn cuộn tay được. | Khi dùng aidev trên mobile thật hoặc khi sửa tiếp UI mobile. Sửa: `scrollIntoView({ inline: 'center', block: 'nearest' })` cho mục active trong `Sidebar.tsx`. |
-| **`integrity` đếm test dạng `t.test(` (node:test subtest, tap)** | Regex JS cố ý bỏ `x.test(` để không nhầm `re.test(`; repo viết `const t = require('node:test'); t.test(...)` thì đếm 0 → không bắt được việc xóa test. Phát hiện khi chạy thật trên Windows (2026-12-03, repo sandbox `calc`). | Khi gặp project thật dùng kiểu này; cách sửa gợi ý: đếm `t.test(` khi file có `require('node:test')`/`from 'node:test'` hoặc `tap`. |
-| **Coordinator chiếm 1 slot suốt lúc chờ session con** | `maxParallel=2` → chỉ 1 session con chạy được mỗi lúc (D-154 cố ý, để không chiếm hết slot). | Khi coordinator tách nhiều session độc lập; cân nhắc không giữ slot khi đang "waiting for its sessions". Tạm thời: đặt `maxParallel=3`. |
 | **Chụp lại `docs/evidence/`** | UI đổi liên tục trong M2–M3. | Cuối M3 (một phiên riêng, theo D-14). |

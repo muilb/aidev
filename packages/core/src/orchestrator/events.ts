@@ -228,9 +228,13 @@ export type OrchestratorListener = (event: OrchestratorEvent) => void;
 
 /** Scheduler occupancy (B-026): running tasks, the `maxParallel` limit, tasks waiting in the queue. */
 export interface SlotsView {
+  /** Runs holding a slot; a coordinator only while one of its turns runs (B-091, D-164). */
   running: number;
   max: number;
+  /** Tasks waiting in the queue, plus coordinators waiting for a slot for their next turn. */
   queued: number;
+  /** B-091: coordinators between two turns (waiting for their sessions or your decisions): they hold no slot. */
+  waiting: number;
 }
 
 /**

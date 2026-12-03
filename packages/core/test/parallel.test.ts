@@ -210,7 +210,7 @@ describe('integration: parallel sessions (B-028, D-124)', () => {
     const env = setup(`gates:\n  quick: [{ name: sync, run: "node gates/barrier.mjs 4", timeout: 40 }]\n`, { maxParallel: 4, maxPerProject: 2 });
     const created = [0, 0, 1, 1].map((p, i) => env.orchestrator.createTask({ projectId: env.repos[p]!.project.id, description: `s${i}` }));
     // All four are admitted at once.
-    expect(env.orchestrator.slots()).toEqual({ running: 4, max: 4, queued: 0 });
+    expect(env.orchestrator.slots()).toEqual({ running: 4, max: 4, queued: 0, waiting: 0 });
     await env.orchestrator.whenIdle();
 
     // The barrier (N=4) only opens when all four gates run simultaneously; also check the measured overlap.
@@ -292,7 +292,7 @@ describe('integration: parallel sessions (B-028, D-124)', () => {
     const b = env.orchestrator.createTask({ projectId: env.repos[1]!.project.id, description: 'b' });
     await waitFor(() => heldCount(env) === 2);
     // a1 and b run; a2 is queued even though maxParallel has room.
-    expect(env.orchestrator.slots()).toEqual({ running: 2, max: 4, queued: 1 });
+    expect(env.orchestrator.slots()).toEqual({ running: 2, max: 4, queued: 1, waiting: 0 });
     expect(env.tasks.get(a2.id)!.state).toBe('CREATED');
     expect(env.tasks.get(a1.id)!.state).toBe('G1');
     expect(env.tasks.get(b.id)!.state).toBe('G1');

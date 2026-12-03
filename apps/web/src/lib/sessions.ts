@@ -19,6 +19,8 @@ export interface Slots {
   running: number;
   max: number;
   queued: number;
+  /** B-091 (D-164; absent from an older server): coordinators between two turns, holding no slot. */
+  waiting?: number;
 }
 
 /** First line of the description, shortened. */
@@ -42,7 +44,8 @@ export function sessionDotTone(t: Pick<SessionLike, 'state' | 'pendingApproval' 
 /** "1/2 (+3 queued)": the figures only; the label is rendered by the component. */
 export function slotsText(s: Slots | undefined): string {
   if (!s) return '–/–';
-  return `${s.running}/${s.max}${s.queued > 0 ? ` (+${s.queued} queued)` : ''}`;
+  const extra = [...(s.queued > 0 ? [`+${s.queued} queued`] : []), ...(s.waiting ? [`${s.waiting} waiting`] : [])];
+  return `${s.running}/${s.max}${extra.length ? ` (${extra.join(', ')})` : ''}`;
 }
 
 /** True when every slot is taken. */
@@ -50,11 +53,12 @@ export const slotsFull = (s: Slots | undefined): boolean => !!s && s.max > 0 && 
 
 /** Applies a `slots_changed` SSE payload (D-124); anything else keeps the previous value. */
 export function applySlotsEvent(prev: Slots | undefined, ev: unknown): Slots | undefined {
-  const e = ev as { type?: unknown; running?: unknown; max?: unknown; queued?: unknown } | null;
+  const e = ev as { type?: unknown; running?: unknown; max?: unknown; queued?: unknown; waiting?: unknown } | null;
   if (!e || e.type !== 'slots_changed') return prev;
-  const { running, max, queued } = e;
+  const { running, max, queued, waiting } = e;
   if (![running, max, queued].every((n) => typeof n === 'number' && Number.isFinite(n))) return prev;
-  return { running: running as number, max: max as number, queued: queued as number };
+  const w = typeof waiting === 'number' && Number.isFinite(waiting) ? { waiting } : {};
+  return { running: running as number, max: max as number, queued: queued as number, ...w };
 }
 
 /* ---- B-030: "Needs you", filters, pipeline mini ---- */

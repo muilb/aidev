@@ -303,6 +303,11 @@ export interface BoardCoordinator {
   openProposals: BoardProposal[];
   /** B-086 (absent from an older server): waiting in the queue for a slot. */
   queued?: boolean;
+  /**
+   * B-091 (D-164; absent from an older server or when not running): `held` = a turn runs and holds a parallel slot,
+   * `released` = waiting between turns (no slot), `requested` = its next turn waits for a free slot.
+   */
+  slot?: 'held' | 'released' | 'requested';
   /** B-086: tokens used by the epic (coordinator + children). */
   tokensUsed?: number;
   /** B-086: parts of every approved split, in creation order. */
@@ -409,11 +414,21 @@ export function turnText(c: Pick<BoardCoordinator, 'turn' | 'maxTurns'>): string
 }
 
 /** What a coordinator is doing now (D-154: PLANNING = a turn is running, AWAITING_PLAN_APPROVAL = waiting for you or its sessions). */
-export function coordinatorStatus(c: Pick<BoardCoordinator, 'state' | 'endReason' | 'openProposals'>): string {
+export function coordinatorStatus(c: Pick<BoardCoordinator, 'state' | 'endReason' | 'openProposals'> & Partial<Pick<BoardCoordinator, 'turn' | 'maxTurns' | 'slot'>>): string {
   if (c.endReason === 'coordinator_done') return 'done';
   if (c.state === 'STOPPED' || c.state === 'FAILED') return c.endReason ? `stopped (${c.endReason.replace(/_/g, ' ')})` : 'stopped';
   if (c.state === 'PLANNING') return 'thinking';
-  return c.openProposals.length > 0 ? 'waiting for your decision' : 'waiting for its sessions';
+  if (c.openProposals.length > 0) return coordinatorAtCap(c) ? 'turn cap reached: waiting for your decision' : 'waiting for your decision';
+  if (c.slot === 'requested') return 'waiting for a free slot';
+  return 'waiting for its sessions';
+}
+
+/**
+ * B-092 (D-164): the coordinator used its last turn and now only waits for you to decide its open proposals; it ends once
+ * none is open (its sessions finishing meanwhile start no turn).
+ */
+export function coordinatorAtCap(c: Pick<BoardCoordinator, 'state'> & Partial<Pick<BoardCoordinator, 'turn' | 'maxTurns'>>): boolean {
+  return c.state === 'AWAITING_PLAN_APPROVAL' && !!c.maxTurns && c.maxTurns > 0 && (c.turn ?? 0) >= c.maxTurns;
 }
 
 /** Dependency label of a child session: "after #3", "stacked on #3, after #5" or ''. */
@@ -475,7 +490,6 @@ export function describeProposalError(err: unknown): string {
 
 const COORDINATOR_CREATE_ERRORS: Record<string, string> = {
   coordinator_disabled: 'The coordinator is turned off. Turn on "Allow coordinator sessions" in Settings first.',
-  coordinator_slots: 'No slot is free for another coordinator: coordinators must leave at least one slot for their sessions. Raise maxParallel or stop a coordinator.',
 };
 
 /** Message of a failed coordinator create (409); null when the error is not a coordinator one. */

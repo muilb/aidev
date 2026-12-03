@@ -522,3 +522,26 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .swim-cell.is-next { outline: 2px dashed var(--border); outline-offset: -2px; }
 .swim-foot { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
 .board-swim > summary { cursor: pointer; font-size: 0.85rem; color: var(--muted); }
+
+/* coordinator card (B-086) */
+.coord-cards { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.coord-card { border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.coord-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.coord-title { display: flex; flex-direction: column; gap: 2px; margin-right: auto; color: var(--text); text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
+.coord-kicker { color: var(--accent); font-weight: 700; font-size: 0.8rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.coord-section { display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.coord-heading { font-weight: 700; font-size: 0.9rem; }
+.coord-heading-wait { color: var(--wait); }
+.coord-label { color: var(--muted); font-size: 0.75rem; }
+.coord-now { color: var(--accent); overflow-wrap: anywhere; }
+.coord-split { margin: 0; padding-left: 18px; color: var(--muted); line-height: 1.6; }
+.coord-stats { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; border-top: 1px dashed var(--border); padding-top: 8px; }
+.coord-stats dt { color: var(--muted); }
+.coord-stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.coord-children { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.coord-proposals { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.coord-proposals .board-event { border-color: color-mix(in srgb, var(--wait) 45%, var(--border)); }
+.coord-signoff { margin-top: auto; }
+.coord-signoff > .btn { align-self: flex-start; }
+.coord-confirm { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.coord-confirm p { margin: 0; }

@@ -1,4 +1,4 @@
-import { DependencyError, ProposalError, type Proposal } from '@aidev/core';
+import { DependencyError, EpicSignoffError, ProposalError, type Proposal } from '@aidev/core';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -38,6 +38,11 @@ function proposalId(raw: string): number {
  * Errors `{error, code}`: 404 not_found; 409 not_open (already decided), unsupported (`handoff`, B-060),
  * and the DependencyError codes of a depends_on/stack that cannot apply (stack_started, already_finished...);
  * 400 invalid_payload (the proposal is marked `failed`), cycle, bad body.
+ *
+ * B-086 (D-162): `POST /api/coordinators/:id/signoff` → `{task, openRejected, children}`: rejects every open proposal
+ * ("epic signed off"), audits `epic_signed_off`, stops the coordinator `coordinator_done` ("signed off by user"; a running one
+ * ends asynchronously, `task` is the row at reply time). Child sessions keep running. 404 not_found; 400 not_coordinator;
+ * 409 terminal (already ended).
  */
 export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { orchestrator } = ctx;
@@ -59,5 +64,16 @@ export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): v
     const r = RejectBody.safeParse(req.body ?? {});
     if (!r.success) throw httpError(400, r.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
     return out(call(() => orchestrator.rejectProposal(proposalId(req.params.id), r.data.reason)));
+  });
+
+  app.post<{ Params: { id: string } }>('/api/coordinators/:id/signoff', async (req) => {
+    let r;
+    try {
+      r = orchestrator.signOffEpic(req.params.id);
+    } catch (e) {
+      if (e instanceof EpicSignoffError) throw httpError(e.code === 'not_found' ? 404 : e.code === 'not_coordinator' ? 400 : 409, e.message, { code: e.code });
+      throw e;
+    }
+    return { task: ctx.tasks.get(req.params.id), ...r };
   });
 }

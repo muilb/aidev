@@ -1,4 +1,4 @@
-import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, type Task } from '@aidev/core';
+import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedBy, type Proposal, type Task } from '@aidev/core';
 import type { AppContext } from './app.js';
 import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
@@ -134,6 +134,48 @@ export interface BoardCoordinator {
   maxTurns: number;
   children: { taskId: string; seq: number; state: string; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
   openProposals: { id: number; kind: string; payload: unknown; rationale?: string }[];
+  /** B-086: waiting in the queue for a slot (not started yet). */
+  queued: boolean;
+  /** B-086: tokens used by the epic: the coordinator's agent turns plus every child session's (`tokensUsedBy`, D-143). */
+  tokensUsed: number;
+  /** B-086: the parts of every approved `split`, in the order they were created (dependencies first), with the session each became. */
+  split: BoardSplitPart[];
+}
+
+/** B-086: one part of an approved coordinator `split` (keys are the coordinator's; `seq` null when the session is gone). */
+export interface BoardSplitPart {
+  key: string;
+  description: string;
+  taskId: string | null;
+  seq: number | null;
+  /** Keys of the parts this one starts after (`stackOn` excluded). */
+  after: string[];
+  stackOn: string | null;
+}
+
+/** B-086: the parts of the approved `split` proposals of a coordinator, oldest proposal first, each in creation order. */
+export function splitPartsOf(proposals: readonly Pick<Proposal, 'kind' | 'status' | 'payload' | 'decision'>[], seqOf: (taskId: string) => number | null): BoardSplitPart[] {
+  const out: BoardSplitPart[] = [];
+  for (const p of proposals) {
+    if (p.kind !== 'split' || p.status !== 'approved') continue;
+    const raw = (p.payload as { tasks?: unknown } | null)?.tasks;
+    if (!Array.isArray(raw)) continue;
+    const parts = raw.filter((t): t is { key: string; description?: unknown; dependsOn?: string[]; stackOn?: string } => typeof (t as { key?: unknown } | null)?.key === 'string');
+    const keys = ((p.decision as { keys?: Record<string, unknown> } | null)?.keys ?? {}) as Record<string, unknown>;
+    for (const t of splitOrder(parts) ?? parts) {
+      const taskId = typeof keys[t.key] === 'string' ? (keys[t.key] as string) : null;
+      const stackOn = typeof t.stackOn === 'string' ? t.stackOn : null;
+      out.push({
+        key: t.key,
+        description: typeof t.description === 'string' ? t.description : '',
+        taskId,
+        seq: taskId ? seqOf(taskId) : null,
+        after: (Array.isArray(t.dependsOn) ? t.dependsOn.filter((d): d is string => typeof d === 'string') : []).filter((d) => d !== stackOn),
+        stackOn,
+      });
+    }
+  }
+  return out;
 }
 
 export interface Board {
@@ -260,12 +302,15 @@ export function rationalesOf(audit: { type: string; payload: unknown }[]): Map<n
 function buildCoordinators(ctx: AppContext, projectId: string | undefined): BoardCoordinator[] {
   const { orchestrator, tasks } = ctx;
   const maxTurns = ctx.settings.get().coordinatorMaxTurns;
+  const queued = new Set(orchestrator.queuedTaskIds());
   return tasks
     .list({ projectId })
     .filter((t) => t.kind === 'coordinator' && !isTerminalState(t.state))
     .sort((a, b) => a.seq - b.seq)
     .map((t) => {
       const rationales = rationalesOf(ctx.audit.list({ taskId: t.id, limit: 1_000_000 }));
+      const children = orchestrator.children(t.id).sort((a, b) => a.seq - b.seq);
+      const proposals = ctx.deps.proposals?.list({ coordinatorTaskId: t.id }) ?? [];
       return {
         taskId: t.id,
         seq: t.seq,
@@ -275,11 +320,11 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         endReason: t.endReason ?? null,
         turn: t.iteration,
         maxTurns,
-        children: orchestrator
-          .children(t.id)
-          .sort((a, b) => a.seq - b.seq)
-          .map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
-        openProposals: (ctx.deps.proposals?.list({ coordinatorTaskId: t.id, status: ['open'] }) ?? []).map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
+        children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
+        openProposals: proposals.filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
+        queued: queued.has(t.id),
+        tokensUsed: [t, ...children].reduce((n, k) => n + tokensUsedBy(ctx.audit, k.id), 0),
+        split: splitPartsOf(proposals, (id) => tasks.get(id)?.seq ?? null),
       };
     });
 }

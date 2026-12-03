@@ -1,4 +1,4 @@
-import { proposalSummary, proposalTitle } from './board';
+import { childCounts, isChildRunning, proposalSummary, proposalTitle, type BoardCoordinator } from './board';
 
 /*
  * B-083: the session page of a `kind: coordinator` task (D-154, D-155). A coordinator runs no flow: PLANNING = a turn
@@ -44,6 +44,25 @@ export function coordinatorEndNote(t: { state: string; endReason: string | null;
   if (t.endReason !== 'coordinator_done') return null;
   const detail = (t.endDetail ?? '').trim().replace(/\.$/, '');
   return `Coordinator done${detail ? `: ${detail}` : ''}.`;
+}
+
+/**
+ * B-086: the live "now" line of a coordinator card: what it is doing right now (D-154: PLANNING = a turn is running,
+ * AWAITING_PLAN_APPROVAL = waiting for your decision or for its sessions).
+ */
+export function coordinatorNow(c: Pick<BoardCoordinator, 'state' | 'turn' | 'maxTurns' | 'queued' | 'children' | 'openProposals'>): string {
+  const n = c.openProposals.length;
+  const k = childCounts(c.children);
+  if (c.queued || c.state === 'CREATED') return 'queued: waiting for a free slot';
+  if (c.state === 'PLANNING') {
+    const turn = `turn ${coordinatorTurnText(c.turn, c.maxTurns)}`;
+    return k.total === 0 ? `${turn}: reading the epic` : `${turn}: reading ${k.total === 1 ? '1 session' : `${k.total} sessions`}`;
+  }
+  if (n > 0) return n === 1 ? '1 proposal waits for you' : `${n} proposals wait for you`;
+  if (k.total === 0) return 'waiting: no session yet';
+  if (k.running + k.waiting === 0) return 'every session ended: wraps up next turn';
+  const running = c.children.filter((x) => isChildRunning(x.state)).map((x) => `#${x.seq}`);
+  return running.length > 0 ? `waiting for ${running.join(' ')}` : `waiting: ${k.waiting === 1 ? '1 session' : `${k.waiting} sessions`} not started yet`;
 }
 
 /** "Turn 2 / 5"; the cap only when known. */

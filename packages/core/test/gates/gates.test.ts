@@ -270,6 +270,16 @@ describe('integrity gate', () => {
     expect(res!.findings[0]).toMatchObject({ file: 'test/math.test.ts', message: 'Test count in test/math.test.ts decreased from 3 to 2.' });
   });
 
+  it('catches a deleted node:test `t.test(` subtest (B-093)', async () => {
+    const src = "const t = require('node:test');\nt.test('a', () => {});\nt.test('b', () => {});\n";
+    const r = repo({ ...BASE_FILES, 'test/calc.test.js': src });
+    const s = await session(r);
+    r.write('test/calc.test.js', "const t = require('node:test');\nt.test('a', () => {});\n");
+    const [res] = await s.run('g1', stageInput(r));
+    expect(res!.status).toBe('fail');
+    expect(res!.findings[0]).toMatchObject({ file: 'test/calc.test.js', message: 'Test count in test/calc.test.js decreased from 2 to 1.' });
+  });
+
   it('catches a newly added skip / only', async () => {
     const r = repo(BASE_FILES);
     const s = await session(r);
@@ -309,6 +319,24 @@ describe('integrity gate', () => {
     expect(messages).toContain('Lint/test config file vitest.config.ts was modified.');
     expect(messages).toContain('Lint/test config file .eslintrc.json was added.');
     expect(messages.some((m) => m.includes('.aidev/gates/check.mjs'))).toBe(true);
+  });
+
+  it('counts node:test / tap `t.test(` subtests only in files importing the runner (B-093)', () => {
+    const cjs = "const t = require('node:test');\nt.test('a', () => {});\nt.test('b', () => {});\n";
+    expect(countTests(cjs)).toBe(2);
+    const esm = "import test from 'node:test';\ntest('top', async (t) => {\n  await t.test('s1', () => {});\n  await t.test('s2', () => {});\n});\n";
+    expect(countTests(esm)).toBe(3);
+    const ns = "import * as nt from 'node:test';\nnt.test('a', () => {});\n";
+    expect(countTests(ns)).toBe(1);
+    const tap = "const t = require('tap');\nt.test('a', (t) => { t.test('inner', (t) => t.end()); t.end(); });\n";
+    expect(countTests(tap)).toBe(2);
+    expect(countTests("// t.test('x')\nconst t = require('node:test');\nt.test('a', () => {});")).toBe(1);
+    // regex `.test(` never counts, with or without the runner import
+    const re = "const re = /a/;\nit('x', () => { expect(re.test('a')).toBe(true); expect(/b/.test('b')).toBe(true); });\n";
+    expect(countTests(re)).toBe(1);
+    expect(countTests("const t = /a/; t.test('a'); re.test('b');")).toBe(0);
+    expect(countTests("import test from 'node:test';\nconst re = /a/;\ntest('x', () => { re.test('a'); });")).toBe(1);
+    expect(countTests("const t = /a/;\nt.test('a');")).toBe(0);
   });
 
   it('heuristics', () => {

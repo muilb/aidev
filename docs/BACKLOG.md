@@ -122,6 +122,13 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-081 | Web: số trên tab Review đếm đúng | fix | S | — | done |
 | B-082 | Resume: đếm vòng / `max_iterations` sau resume ("Round 3 / 2") | fix | S | — | done |
 | B-083 | Web: chi tiết session coordinator (badge, nút, JSON thô) | fix | S | B-064b | done |
+| B-084 | Live board: header tóm tắt epic, banner, chú thích agent | M10 | S | B-062 | todo |
+| B-085 | Live board: swimlane mở sẵn theo agent, cột Running now, card session có agent/now/phụ thuộc | M10 | M | B-071 | todo |
+| B-086 | Live board: card coordinator đầy đủ + Epic sign-off | M10 | M | B-064b | todo |
+| B-087 | Live board: Decision inbox (pending, nguồn, auto-rules) | M10 | S | B-062 | todo |
+| B-088 | Live board: panel Orchestrator / Jev | M10 | S | B-071 | todo |
+| B-089 | Live board: Handoff outbox | M10 | S | B-060 | todo |
+| B-090 | Live board: epic log nhóm theo epic | M10 | S | B-061 | todo |
 
 ## 4. Chi tiết từng item
 
@@ -720,6 +727,18 @@ Nguồn: mục "Vấn đề quan sát được" trong [evidence/README.md](evide
 - **B-081** A6, R4: tab "Review 0" dù có review — xác định đếm gì, đếm cho đúng.
 - **B-082** L4: sau Resume hiện "Round 3 / 2", "max_iterations=3 reached" dù session đặt 2 — xác định cách đếm đúng theo D-103/D-114/D-115 (resume) và hiển thị nhất quán.
 - **B-083** S2: session coordinator hiện badge "Awaiting plan approval" + Stop nhưng không có Approve; nội dung JSON thô.
+
+### B-084 … B-090 — Live board theo thiết kế (2026-12-03)
+
+Thiết kế: `docs/design/CrossSession.dc.html` (bản lưu của artifact thiết kế), B-062, B-071, HARNESS-UI-PLAN §4c. Board hiện tại là danh sách session phẳng; thiết kế xoay quanh epic do coordinator điều phối.
+
+- **B-084** Header "project · epic · n child sessions · slots"; banner "COORDINATOR PROPOSES · HARNESS ENFORCES · YOU APPROVE"; chú thích màu agent.
+- **B-085** Swimlane của mỗi session mở sẵn (không gập trong `<details>`): một hàng mỗi agent + `orchestrator` + `jev`, cột Running now, dòng handoff mới nhất. Card session ghi flow · agents · đang làm gì (now) · phụ thuộc.
+- **B-086** Card coordinator: Split & order, dòng now, con xong/đang chạy/tổng, token đã dùng, khối Needs you (đề xuất mở, Approve/Reject ngay trên card), nút **Epic sign-off** (D-162).
+- **B-087** Decision inbox tách khỏi danh sách sự kiện: "pending n", nhãn nguồn HARNESS DETECTED / HARNESS RULE / COORDINATOR, dòng "auto-rules: rebase · lock" (harness tự xử lý, không hỏi).
+- **B-088** Panel ORCHESTRATOR (gate chạy, approval, PR) và JEV (số lần gọi, fallback, p50 độ tin cậy, ngưỡng 0.8) từ audit.
+- **B-089** Handoff outbox: handoff đang chờ duyệt và đã gửi gần đây (from → to, finding).
+- **B-090** Harness log gom theo epic (coordinator) và "khác", kiểu tail -f.
 
 ## 5. Làm tiếp theo
 

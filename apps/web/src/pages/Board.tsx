@@ -33,6 +33,11 @@ export function BoardPage() {
   const ordered = orderedSessions(groups);
   const selectedId = resolveSelectedId(ordered, picked);
   const selected = ordered.find((s) => s.taskId === selectedId);
+  // Forget a pick once its session left the board, so it does not take over again if that session comes back.
+  const pickedGone = picked !== null && b !== undefined && !ordered.some((s) => s.taskId === picked);
+  useEffect(() => {
+    if (pickedGone) setPicked(null);
+  }, [pickedGone]);
   return (
     <Page title="Live board">
       <ErrorNote error={board.error} />

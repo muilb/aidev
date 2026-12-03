@@ -791,4 +791,5 @@ Mỗi mục cần một quyết định (D mới) trước hoặc trong item đ�
 | **Template session ("Save as template")** | "New session with same settings" (B-004) và Fork (B-023) đã che phần lớn nhu cầu. | Khi người dùng lặp lại cùng cấu hình ≥ 3 lần. |
 | **`retry_on_flaky` tự gợi ý, xu hướng `metrics`** | Cần dữ liệu từ B-046 trước. | Sau B-047 có dữ liệu thật. |
 | **B-059b — tự phát hiện base của task stack đã tiến** (event `base_advanced`, cross_events) | Theo D-137 task được stack lên chỉ bắt đầu sau khi A PR_CREATED, và A không chạy tiếp; chỉ commit ngoài aidev trên `aidev/<A>` mới làm base tiến, mà D-150 cố ý không tin ref đó. Nút sync tay đã đủ. | Khi aidev theo dõi PR (merge/close) hoặc cho phép resume task PR_CREATED. |
+| **Mobile: nav tự cuộn tới mục đang chọn** (`docs/evidence/README.md` mục 11, ảnh U3, U4) | Lỗi nhẹ; người dùng vẫn cuộn tay được. | Khi dùng aidev trên mobile thật hoặc khi sửa tiếp UI mobile. Sửa: `scrollIntoView({ inline: 'center', block: 'nearest' })` cho mục active trong `Sidebar.tsx`. |
 | **Chụp lại `docs/evidence/`** | UI đổi liên tục trong M2–M3. | Cuối M3 (một phiên riêng, theo D-14). |

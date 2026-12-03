@@ -117,9 +117,10 @@ export interface CoordinatorLoopHost {
   turn(prompt: string, sessionId?: string): Promise<{ finalText: string; sessionId: string; changed: string[] }>;
   /**
    * Resolves once a child session changed state (debounced); rejects on stop. B-091 (D-164): the `maxParallel` slot is given
-   * back for the wait and taken again (ahead of queued tasks) before this resolves.
+   * back for the wait and taken again (ahead of queued tasks) before this resolves. D-164: `settled` (no slot taken) = a
+   * proposal decision left no proposal open and no child session unfinished, so there is nothing left to react to.
    */
-  waitForChange(): Promise<void>;
+  waitForChange(): Promise<'change' | 'settled'>;
   /** B-092 (D-164): resolves once no proposal is open (slot given back meanwhile); child changes do not wake it; rejects on stop. */
   waitForDecisions(): Promise<void>;
   record(body: OrchestratorEventBody, actor: Actor): void;
@@ -143,7 +144,8 @@ export async function runCoordinatorLoop(h: CoordinatorLoopHost): Promise<void> 
   for (let turn = 1; ; turn++) {
     if (turn > 1) {
       h.enter('AWAITING_PLAN_APPROVAL', turn - 1);
-      await h.waitForChange();
+      // D-164: the user decided the last open proposal while every session had ended: end like the natural end below.
+      if ((await h.waitForChange()) === 'settled') h.done(SETTLED_DETAIL);
       // The cap may have been lowered (Settings) while it waited.
       await settleAtCap(h, turn - 1);
     }
@@ -156,6 +158,8 @@ export async function runCoordinatorLoop(h: CoordinatorLoopHost): Promise<void> 
     if (h.allChildrenEnded() && !hasOpen(h)) h.done('every session of the epic has ended');
   }
 }
+
+const SETTLED_DETAIL = 'no proposal is open and every session of the epic has ended';
 
 function hasOpen(h: CoordinatorLoopHost): boolean {
   return h.proposals().some((p) => p.status === 'open');

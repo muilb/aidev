@@ -128,7 +128,7 @@ export interface TaskRunnerHost {
      * Resolves after a child of `taskId` changed state (debounced, or at once if one did since the last wait); rejects on
      * abort. B-091: the coordinator's `maxParallel` slot is given back for the wait and taken again before this resolves.
      */
-    waitForChange(taskId: string, signal: AbortSignal): Promise<void>;
+    waitForChange(taskId: string, signal: AbortSignal): Promise<'change' | 'settled'>;
     /** B-092: resolves once no proposal of `taskId` is open (slot given back meanwhile); rejects on abort. */
     waitForDecisions(taskId: string, signal: AbortSignal): Promise<void>;
   };
@@ -1315,14 +1315,16 @@ export class TaskRunner {
   }
 
   /** A coordinator wait: an abort ends the run as a stop (or sign-off); one that raced a wake-up is caught right after it. */
-  private async coordinatorWait(ctx: RunContext, wait: () => Promise<void>): Promise<void> {
+  private async coordinatorWait<T>(ctx: RunContext, wait: () => Promise<T>): Promise<T> {
+    let r: T;
     try {
-      await wait();
+      r = await wait();
     } catch (e) {
       this.checkStopped(ctx);
       throw e;
     }
     this.checkStopped(ctx);
+    return r;
   }
 
   // ---------------------------------------------------------------- step functions (one per flow step kind, D-123)

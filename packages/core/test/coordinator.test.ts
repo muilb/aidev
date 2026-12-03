@@ -254,7 +254,7 @@ describe('coordinator end closes its proposals (D-163)', () => {
         stopped = true;
         return { finalText: coordinateJson([{ kind: 'brief', payload: { text: 'late' } }]), sessionId: 's1', changed: [] };
       },
-      waitForChange: () => new Promise(() => undefined),
+      waitForChange: () => new Promise<'change'>(() => undefined),
       waitForDecisions: () => new Promise(() => undefined),
       record: (body) => recorded.push(body.type),
       checkStopped: () => {
@@ -428,5 +428,80 @@ describe('turn cap with open proposals (B-092, D-164)', () => {
     expect(x.tasks.get(c.id)).toMatchObject({ state: 'FAILED', endReason: 'interrupted' });
     for (const p of x.proposals.list({ coordinatorTaskId: c.id })) expect(p).toMatchObject({ status: 'rejected', decision: { reason: 'coordinator ended' } });
     await next.shutdown();
+  });
+});
+
+describe('a decision that leaves nothing to react to ends a waiting coordinator (D-164)', () => {
+  /** Turn 1: one docs split + one brief; later turns: nothing. */
+  const splitAndBrief = {
+    phases: {
+      coordinate: (call: { iteration?: number }) => ({
+        usage: { inputTokens: 10, outputTokens: 5 },
+        finalText:
+          (call.iteration ?? 1) > 1
+            ? coordinateJson([])
+            : coordinateJson([
+                { kind: 'split', payload: { tasks: [{ key: 'docs', description: 'Document the new feature' }] } },
+                { kind: 'brief', payload: { text: 'Keep the API small.' } },
+              ]),
+      }),
+    },
+  } as FakeProviderOptions;
+
+  /** Approve the split, stop its child, wait until the turn that child's end triggers finished and the coordinator waits again. */
+  async function allChildrenEnded(x: Harness, c: { id: string }, splitId: number) {
+    x.orchestrator.approveProposal(splitId);
+    const [child] = x.orchestrator.children(c.id);
+    await until(() => x.tasks.get(child!.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    x.orchestrator.stop(child!.id);
+    // The child's end wakes one more turn; wait until that turn finished and the coordinator waits again.
+    const ended = () => x.events.findIndex((e) => e.type === 'task_state' && e.taskId === child!.id && isTerminalState(e.to));
+    await until(() => ended() >= 0 && x.events.slice(ended()).some((e) => e.type === 'task_state' && e.taskId === c.id && e.from === 'PLANNING' && e.to === 'AWAITING_PLAN_APPROVAL'));
+    await until(() => x.orchestrator.coordinatorSlot(c.id) === 'released');
+  }
+
+  it('reject of the last open proposal while every session ended → coordinator_done, no further turn', async () => {
+    const x = setup();
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [apiUi, docs] = x.proposals.list({ coordinatorTaskId: c.id });
+    await allChildrenEnded(x, c, docs!.id);
+    x.orchestrator.rejectProposal(apiUi!.id, 'not now');
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'no proposal is open and every session of the epic has ended' });
+    const turns = x.tasks.get(c.id)!.iteration;
+    expect(x.implementer.calls.filter((k) => k.phase === 'coordinate')).toHaveLength(turns); // the decision started no turn
+    expect(x.proposals.get(apiUi!.id)).toMatchObject({ status: 'rejected', decision: { reason: 'not now' } });
+    await x.orchestrator.whenIdle();
+  });
+
+  it('approve of the last open proposal (a brief: no new session) while every session ended ends it too', async () => {
+    const x = setup({ provider: splitAndBrief });
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [split, brief] = x.proposals.list({ coordinatorTaskId: c.id });
+    await allChildrenEnded(x, c, split!.id);
+    x.orchestrator.approveProposal(brief!.id);
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'no proposal is open and every session of the epic has ended' });
+    expect(x.proposals.get(brief!.id)!.status).toBe('approved');
+    expect(x.implementer.calls.filter((k) => k.phase === 'coordinate')).toHaveLength(x.tasks.get(c.id)!.iteration);
+    await x.orchestrator.whenIdle();
+  });
+
+  it('the last open proposal approved as a split while every session ended: its new sessions keep the coordinator waiting', async () => {
+    const x = setup({ config: { coordinatorMaxTurns: 50 } }); // every child change wakes a turn: keep the cap out of the way
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [apiUi, docs] = x.proposals.list({ coordinatorTaskId: c.id });
+    await allChildrenEnded(x, c, docs!.id);
+    x.orchestrator.approveProposal(apiUi!.id);
+    expect(x.orchestrator.children(c.id)).toHaveLength(3);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(isTerminalState(x.tasks.get(c.id)!.state)).toBe(false);
+    for (const k of x.orchestrator.children(c.id)) x.orchestrator.stop(k.id);
+    x.orchestrator.stop(c.id);
+    await x.orchestrator.whenIdle();
+    expect(x.tasks.get(c.id)!.endReason).toBe('user_stop');
   });
 });

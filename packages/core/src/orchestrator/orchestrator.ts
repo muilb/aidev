@@ -238,10 +238,12 @@ export const COORDINATOR_ENDED_REJECT_REASON = 'coordinator ended';
 
 /** B-091: a running coordinator and its `maxParallel` slot (see Orchestrator.coordinators). */
 export type CoordinatorSlot = 'held' | 'released' | 'requested';
+/** Why a coordinator waiting between turns woke up: a child changed state, or (D-164) a decision left nothing to react to. */
+export type CoordinatorWake = 'change' | 'settled';
 interface CoordinatorRun {
   dirty: boolean;
   timer?: ReturnType<typeof setTimeout>;
-  wake?: () => void;
+  wake?: (why: CoordinatorWake) => void;
   slot: CoordinatorSlot;
   grant?: () => void;
   decided?: () => void;
@@ -565,17 +567,24 @@ export class Orchestrator {
   /**
    * B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait.
    * B-091 (D-164): the slot is given back for the wait and asked for again (ahead of the task queue) before this resolves.
+   * D-164: resolves `settled` (no slot taken) when a proposal decision left no proposal open and no child session unfinished.
    */
-  private async coordinatorWait(taskId: string, signal: AbortSignal): Promise<void> {
+  private async coordinatorWait(taskId: string, signal: AbortSignal): Promise<CoordinatorWake> {
     const c = this.coordinators.get(taskId);
     if (!c) throw new Error(`coordinator ${taskId} is not running`);
     if (c.dirty && !c.timer) {
       c.dirty = false;
-      return;
+      return 'change';
     }
     this.releaseCoordinatorSlot(c);
-    await this.coordinatorChange(c, signal);
-    await this.acquireCoordinatorSlot(taskId, c, signal);
+    const why = await this.coordinatorChange(c, signal);
+    if (why === 'change') await this.acquireCoordinatorSlot(taskId, c, signal);
+    return why;
+  }
+
+  /** D-164: nothing left for coordinator `taskId` to react to: no proposal open, every child session (if any) ended. */
+  private coordinatorSettled(taskId: string): boolean {
+    return !this.hasOpenProposals(taskId) && this.children(taskId).every((t) => isTerminalState(t.state));
   }
 
   /**
@@ -648,7 +657,7 @@ export class Orchestrator {
   }
 
   /** The debounced "a child changed state" wait of `coordinatorWait` (B-064). */
-  private coordinatorChange(c: CoordinatorRun, signal: AbortSignal): Promise<void> {
+  private coordinatorChange(c: CoordinatorRun, signal: AbortSignal): Promise<CoordinatorWake> {
     return new Promise((resolve, reject) => {
       if (signal.aborted) return reject(signal.reason);
       const onAbort = () => {
@@ -656,11 +665,11 @@ export class Orchestrator {
         reject(signal.reason);
       };
       signal.addEventListener('abort', onAbort, { once: true });
-      c.wake = () => {
+      c.wake = (why) => {
         signal.removeEventListener('abort', onAbort);
         c.wake = undefined;
         c.dirty = false;
-        resolve();
+        resolve(why);
       };
     });
   }
@@ -675,7 +684,7 @@ export class Orchestrator {
     if (c.timer) clearTimeout(c.timer);
     c.timer = setTimeout(() => {
       c.timer = undefined;
-      c.wake?.();
+      c.wake?.('change');
     }, this.config.coordinatorDebounceMs);
     c.timer.unref?.();
   }
@@ -1439,6 +1448,8 @@ export class Orchestrator {
     if (body.type === 'proposal_decided' && body.taskId === body.coordinatorTaskId) {
       const c = this.coordinators.get(body.taskId);
       if (c?.decided && !this.hasOpenProposals(body.taskId)) c.decided();
+      // D-164: waiting between turns, the decision left nothing to react to (no open proposal, every child ended): it ends.
+      else if (c?.wake && this.coordinatorSettled(body.taskId)) c.wake('settled');
     }
     // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
     if (this.overlaps) {

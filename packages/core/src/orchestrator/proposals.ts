@@ -8,15 +8,21 @@ const key = z.string().min(1).max(64);
 const text = z.string().trim().min(1).max(20_000);
 const taskId = z.string().min(1).max(64);
 
+/**
+ * D-166: an optional text field the model filled with "" (or only spaces) means "not set". The real run (2026-12-03)
+ * sent `"skill": ""` for every part and the whole turn was retried for it.
+ */
+const optionalText = <T extends z.ZodTypeAny>(schema: T) => z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), schema.optional());
+
 const SplitTask = z
   .object({
     key,
     description: text,
-    skill: z.string().min(1).max(200).optional(),
-    flow: z.string().min(1).max(200).optional(),
+    skill: optionalText(z.string().min(1).max(200)),
+    flow: optionalText(z.string().min(1).max(200)),
     dependsOn: z.array(key).max(MAX_SPLIT_TASKS).optional(),
     /** Real-run fix: build on that part's branch (a `stack` dependency, D-137), not only after it; at most one. */
-    stackOn: key.optional(),
+    stackOn: optionalText(key),
   })
   .strict();
 

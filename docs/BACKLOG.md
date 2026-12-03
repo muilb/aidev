@@ -134,6 +134,8 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-093 | Gate `integrity` đếm test `t.test(` (node:test, tap) | fix | S | — | done |
 | B-094 | Mobile: nav tự cuộn tới mục đang chọn | fix | S | B-076 | done |
 | B-095 | Settings: ô Max parallel / Max per project | fix | S | — | done |
+| B-096 | Coordinator: trường tùy chọn rỗng trong split không làm hỏng lượt | fix | S | B-064a | done |
+| B-097 | Coordinator: timeline hiện output không hợp lệ; nhãn token "coordinator"; dòng now nhắc session xếp hàng | fix | S | B-086 | todo |
 
 ## 4. Chi tiết từng item
 

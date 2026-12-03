@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { depLabel } from '../lib/board';
 import { roundCap } from '../lib/sessions';
+import { coordinatorBadge, coordinatorTurnText, isCoordinator } from '../lib/coordinator';
+import { CoordinatorSessionPanel } from '../CoordinatorStrip';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
 import { Inspector } from '../Inspector';
@@ -149,6 +151,18 @@ export function TaskDetailPage() {
     reloadSummary();
   }, [model.state, model.iteration, reloadSummary]);
   const t = task.data;
+  // B-083: a coordinator (D-154) reads its turn cap and open proposals from the board (D-155) while it is active.
+  const coordProject = t && isCoordinator(t) && !isTerminal(t.state) ? t.projectId : null;
+  const board = useLoad(() => (coordProject ? api.board(coordProject) : Promise.resolve(undefined)), [coordProject]);
+  const reloadBoard = board.reload;
+  useEffect(() => {
+    if (!coordProject) return;
+    reloadBoard();
+    // Its sessions change state on their own streams: poll lightly, like the board.
+    const timer = setInterval(reloadBoard, 5000);
+    return () => clearInterval(timer);
+  }, [coordProject, model.lastId, reloadBoard]);
+  const boardCoord = board.data?.coordinators?.find((c) => c.taskId === t?.id);
 
   function inspect(next: InspectorTab) {
     setTab(next);
@@ -181,6 +195,8 @@ export function TaskDetailPage() {
   if (!t) return <div className="empty">Loading…</div>;
 
   const live = !isTerminal(t.state);
+  const coordinator = isCoordinator(t);
+  const coordBadge = coordinator ? coordinatorBadge(t, boardCoord?.openProposals.length) : undefined;
   return (
     <section className="page" data-testid="task-detail" data-task-id={t.id}>
       <div className="page-head">
@@ -193,8 +209,8 @@ export function TaskDetailPage() {
           </h1>
         </div>
         <div className="page-actions">
-          <StateBadge state={t.state} label={outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })} />
-          <ForkButton task={t} />
+          <StateBadge state={t.state} label={coordBadge ? coordBadge.label : outcomeLabel(t.state, { kind: t.prKind, url: t.prUrl })} />
+          {!coordinator && <ForkButton task={t} />}
           {live && (
             <button className="btn danger" onClick={stop} disabled={stopping} data-testid="stop-button">
               {stopping ? 'Stopping…' : 'Stop'}
@@ -204,27 +220,39 @@ export function TaskDetailPage() {
       </div>
       <ErrorNote error={stopError} />
 
-      <Stepper steps={buildStepper(summary.data, model)} />
+      {!coordinator && <Stepper steps={buildStepper(summary.data, model)} />}
 
       <div className="meta-bar small" data-testid="task-meta">
         <span>
           <span className="muted">Repo</span> {t.projectName}
         </span>
-        <span>
-          <span className="muted">Skill</span> {t.resolvedSkill ?? t.skill ?? (t.skill === null ? 'Auto' : 'none')}
-        </span>
+        {coordinator ? (
+          <span className="chip" data-testid="task-kind">
+            Coordinator (epic)
+          </span>
+        ) : (
+          <span>
+            <span className="muted">Skill</span> {t.resolvedSkill ?? t.skill ?? (t.skill === null ? 'Auto' : 'none')}
+          </span>
+        )}
         <ForkedFrom task={t} />
         {currentModel(model) && (
           <span>
             <span className="muted">Model</span> <span className="chip" data-testid="task-model">{currentModel(model)}</span>
           </span>
         )}
-        <span>
-          <span className="muted">Round</span>{' '}
-          <span data-testid="task-iteration">
-            {t.iteration} / {roundCap(t)}
+        {coordinator ? (
+          <span>
+            <span className="muted">Turn</span> <span data-testid="task-iteration">{coordinatorTurnText(t.iteration, boardCoord?.maxTurns)}</span>
           </span>
-        </span>
+        ) : (
+          <span>
+            <span className="muted">Round</span>{' '}
+            <span data-testid="task-iteration">
+              {t.iteration} / {roundCap(t)}
+            </span>
+          </span>
+        )}
         {totalTokens(summary.data) > 0 && (
           <span data-testid="task-tokens">
             <span className="muted">Tokens</span> {formatTokens(totalTokens(summary.data))}
@@ -237,9 +265,11 @@ export function TaskDetailPage() {
           </span>
         )}
         {budgetBar(totalTokens(summary.data), t.effectiveBudgetCap) && <BudgetMeter used={totalTokens(summary.data)} cap={t.effectiveBudgetCap} />}
+        {!coordinator && (
         <span>
           <span className="muted">Approvals</span> {[t.approvePlan && 'plan', t.approvePR && 'PR'].filter(Boolean).join(' + ') || 'automatic'}
         </span>
+        )}
         {t.branch && (
           <span>
             <span className="muted">Branch</span> <span className="mono">{t.branch}</span>
@@ -276,7 +306,7 @@ export function TaskDetailPage() {
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
-          <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />
+          {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />}
         </div>
       )}
       {model.warnings.length > 0 && (
@@ -294,7 +324,7 @@ export function TaskDetailPage() {
       )}
       {t.queued && <div className="alert alert-wait">Queued: all parallel slots are busy. This session starts when one frees up.</div>}
 
-      <Approvals task={t} onDone={task.reload} />
+      {coordinator ? <CoordinatorSessionPanel c={boardCoord} sessions={t.children ?? []} onDecided={() => { reloadBoard(); task.reload(); }} /> : <Approvals task={t} onDone={task.reload} />}
 
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />

@@ -112,6 +112,11 @@ describe('state machine', () => {
     // a flow without a plan step fails later and keeps working; an unknown plan field is not judged
     expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'IMPLEMENTING' }, [], 'IMPLEMENTING')).toBeNull();
     expect(resumeBlocker({ ...base, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING')).toBeNull();
+    // a flow with no plan step whose setup failed in PLANNING (flow picked late) may still resume into IMPLEMENTING
+    const noPlanFlow = { gateSteps: [], review: false, plan: false };
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => noPlanFlow)).toBeNull();
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => ({ ...noPlanFlow, plan: true }))).toBe('no_plan');
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => undefined)).toBe('no_plan');
   });
 
   it('resumeBlocker: a flow given as a function is asked only when it decides (REVIEWING, or a failed integrity run)', () => {

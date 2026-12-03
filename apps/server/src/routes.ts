@@ -133,7 +133,12 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   const lastResumed = (taskId: string): { to: string; iteration: number } | undefined => {
     const row = lastResumedStmt.get(taskId) as { payload: string } | undefined;
     if (!row) return undefined;
-    const p = JSON.parse(row.payload) as { to?: unknown; iteration?: unknown };
+    let p: { to?: unknown; iteration?: unknown };
+    try {
+      p = JSON.parse(row.payload) as typeof p;
+    } catch {
+      return undefined;
+    }
     return typeof p.to === 'string' && typeof p.iteration === 'number' ? { to: p.to, iteration: p.iteration } : undefined;
   };
   const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf, lastResumed };

@@ -76,6 +76,8 @@ export interface RecordedGateStage {
 export interface ResumeFlowShape {
   gateSteps: readonly { id: string; stage: 'g1' | 'g2'; integrity: boolean }[];
   review: boolean;
+  /** B-080: the flow has a `plan` step; without one, resuming into IMPLEMENTING needs no plan (D-141). */
+  plan: boolean;
 }
 
 /** The resume shape of a flow (B-052). */
@@ -89,7 +91,7 @@ export function resumeFlowShape(flow: FlowDefinition): ResumeFlowShape {
       ? [{ id: s.id, stage: s.stage ?? ('g1' as const), integrity: s.gates.some((g) => (typeof g === 'string' ? g : g.name) === INTEGRITY_GATE) }]
       : [],
   );
-  return { gateSteps, review: reviewAt >= 0 };
+  return { gateSteps, review: reviewAt >= 0, plan: steps.some((s) => s.kind === 'plan') };
 }
 
 /**
@@ -185,9 +187,12 @@ export function resumeBlocker(
   if (task.state !== 'FAILED' && task.state !== 'STOPPED') return 'not_resumable_state';
   if (!task.worktreePath) return 'no_worktree';
   if (task.gateBaseline === null) return 'no_baseline';
-  if (to === 'IMPLEMENTING' && task.plan !== undefined && !task.plan?.trim() && (task.lastActiveState === 'PLANNING' || task.lastActiveState === 'CREATED')) return 'no_plan';
-  const needsFlow = to === 'REVIEWING' || gateStages.some((s) => s.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail'));
+  // B-080: no plan was ever written. A flow without a `plan` step may still fail in PLANNING (setup runs there when the
+  // flow is picked late), so only the standard flow (no shape) or a flow with a plan step is blocked.
+  const planMissing = to === 'IMPLEMENTING' && task.plan !== undefined && !task.plan?.trim() && (task.lastActiveState === 'PLANNING' || task.lastActiveState === 'CREATED');
+  const needsFlow = planMissing || to === 'REVIEWING' || gateStages.some((s) => s.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail'));
   const flow = typeof flowArg === 'function' ? (needsFlow ? flowArg() : undefined) : flowArg;
+  if (planMissing && (!flow || flow.plan)) return 'no_plan';
   if (flow) return flowResumeBlocker(task, gateStages, to, flow);
   const g1Index = gateStages.findLastIndex((s) => s.stage === 'g1');
   const lastG1 = g1Index >= 0 ? gateStages[g1Index] : undefined;

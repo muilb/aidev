@@ -533,7 +533,7 @@ steps:
     expect(await ws.readBaseFile(handle, '.aidev/flows/mine.yaml')).toBe(mine);
     expect(await ws.readBaseFile(handle, '.aidev/flows/none.yaml')).toBeNull();
     // The synchronous path of resumeCheck (nothing cached for this id) also reads the base commit, not the worktree.
-    expect(taskResumeFlowShape({}, { ...task, id: `${t.id}-uncached` })).toEqual({ gateSteps: [{ id: 'g1', stage: 'g1', integrity: true }], review: true });
+    expect(taskResumeFlowShape({}, { ...task, id: `${t.id}-uncached` })).toEqual({ gateSteps: [{ id: 'g1', stage: 'g1', integrity: true }], review: true, plan: false });
     sh(task.worktreePath!, 'checkout', '--', '.aidev/flows/mine.yaml');
     // No G2 in this flow: REVIEWING is allowed once G1 (with integrity) passed in the last round.
     expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();

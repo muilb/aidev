@@ -94,6 +94,18 @@ Cùng khung hình, cùng DPR 2, PNG 256 màu như lượt đầu. Chạy hai ser
 | B-082 | [L1](L1-failed-resume-card.png)–[L4](L4-after-resume.png) | Session `maxIterations=2` sau Resume from implement kết thúc "Round 3 / 3" và "max_iterations=3 reached": số hiển thị và lý do nhất quán |
 | B-083 | [S2](S2-coordinator-session.png), [S2b](S2b-coordinator-proposal-approved.png) (mới) | Badge "2 proposals to review", ô Proposals với Approve / Reject tại chỗ, "Turn 1 / 5", ẩn stepper và Fork; output dạng danh sách đọc được. S2b: sau Approve đề xuất đầu, badge "Coordinator turn running", Sessions liệt kê #14 và #15 (`after #14`) |
 
+## Live board theo thiết kế 2026-12-03 (B-084…B-090)
+
+Fake mode (`AIDEV_FAKE=pass`, `AIDEV_FAKE_DELAY_MS=2500`, `AIDEV_COORDINATOR_DEBOUNCE_MS=1500`), Chromium, deviceScaleFactor 2. Dữ liệu: một coordinator (epic) đã duyệt split thành #2 api và #3 ui (after #2), cộng 3 session lẻ (standard có duyệt plan, bugfix, standard có duyệt PR). Console không lỗi; `scrollWidth = clientWidth` ở mọi ảnh. Thiết kế đối chiếu: `docs/design/CrossSession.dc.html`.
+
+| Ảnh | Nội dung |
+|---|---|
+| [V1](V1-board-epic.png) | Toàn trang 1280 px: header "project · epic · n child sessions · slots", banner, chú thích agent; card coordinator; card session nhóm theo epic / "Other sessions" với flow · agents · now · phụ thuộc; swimlane mở sẵn (hàng agent + orchestrator + jev, cột Running now), session queued gập; Decision inbox, Orchestrator, Jev, Handoff outbox; Epic log theo epic |
+| [V2](V2-board-coordinator-card.png) | Card coordinator: Split & order, now, children/running/other/tokens, Needs you (Approve/Reject tại chỗ), Epic sign-off |
+| [V3](V3-board-signoff-confirm.png) | Xác nhận Epic sign-off ngay trong card |
+| [V4](V4-board-after-signoff.png) | Sau sign-off: coordinator rời board, đề xuất mở bị từ chối, session con vẫn chạy và vẫn nằm dưới nhóm Epic #1; gọi sign-off lần hai → 409 `terminal` |
+| [U1](U1-mobile-live-board.png), [U5](U5-dark-live-board.png) | Chụp lại: Live board mới ở 390 px và dark mode |
+
 ## Không chụp được hoặc chưa chụp
 
 | Mục | Lý do |

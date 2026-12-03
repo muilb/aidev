@@ -6,6 +6,7 @@ import {
   canTransition,
   dedupeFindings,
   resumeBlocker,
+  resumedRunMaxIterations,
   findingSetKey,
   normalizeMessage,
   parsePhaseMarker,
@@ -103,6 +104,21 @@ describe('state machine', () => {
     }
   });
 
+  it('resumeBlocker: no_plan into IMPLEMENTING when the task ended before a plan existed (B-080)', () => {
+    const base = { state: 'FAILED' as const, worktreePath: '/w', gateBaseline: '{}' };
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING')).toBe('no_plan');
+    expect(resumeBlocker({ ...base, plan: '  ', lastActiveState: 'CREATED' }, [], 'IMPLEMENTING')).toBe('no_plan');
+    expect(resumeBlocker({ ...base, plan: 'do it', lastActiveState: 'IMPLEMENTING' }, [], 'IMPLEMENTING')).toBeNull();
+    // a flow without a plan step fails later and keeps working; an unknown plan field is not judged
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'IMPLEMENTING' }, [], 'IMPLEMENTING')).toBeNull();
+    expect(resumeBlocker({ ...base, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING')).toBeNull();
+    // a flow with no plan step whose setup failed in PLANNING (flow picked late) may still resume into IMPLEMENTING
+    const noPlanFlow = { gateSteps: [], review: false, plan: false };
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => noPlanFlow)).toBeNull();
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => ({ ...noPlanFlow, plan: true }))).toBe('no_plan');
+    expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => undefined)).toBe('no_plan');
+  });
+
   it('resumeBlocker: a flow given as a function is asked only when it decides (REVIEWING, or a failed integrity run)', () => {
     const task = { state: 'FAILED' as const, worktreePath: '/w', gateBaseline: '{}' };
     let calls = 0;
@@ -129,6 +145,16 @@ describe('state machine', () => {
       for (const to of TASK_STATES) expect(canResume(from, to), `${from} → ${to}`).toBe(allowed.has(`${from}>${to}`));
     }
     expect([...RESUME_STATES]).toEqual(['IMPLEMENTING', 'REVIEWING']);
+  });
+
+  it('B-082: resumedRunMaxIterations never leaves the cap of a resumed run below the round it reaches', () => {
+    expect(resumedRunMaxIterations(2, { to: 'IMPLEMENTING', iteration: 2 })).toBe(3);
+    expect(resumedRunMaxIterations(2, { to: 'IMPLEMENTING', iteration: 3 })).toBe(4); // resumed again after the granted round
+    expect(resumedRunMaxIterations(5, { to: 'IMPLEMENTING', iteration: 2 })).toBe(5); // cap not used up: unchanged
+    expect(resumedRunMaxIterations(2, { to: 'REVIEWING', iteration: 2 })).toBe(2);
+    expect(resumedRunMaxIterations(2, { to: 'REVIEWING', iteration: 3 })).toBe(3); // review of round 3 again after a granted round
+    expect(resumedRunMaxIterations(2, undefined)).toBe(2);
+    expect(resumedRunMaxIterations(2, null)).toBe(2);
   });
 
   it('resumeBlocker: state, worktree, and integrity of the last G1 run', () => {

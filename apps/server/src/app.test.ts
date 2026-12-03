@@ -1349,6 +1349,29 @@ describe('POST /api/tasks/:id/resume (B-021)', () => {
     expect(tail.events.map((e) => e.id)).toEqual(history.filter((e) => e.id > firstFinished).map((e) => e.id));
   });
 
+  it('B-082: after a resume that granted a round, effectiveMaxIterations is the cap the run ended at', async () => {
+    mkdirSync(join(repo, '.aidev', 'gates'), { recursive: true });
+    writeFileSync(join(repo, '.aidev', 'gates.yaml'), 'gates:\n  quick:\n    - name: always-red\n      run: node .aidev/gates/red.cjs\n');
+    writeFileSync(join(repo, '.aidev', 'gates', 'red.cjs'), 'process.exit(1)');
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-q', '-m', 'gates'], { cwd: repo, stdio: 'ignore' });
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const id = (await post('/api/tasks', { projectId, description: 'x', maxIterations: 1 })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'FAILED');
+    const failed = (await getJson(`/api/tasks/${id}`)).task;
+    expect(failed).toMatchObject({ endReason: 'max_iterations', endDetail: 'max_iterations=1 reached', iteration: 1, effectiveMaxIterations: 1 });
+    expect((await post(`/api/tasks/${id}/resume`, { from: 'IMPLEMENTING' })).statusCode).toBe(202);
+    await until(async () => {
+      const t = (await getJson(`/api/tasks/${id}`)).task;
+      return t.state === 'FAILED' && t.iteration === 2;
+    });
+    const after = (await getJson(`/api/tasks/${id}`)).task;
+    // D-116 keeps the stored cap; the view shows the run's cap: "Round 2 / 2", never "2 / 1".
+    expect(after).toMatchObject({ maxIterations: 1, endDetail: 'max_iterations=2 reached', effectiveMaxIterations: 2 });
+    const listed = (await getJson('/api/tasks')).tasks.find((t: { id: string }) => t.id === id);
+    expect(listed.effectiveMaxIterations).toBe(2);
+  });
+
   it('a finished task is not resumable (409 not_resumable_state)', async () => {
     const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
     const id = (await post('/api/tasks', { projectId, description: 'x' })).json().task.id as string;

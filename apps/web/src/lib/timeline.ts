@@ -432,7 +432,8 @@ export function inspectorBadges(model: TimelineModel, plan: string | null): Reco
     diff: diff ? diff.files.length : undefined,
     plan: plan ? 1 : undefined,
     gates: gates > 0 ? gates : undefined,
-    review: reviews.length > 0 ? reviews[0]!.review.findings.length : undefined,
+    // B-081: the number of reviews (rounds), the same list the tab shows; it was the findings of the latest one, so a passing review read 0.
+    review: reviews.length > 0 ? reviews.length : undefined,
     flow: undefined,
     logs: undefined,
   };

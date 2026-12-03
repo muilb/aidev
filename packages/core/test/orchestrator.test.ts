@@ -16,6 +16,7 @@ import {
   gateEnvError,
   gateFail,
   gatePass,
+  resumedRunMaxIterations,
   reviewJson,
   type FakeTurn,
   type OrchestratorEvent,
@@ -1092,6 +1093,14 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     expect(h.audit.verify().ok).toBe(true);
   });
 
+  it('B-080: a task that failed in planning (no plan) cannot be resumed into IMPLEMENTING', async () => {
+    h = resumable({ provider: { phases: { plan: { error: UNAVAILABLE }, implement: IMPL } } });
+    const failed = await h.run();
+    expect(failed).toMatchObject({ state: 'FAILED', plan: null, iteration: 0 });
+    expect(h.orchestrator.resumeCheck(failed.id, 'IMPLEMENTING')).toBe('no_plan');
+    await expectCode(() => h.orchestrator.resume(failed.id, { from: 'IMPLEMENTING' }), 'no_plan');
+  });
+
   it('B-020: gate findings of the last round are restored (and a G2 failure does not block IMPLEMENTING)', async () => {
     h = resumable({
       provider: { phases: { plan: PLAN, implement: [IMPL, impl(2)] } },
@@ -1142,6 +1151,20 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     expect(three).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3, maxIterations: 3 });
     expect(implCalls().map((c) => c.iteration)).toEqual([1, 2, 3]);
     expect(afterResume(f2.id)[0]!.payload).toMatchObject({ maxIterations: 3 });
+  });
+
+  it('B-082: the granted round is the cap of the resumed run: the end reason names it and task_resumed gives it back', async () => {
+    h = resumable({
+      provider: { phases: { plan: PLAN, implement: [IMPL, impl(2), impl(3)] } },
+      reviewer: { phases: { review: [failReview('first'), failReview('second'), failReview('third')] } },
+    });
+    const failed = await h.run({ maxIterations: 2 });
+    expect(failed).toMatchObject({ endReason: 'max_iterations', endDetail: 'max_iterations=2 reached', iteration: 2 });
+    const done = await resumeAndWait(failed.id, { from: 'IMPLEMENTING' });
+    // D-116: the stored cap is unchanged; the run's cap (3) follows from its task_resumed, the same rule the task view uses.
+    expect(done).toMatchObject({ state: 'FAILED', iteration: 3, maxIterations: 2, endDetail: 'max_iterations=3 reached' });
+    const resumed = afterResume(done.id)[0]!.payload as { to: string; iteration: number };
+    expect(resumedRunMaxIterations(done.maxIterations!, resumed)).toBe(3);
   });
 
   it('B-020: common blockers still apply to IMPLEMENTING; note is validated', async () => {

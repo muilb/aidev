@@ -220,6 +220,7 @@ summary { cursor: pointer; }
 body { overflow-wrap: anywhere; }
 pre, code, .mono, .alert, .tl-item, .card, .entry { overflow-wrap: anywhere; }
 .table td, .table th { overflow-wrap: normal; }
+.table td code { white-space: nowrap; }
 .table td.wrap { overflow-wrap: anywhere; min-width: 220px; }
 .pre, .diff-body { overflow-wrap: normal; }
 .pre { overflow-wrap: anywhere; word-break: break-word; }
@@ -377,7 +378,9 @@ details[open] > summary::before { content: '▼'; }
 .slots-box { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
 .slots-box.full { border-color: var(--wait); }
 .side-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; padding: 0 10px; }
-.recent { min-height: 0; }
+.sidebar > * { flex: none; }
+/* B-075: the list scrolls inside its own area instead of overlapping the hint below */
+@media (min-width: 721px) { .sidebar > .recent { flex: 1 1 auto; min-height: 96px; overflow-y: auto; } }
 .recent ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .recent li a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 0.88rem; }
 .recent li a:hover, .recent li a.active { background: var(--surface-2); text-decoration: none; }
@@ -398,6 +401,8 @@ details[open] > summary::before { content: '▼'; }
   .sidebar-new { order: 2; margin-left: auto; padding: 4px 12px; }
   .side-nav { order: 3; flex: 1 1 100%; flex-direction: row; overflow-x: auto; scrollbar-width: none; gap: 0; }
   .side-nav::-webkit-scrollbar { display: none; }
+  /* B-076: fade the right edge so it is clear the nav scrolls */
+  .side-nav { scroll-behavior: smooth; -webkit-overflow-scrolling: touch; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
   .side-nav a { padding: 6px 9px; font-size: 0.9rem; flex: none; }
   .side-nav a.active { box-shadow: inset 0 -2px 0 var(--accent); border-radius: 0; }
   .slots-box { order: 4; flex: 1 1 auto; }

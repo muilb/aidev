@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySlotsEvent, filterSessions, matchesStatus, modelText, needsYou, needsYouKind, pipelineMini, projectOptions, recentSessions, roundsText, sessionDotTone, sessionTitle, slotsFull, slotsText, type SessionLike, type SessionRow } from './sessions';
+import { applySlotsEvent, filterSessions, matchesStatus, modelText, needsYou, needsYouKind, pipelineMini, projectOptions, recentSessions, roundCap, roundsText, sessionDotTone, sessionTitle, slotsFull, slotsText, type SessionLike, type SessionRow } from './sessions';
 
 const s = (seq: number, updatedAt: string, over: Partial<SessionLike> = {}): SessionLike => ({
   id: `t${seq}`, seq, description: `task ${seq}`, state: 'IMPLEMENTING', pendingApproval: null, queued: false, createdAt: updatedAt, updatedAt, ...over,
@@ -109,5 +109,10 @@ describe('row cells (B-030)', () => {
     expect(modelText({ effectiveAgents: { implementer: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'codex', model: null } } })).toBe('claude/sonnet · codex/default');
     expect(roundsText({ iteration: 0, effectiveMaxIterations: 5 })).toBe('–');
     expect(roundsText({ iteration: 2, effectiveMaxIterations: 5 })).toBe('2/5');
+  });
+  it('B-082: never shows more rounds than the cap', () => {
+    expect(roundCap({ iteration: 3, effectiveMaxIterations: 2 })).toBe(3);
+    expect(roundCap({ iteration: 1, effectiveMaxIterations: 2 })).toBe(2);
+    expect(roundsText({ iteration: 3, effectiveMaxIterations: 2 })).toBe('3/3');
   });
 });

@@ -137,3 +137,56 @@ export function CoordinatorStrip({ coordinators, onDecided }: { coordinators: Bo
     </section>
   );
 }
+
+/**
+ * B-083: the proposals of one coordinator on its session page, with the same Approve/Reject as the board (D-155).
+ * `c` is the coordinator's board entry; undefined once it ended (the board lists active coordinators only).
+ */
+export function CoordinatorSessionPanel({ c, sessions, onDecided }: { c: BoardCoordinator | undefined; sessions: { id: string; seq: number; state: string }[]; onDecided: () => void }) {
+  const known = [...sessions.map((k) => ({ taskId: k.id, seq: k.seq })), ...(c ? c.children.flatMap((k) => k.waitingOn.map((w) => ({ taskId: w.taskId, seq: w.seq }))) : [])];
+  if (c) known.push({ taskId: c.taskId, seq: c.seq });
+  const open = c?.openProposals ?? [];
+  return (
+    <div className="card" data-testid="coordinator-panel">
+      <h2>Proposals</h2>
+      <p className="muted small">
+        A coordinator has no plan to approve: each proposal is approved or rejected on its own, here or on the <Link to="/board" data-testid="coordinator-board-link">Live board</Link>.
+      </p>
+      {open.length > 0 ? (
+        <ul className="board-events" data-testid="coordinator-proposals">
+          {open.map((p) => (
+            <ProposalCard key={p.id} p={p} known={known} onDecided={onDecided} />
+          ))}
+        </ul>
+      ) : (
+        <p className="muted small" data-testid="coordinator-no-proposals">
+          {c ? 'No open proposal.' : 'No open proposal: the coordinator has ended.'}
+        </p>
+      )}
+      <h3 className="small" style={{ marginTop: 12 }}>
+        Sessions
+      </h3>
+      {sessions.length === 0 ? (
+        <p className="muted small" data-testid="coordinator-no-children">
+          No session yet.
+        </p>
+      ) : (
+        <ul className="board-event-files small" data-testid="coordinator-children">
+          {sessions.map((k) => {
+            const dep = childDepLabel(c?.children.find((x) => x.taskId === k.id) ?? { waitingOn: [] });
+            return (
+              <li key={k.id} data-testid="coordinator-child" data-task-id={k.id} data-state={k.state}>
+                <Link to={`/tasks/${k.id}`}>#{k.seq}</Link> <span className="muted">{k.state.toLowerCase().replace(/_/g, ' ')}</span>
+                {dep && (
+                  <span className="badge tone-wait" data-testid="coordinator-child-dep">
+                    {dep}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}

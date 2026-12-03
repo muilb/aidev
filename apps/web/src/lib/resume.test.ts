@@ -4,7 +4,7 @@ import { applyEvents, emptyTimeline, resumeCount, resumedTitle, reviewerOverride
 import { BLOCKER_TEXT, blockerText, buildResumeBody, checkResumeReviewer, MAX_NOTE_CHARS, noteStatus, parseMaxIterations, resumeActions, resumeErrorView } from './resume';
 import type { ModelView, WireEvent } from './types';
 
-const CODES = ['not_resumable_state', 'no_worktree', 'no_baseline', 'integrity_failed', 'integrity_unverified', 'gates_not_passed', 'verifying_findings', 'head_changed', 'empty_diff', 'unsupported', 'not_found', 'invalid_reviewer', 'invalid_note', 'invalid_max_iterations'];
+const CODES = ['not_resumable_state', 'no_worktree', 'no_baseline', 'integrity_failed', 'integrity_unverified', 'gates_not_passed', 'verifying_findings', 'head_changed', 'empty_diff', 'no_plan', 'unsupported', 'not_found', 'invalid_reviewer', 'invalid_note', 'invalid_max_iterations'];
 
 describe('blocker text', () => {
   it('has a readable sentence for every code', () => {
@@ -22,6 +22,11 @@ describe('resumeActions', () => {
     expect(a.map((x) => [x.label, x.blocker])).toEqual([['Resume from review', 'gates_not_passed'], ['Resume from implement', null]]);
     expect(a[0]!.reason).toBe(BLOCKER_TEXT.gates_not_passed);
     expect(a[1]!.reason).toBeUndefined();
+  });
+  it('locks implement with no_plan when the task failed before a plan existed (B-080)', () => {
+    const a = resumeActions({ reviewing: 'integrity_unverified', implementing: 'no_plan' });
+    expect(a.every((x) => x.blocker && x.reason)).toBe(true);
+    expect(a[1]!.reason).toBe(BLOCKER_TEXT.no_plan);
   });
   it('is empty when unknown', () => {
     expect(resumeActions(undefined)).toEqual([]);

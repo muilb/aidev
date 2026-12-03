@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-157**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-161**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -113,6 +113,15 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | done |
 | B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | done |
 | B-074 | Web: form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session | M9 | S | B-054, B-072 | done |
+| B-075 | Web: sidebar "Recent sessions" đè dòng "Keys:" | fix | S | — | done |
+| B-076 | Web mobile: nav ngang cuộn được, có dấu hiệu cuộn | fix | S | — | done |
+| B-077 | Web Harness: cột tên gate không bẻ từng ký tự | fix | S | — | done |
+| B-078 | Web: bỏ nhãn tiếng Việt lẫn trong UI ("Auto — để Decider chọn") | fix | S | — | done |
+| B-079 | Web: session chờ phụ thuộc không hiện "all parallel slots are busy" | fix | S | — | done |
+| B-080 | Web: không hiện "Resume from implement" khi chưa có plan | fix | S | — | done |
+| B-081 | Web: số trên tab Review đếm đúng | fix | S | — | done |
+| B-082 | Resume: đếm vòng / `max_iterations` sau resume ("Round 3 / 2") | fix | S | — | done |
+| B-083 | Web: chi tiết session coordinator (badge, nút, JSON thô) | fix | S | B-064b | done |
 
 ## 4. Chi tiết từng item
 
@@ -699,6 +708,18 @@ Viết tắt file test: `core/test/…` = `packages/core/test/…`; `server/…`
 - **Làm:** `lib/skillForm.ts` giữ nguyên các trường chưa biết khi chuyển form ↔ object; thêm ô `defaultFlow` (chọn từ `/api/flows`) và `budgetCap`; New session thêm ô ngân sách token (gợi ý từ skill/settings).
 - **File:** `apps/web/src/lib/skillForm.ts`, `apps/web/src/pages/{Skills,NewTask}.tsx`.
 - **Test:** `web/lib/skillForm.test.ts` (round-trip giữ trường lạ).
+
+
+### B-075 … B-083 — Lỗi UI phát hiện khi chụp `docs/evidence/` (2026-12-02)
+
+Nguồn: mục "Vấn đề quan sát được" trong [evidence/README.md](evidence/README.md), có ảnh. Mỗi item: sửa + test ở `web/lib` (nếu là logic) hoặc kiểm tra bằng ảnh chụp lại (nếu là CSS).
+
+- **B-075** sidebar đè "Keys:" (ảnh E2, F2, I1). **B-076** nav mobile 390px bị cắt (H1, U1–U4). **B-077** Harness bẻ tên gate (N1–N3). **B-078** nhãn tiếng Việt (A2, O1).
+- **B-079** Q3: session chờ `depends_on` hiện thêm "Queued: all parallel slots are busy" khi slots 2/3 — lý do chờ phải lấy từ phụ thuộc.
+- **B-080** K4: fail ở Planning với 0 vòng vẫn có nút "Resume from implement".
+- **B-081** A6, R4: tab "Review 0" dù có review — xác định đếm gì, đếm cho đúng.
+- **B-082** L4: sau Resume hiện "Round 3 / 2", "max_iterations=3 reached" dù session đặt 2 — xác định cách đếm đúng theo D-103/D-114/D-115 (resume) và hiển thị nhất quán.
+- **B-083** S2: session coordinator hiện badge "Awaiting plan approval" + Stop nhưng không có Approve; nội dung JSON thô.
 
 ## 5. Làm tiếp theo
 

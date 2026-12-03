@@ -44,6 +44,20 @@ export function canResume(from: TaskState, to: TaskState): boolean {
   return (from === 'FAILED' || from === 'STOPPED') && (RESUME_STATES as readonly TaskState[]).includes(to);
 }
 
+/**
+ * B-082 (D-116): the iteration cap a resumed run counts against, never below the rounds it can reach. Resuming into
+ * IMPLEMENTING allows one more round (`iteration + 1`); resuming into REVIEWING reviews round `iteration` again. An
+ * exhausted cap is raised for that run only (not stored). Raising it to `iteration` for REVIEWING does not change when
+ * the run ends (`iteration >= cap` either way), only that "max_iterations=N reached" names the last round.
+ * `resumed` is the `task_resumed` of the run (its `to` and `iteration`); without one the cap is unchanged. The task
+ * view uses the same rule, so "Round n / max" and the end reason never disagree.
+ */
+export function resumedRunMaxIterations(cap: number, resumed: { to: string; iteration: number } | null | undefined): number {
+  if (resumed?.to === 'IMPLEMENTING') return Math.max(cap, resumed.iteration + 1);
+  if (resumed?.to === 'REVIEWING') return Math.max(cap, resumed.iteration);
+  return cap;
+}
+
 /** The part of a recorded `gate_results` event that resumability depends on. */
 export interface RecordedGateStage {
   stage: GateStage;
@@ -62,6 +76,8 @@ export interface RecordedGateStage {
 export interface ResumeFlowShape {
   gateSteps: readonly { id: string; stage: 'g1' | 'g2'; integrity: boolean }[];
   review: boolean;
+  /** B-080: the flow has a `plan` step; without one, resuming into IMPLEMENTING needs no plan (D-141). */
+  plan: boolean;
 }
 
 /** The resume shape of a flow (B-052). */
@@ -75,7 +91,7 @@ export function resumeFlowShape(flow: FlowDefinition): ResumeFlowShape {
       ? [{ id: s.id, stage: s.stage ?? ('g1' as const), integrity: s.gates.some((g) => (typeof g === 'string' ? g : g.name) === INTEGRITY_GATE) }]
       : [],
   );
-  return { gateSteps, review: reviewAt >= 0 };
+  return { gateSteps, review: reviewAt >= 0, plan: steps.some((s) => s.kind === 'plan') };
 }
 
 /**
@@ -137,7 +153,8 @@ export type ResumeBlocker =
    * outcome). REVIEWING: always (IMPLEMENTING finishes the sync first); IMPLEMENTING: only when the branch and
    * base_ref match neither "before" nor "after" the rebase.
    */
-  | 'base_sync_incomplete';
+  | 'base_sync_incomplete'
+  | 'no_plan';
 
 /**
  * Why a task cannot be resumed (into `to`, or into any resume state when `to` is omitted), or null when it can.
@@ -147,6 +164,8 @@ export type ResumeBlocker =
  *    checked when the field is given (the orchestrator always passes `TaskStore.getGateBaseline()`);
  *  - integrity_failed: the most recent G1 run (last `g1` entry of `gateStages`, in audit order) has an
  *    `integrity` result with status `fail`. Resuming would let REVIEWING/PR follow a failed integrity check.
+ *  - no_plan (B-080): into IMPLEMENTING only, when `plan` is given and empty and the task ended in CREATED/PLANNING: no plan was ever
+ *    produced, so there is nothing to implement; start a new session instead;
  *  REVIEWING only (B-019) — the review continues on the last commit without re-running G1/G2:
  *  - integrity_unverified: the most recent G1 has no `integrity` result with status `pass` (env_error,
  *    or no G1 at all); only IMPLEMENTING may follow (D-103);
@@ -160,7 +179,7 @@ export type ResumeBlocker =
  * REVIEWING, or when a recorded run has a failed `integrity` result); it returns undefined for `standard`.
  */
 export function resumeBlocker(
-  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; iteration?: number; lastActiveState?: TaskState },
+  task: { state: TaskState; worktreePath: string | null; gateBaseline?: string | null; plan?: string | null; iteration?: number; lastActiveState?: TaskState },
   gateStages: readonly RecordedGateStage[],
   to?: ResumeState,
   flowArg?: ResumeFlowShape | (() => ResumeFlowShape | undefined),
@@ -168,8 +187,12 @@ export function resumeBlocker(
   if (task.state !== 'FAILED' && task.state !== 'STOPPED') return 'not_resumable_state';
   if (!task.worktreePath) return 'no_worktree';
   if (task.gateBaseline === null) return 'no_baseline';
-  const needsFlow = to === 'REVIEWING' || gateStages.some((s) => s.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail'));
+  // B-080: no plan was ever written. A flow without a `plan` step may still fail in PLANNING (setup runs there when the
+  // flow is picked late), so only the standard flow (no shape) or a flow with a plan step is blocked.
+  const planMissing = to === 'IMPLEMENTING' && task.plan !== undefined && !task.plan?.trim() && (task.lastActiveState === 'PLANNING' || task.lastActiveState === 'CREATED');
+  const needsFlow = planMissing || to === 'REVIEWING' || gateStages.some((s) => s.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail'));
   const flow = typeof flowArg === 'function' ? (needsFlow ? flowArg() : undefined) : flowArg;
+  if (planMissing && (!flow || flow.plan)) return 'no_plan';
   if (flow) return flowResumeBlocker(task, gateStages, to, flow);
   const g1Index = gateStages.findLastIndex((s) => s.stage === 'g1');
   const lastG1 = g1Index >= 0 ? gateStages[g1Index] : undefined;

@@ -18,6 +18,7 @@ import {
   sortSessions,
   sourceLabel,
   taskRef,
+  queuedNote,
   waitingOnText,
 } from './board';
 
@@ -54,6 +55,13 @@ describe('labels', () => {
   it('waiting on text', () => {
     expect(waitingOnText([])).toBe('');
     expect(waitingOnText(w)).toBe('waiting on #3, #5');
+  });
+  it('queuedNote gives the dependency as the reason, slots only when nothing else holds the session (B-079)', () => {
+    expect(queuedNote({ queued: false, waitingOn: w })).toBe('');
+    expect(queuedNote({ queued: true, waitingOn: w })).toContain('#3, #5');
+    expect(queuedNote({ queued: true, waitingOn: w })).not.toContain('slots');
+    expect(queuedNote({ queued: true, waitingOn: [] })).toContain('all parallel slots are busy');
+    expect(queuedNote({ queued: true })).toContain('all parallel slots are busy');
   });
   it('depLabel for lists', () => {
     expect(depLabel({})).toBe('');

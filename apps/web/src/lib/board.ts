@@ -101,6 +101,17 @@ export function waitingOnText(w: readonly Pick<WaitingOnRef, 'seq'>[]): string {
   return w.length === 0 ? '' : `waiting on ${w.map((x) => `#${x.seq}`).join(', ')}`;
 }
 
+/**
+ * B-079: why a queued session has not started. Dependencies not yet at PR_CREATED hold it back (D-137), whatever the slots;
+ * "slots are busy" is shown only when nothing else explains the wait. '' when the session is not queued.
+ */
+export function queuedNote(t: { queued?: boolean; waitingOn?: readonly Pick<WaitingOnRef, 'seq'>[] }): string {
+  if (!t.queued) return '';
+  const w = t.waitingOn ?? [];
+  if (w.length > 0) return `Queued: waiting for ${w.map((x) => `#${x.seq}`).join(', ')} to reach a pull request. This session starts after that.`;
+  return 'Queued: all parallel slots are busy. This session starts when one frees up.';
+}
+
 /** One short label for the Sessions list / task page: "paused, waiting on #3", "waiting on #3" or '' (B-058). */
 export function depLabel(t: { waitingOn?: readonly Pick<WaitingOnRef, 'seq'>[]; paused?: boolean }): string {
   const w = waitingOnText(t.waitingOn ?? []);

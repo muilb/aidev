@@ -220,7 +220,8 @@ summary { cursor: pointer; }
 body { overflow-wrap: anywhere; }
 pre, code, .mono, .alert, .tl-item, .card, .entry { overflow-wrap: anywhere; }
 .table td, .table th { overflow-wrap: normal; }
-.table td code { white-space: nowrap; }
+/* B-077: a gate name never breaks mid-word; other code (e.g. long commands in Source) still wraps */
+.table td.nowrap code { white-space: nowrap; }
 .table td.wrap { overflow-wrap: anywhere; min-width: 220px; }
 .pre, .diff-body { overflow-wrap: normal; }
 .pre { overflow-wrap: anywhere; word-break: break-word; }

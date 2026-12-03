@@ -1458,14 +1458,14 @@ describe('Orchestrator — scheduler limits (B-026)', () => {
     const b1 = h.orchestrator.createTask({ projectId: pb.id, description: 'b1' });
     expect(h.orchestrator.runningTaskIds()).toEqual([a1.id, b1.id]);
     expect(h.orchestrator.queuedTaskIds()).toEqual([a2.id]);
-    expect(h.orchestrator.slots()).toEqual({ running: 2, max: 2, queued: 1 });
+    expect(h.orchestrator.slots()).toEqual({ running: 2, max: 2, queued: 1, waiting: 0 });
     await h.orchestrator.whenIdle();
     for (const t of [a1, a2, b1]) expect(h.tasks.get(t.id)!.state).toBe('PR_CREATED');
     const i = (pred: (e: OrchestratorEvent) => boolean) => h.events.findIndex(pred);
     expect(i((e) => e.type === 'task_state' && e.taskId === a2.id && e.to === 'PLANNING')).toBeGreaterThan(i((e) => e.type === 'task_finished' && e.taskId === a1.id));
-    expect(slots[0]).toEqual({ type: 'slots_changed', running: 1, max: 2, queued: 0 });
-    expect(slots).toContainEqual({ type: 'slots_changed', running: 2, max: 2, queued: 1 });
-    expect(slots.at(-1)).toEqual({ type: 'slots_changed', running: 0, max: 2, queued: 0 });
+    expect(slots[0]).toEqual({ type: 'slots_changed', running: 1, max: 2, queued: 0, waiting: 0 });
+    expect(slots).toContainEqual({ type: 'slots_changed', running: 2, max: 2, queued: 1, waiting: 0 });
+    expect(slots.at(-1)).toEqual({ type: 'slots_changed', running: 0, max: 2, queued: 0, waiting: 0 });
     // Consecutive duplicates are not emitted; slots_changed never reaches the audit or `subscribe`.
     expect(slots.every((s, n) => n === 0 || JSON.stringify(s) !== JSON.stringify(slots[n - 1]))).toBe(true);
     expect(h.events.some((e) => (e.type as string) === 'slots_changed')).toBe(false);
@@ -1484,7 +1484,7 @@ describe('Orchestrator — scheduler limits (B-026)', () => {
     const a3 = h.orchestrator.createTask({ projectId: h.project.id, description: 'a3' });
     expect(h.orchestrator.queuedTaskIds()).toEqual([a3.id]);
     h.orchestrator.setLimits({ maxParallel: 4, maxPerProject: 3 });
-    expect(h.orchestrator.slots()).toEqual({ running: 4, max: 4, queued: 0 });
+    expect(h.orchestrator.slots()).toEqual({ running: 4, max: 4, queued: 0, waiting: 0 });
     expect(() => h.orchestrator.setLimits({ maxParallel: 0 })).toThrow(/maxParallel/);
     await h.orchestrator.shutdown();
   });

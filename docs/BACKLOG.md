@@ -129,8 +129,8 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-088 | Live board: panel Orchestrator / Jev | M10 | S | B-071 | done |
 | B-089 | Live board: Handoff outbox | M10 | S | B-060 | done |
 | B-090 | Live board: epic log nhóm theo epic | M10 | S | B-061 | done |
-| B-091 | Coordinator không giữ slot khi đang chờ session con | fix | M | B-064a | todo |
-| B-092 | Coordinator chạm trần lượt: chờ duyệt đề xuất của lượt cuối rồi mới kết thúc | fix | S | B-086 | todo |
+| B-091 | Coordinator không giữ slot khi đang chờ session con | fix | M | B-064a | done |
+| B-092 | Coordinator chạm trần lượt: chờ duyệt đề xuất của lượt cuối rồi mới kết thúc | fix | S | B-086 | done |
 | B-093 | Gate `integrity` đếm test `t.test(` (node:test, tap) | fix | S | — | done |
 | B-094 | Mobile: nav tự cuộn tới mục đang chọn | fix | S | B-076 | done |
 

@@ -96,7 +96,7 @@ export const api = {
     flow?: string;
     /** B-056: an edited flow definition (instead of `flow`). */
     flowOverride?: FlowDraft;
-    /** B-064b: `coordinator` = an epic (409 `coordinator_disabled` / `coordinator_slots`). */
+    /** B-064b: `coordinator` = an epic (409 `coordinator_disabled`). */
     kind?: 'session' | 'coordinator';
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),

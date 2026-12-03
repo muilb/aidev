@@ -236,6 +236,17 @@ export const EPIC_SIGNOFF_DETAIL = 'signed off by user';
 /** Reason stored on the proposals still open when their coordinator ends for any other reason (D-163). */
 export const COORDINATOR_ENDED_REJECT_REASON = 'coordinator ended';
 
+/** B-091: a running coordinator and its `maxParallel` slot (see Orchestrator.coordinators). */
+export type CoordinatorSlot = 'held' | 'released' | 'requested';
+interface CoordinatorRun {
+  dirty: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  wake?: () => void;
+  slot: CoordinatorSlot;
+  grant?: () => void;
+  decided?: () => void;
+}
+
 export class Orchestrator {
   private readonly listeners = new Set<OrchestratorListener>();
   private readonly queue: string[] = [];
@@ -270,9 +281,13 @@ export class Orchestrator {
   private readonly baseSyncs = new Map<string, BaseSyncRequest>();
   /**
    * B-064: each running coordinator: `dirty` = a child changed state and no wait took it yet; `timer` = the debounce in progress;
-   * `wake` = the waiting coordinator's resolve.
+   * `wake` = the waiting coordinator's resolve. B-091 (D-164): `slot` = whether it holds a `maxParallel` slot (`held`, only
+   * while a turn runs), gave it back while waiting (`released`) or asked for one again (`requested`, `grant` resolves it);
+   * `decided` (B-092) = the resolve of a coordinator at its turn cap waiting until no proposal is open.
    */
-  private readonly coordinators = new Map<string, { dirty: boolean; timer?: ReturnType<typeof setTimeout>; wake?: () => void }>();
+  private readonly coordinators = new Map<string, CoordinatorRun>();
+  /** B-091: coordinators that asked for a slot for their next turn, in ask order; served before the task queue (D-164). */
+  private readonly slotRequests: string[] = [];
 
   constructor(
     private readonly deps: OrchestratorDeps,
@@ -312,6 +327,7 @@ export class Orchestrator {
         ...(this.deps.proposals ? { proposals: this.deps.proposals } : {}),
         maxTurns: () => this.config.coordinatorMaxTurns,
         waitForChange: (taskId, signal) => this.coordinatorWait(taskId, signal),
+        waitForDecisions: (taskId, signal) => this.coordinatorWaitDecisions(taskId, signal),
       },
     };
     if (deps.crossEvents) {
@@ -341,9 +357,27 @@ export class Orchestrator {
     return () => this.slotListeners.delete(listener);
   }
 
-  /** Running tasks, the parallel limit, queued tasks (B-026; GET /api/slots). */
+  /**
+   * Running tasks, the parallel limit, queued tasks (B-026; GET /api/slots). B-091 (D-164): a coordinator counts as running
+   * only while a turn runs; one waiting for its sessions or your decisions is `waiting`, one waiting for a slot for its next
+   * turn is `queued`.
+   */
   slots(): SlotsView {
-    return { running: this.runners.size, max: this.config.maxParallel, queued: this.queue.length };
+    let waiting = 0;
+    for (const c of this.coordinators.values()) if (c.slot === 'released') waiting++;
+    return { running: this.slotsInUse(), max: this.config.maxParallel, queued: this.queue.length + this.slotRequests.length, waiting };
+  }
+
+  /** B-091: where coordinator `taskId` stands with its `maxParallel` slot; undefined when it is not running. */
+  coordinatorSlot(taskId: string): CoordinatorSlot | undefined {
+    return this.coordinators.get(taskId)?.slot;
+  }
+
+  /** Runs holding a `maxParallel` slot: every runner except the coordinators between two turns (B-091). */
+  private slotsInUse(): number {
+    let free = 0;
+    for (const c of this.coordinators.values()) if (c.slot !== 'held') free++;
+    return this.runners.size - free;
   }
 
   /**
@@ -528,14 +562,93 @@ export class Orchestrator {
     this.config.coordinatorMaxTurns = positiveInt(n, 'coordinatorMaxTurns');
   }
 
-  /** B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait. */
-  private coordinatorWait(taskId: string, signal: AbortSignal): Promise<void> {
+  /**
+   * B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait.
+   * B-091 (D-164): the slot is given back for the wait and asked for again (ahead of the task queue) before this resolves.
+   */
+  private async coordinatorWait(taskId: string, signal: AbortSignal): Promise<void> {
     const c = this.coordinators.get(taskId);
-    if (!c) return Promise.reject(new Error(`coordinator ${taskId} is not running`));
+    if (!c) throw new Error(`coordinator ${taskId} is not running`);
     if (c.dirty && !c.timer) {
       c.dirty = false;
+      return;
+    }
+    this.releaseCoordinatorSlot(c);
+    await this.coordinatorChange(c, signal);
+    await this.acquireCoordinatorSlot(taskId, c, signal);
+  }
+
+  /**
+   * B-092 (D-164): a coordinator at its turn cap waits, without a slot, until none of its proposals is open (each one approved,
+   * rejected or failed); child sessions changing state do not wake it. Resolves at once when none is open.
+   */
+  private coordinatorWaitDecisions(taskId: string, signal: AbortSignal): Promise<void> {
+    const c = this.coordinators.get(taskId);
+    if (!c) return Promise.reject(new Error(`coordinator ${taskId} is not running`));
+    if (!this.hasOpenProposals(taskId)) return Promise.resolve();
+    this.releaseCoordinatorSlot(c);
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason);
+      const onAbort = () => {
+        c.decided = undefined;
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      c.decided = () => {
+        signal.removeEventListener('abort', onAbort);
+        c.decided = undefined;
+        resolve();
+      };
+    });
+  }
+
+  private hasOpenProposals(taskId: string): boolean {
+    return (this.deps.proposals?.list({ coordinatorTaskId: taskId, status: ['open'] }).length ?? 0) > 0;
+  }
+
+  /** B-091: the coordinator stops counting against `maxParallel` (a queued task may take the slot now). */
+  private releaseCoordinatorSlot(c: CoordinatorRun): void {
+    if (c.slot !== 'held') return;
+    c.slot = 'released';
+    this.kick();
+  }
+
+  /**
+   * B-091 (D-164): take a `maxParallel` slot for the coordinator's next turn: at once when one is free, else at the next one
+   * that frees up, before any queued task (FIFO among coordinators). Rejects (and drops the request) on abort.
+   */
+  private acquireCoordinatorSlot(taskId: string, c: CoordinatorRun, signal: AbortSignal): Promise<void> {
+    if (c.slot === 'held') return Promise.resolve();
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (!this.shuttingDown && this.slotRequests.length === 0 && this.slotsInUse() < this.config.maxParallel) {
+      c.slot = 'held';
+      this.emitSlots();
       return Promise.resolve();
     }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        c.grant = undefined;
+        c.slot = 'released';
+        const i = this.slotRequests.indexOf(taskId);
+        if (i >= 0) this.slotRequests.splice(i, 1);
+        this.emitSlots();
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      c.slot = 'requested';
+      c.grant = () => {
+        signal.removeEventListener('abort', onAbort);
+        c.grant = undefined;
+        c.slot = 'held';
+        resolve();
+      };
+      this.slotRequests.push(taskId);
+      this.emitSlots();
+    });
+  }
+
+  /** The debounced "a child changed state" wait of `coordinatorWait` (B-064). */
+  private coordinatorChange(c: CoordinatorRun, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal.aborted) return reject(signal.reason);
       const onAbort = () => {
@@ -1185,9 +1298,15 @@ export class Orchestrator {
    */
   private kick(): void {
     if (this.kickHold > 0) return; // B-063: a split is being created; its caller kicks afterwards
-    while (!this.shuttingDown && this.runners.size < this.config.maxParallel) {
+    while (!this.shuttingDown && this.slotsInUse() < this.config.maxParallel) {
+      // B-091 (D-164): a coordinator waiting to run its next turn goes before every queued task, so an epic never starves.
+      const asking = this.slotRequests.shift();
+      if (asking !== undefined) {
+        this.coordinators.get(asking)?.grant?.();
+        continue;
+      }
       // B-058: a task waiting for a dependency stays queued without holding back the tasks behind it.
-      // B-064: a coordinator holds a maxParallel slot but not a project slot (it never writes; its children need that slot).
+      // B-064: a coordinator holds a maxParallel slot (only during a turn, B-091) but never a project slot (it never writes).
       const i = this.queue.findIndex((id) => {
         const t = this.deps.tasks.get(id);
         return (t === undefined || t.kind === 'coordinator' || this.projectRunning(t.projectId) < this.config.maxPerProject) && this.waitingOn(id).length === 0;
@@ -1213,7 +1332,7 @@ export class Orchestrator {
   private emitSlots(): void {
     const now = this.slots();
     const last = this.lastSlots;
-    if (last && last.running === now.running && last.max === now.max && last.queued === now.queued) return;
+    if (last && last.running === now.running && last.max === now.max && last.queued === now.queued && last.waiting === now.waiting) return;
     this.lastSlots = now;
     for (const l of this.slotListeners) {
       try {
@@ -1229,7 +1348,7 @@ export class Orchestrator {
     this.runners.set(taskId, runner);
     const started = this.deps.tasks.get(taskId);
     if (started && started.kind !== 'coordinator') this.runProjects.set(taskId, started.projectId);
-    if (started?.kind === 'coordinator') this.coordinators.set(taskId, { dirty: false });
+    if (started?.kind === 'coordinator') this.coordinators.set(taskId, { dirty: false, slot: 'held' });
     // Start asynchronously so createTask() returns before any transition happens.
     const run = Promise.resolve()
       .then(() => {
@@ -1248,6 +1367,8 @@ export class Orchestrator {
         const c = this.coordinators.get(taskId);
         if (c?.timer) clearTimeout(c.timer);
         this.coordinators.delete(taskId);
+        const asked = this.slotRequests.indexOf(taskId);
+        if (asked >= 0) this.slotRequests.splice(asked, 1);
         this.kick();
       });
     this.runs.set(taskId, run);
@@ -1314,6 +1435,11 @@ export class Orchestrator {
     // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
     if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
     if (body.type === 'task_state') this.childChanged(body.taskId);
+    // B-092: a coordinator waiting at its turn cap ends once its last open proposal is decided.
+    if (body.type === 'proposal_decided' && body.taskId === body.coordinatorTaskId) {
+      const c = this.coordinators.get(body.taskId);
+      if (c?.decided && !this.hasOpenProposals(body.taskId)) c.decided();
+    }
     // After the listeners, so they see the commit's `diff` before any `overlap_detected` it causes.
     if (this.overlaps) {
       try {

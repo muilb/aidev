@@ -124,8 +124,13 @@ export interface TaskRunnerHost {
     proposals?: ProposalStore;
     /** `coordinatorMaxTurns`, read at every turn. */
     maxTurns(): number;
-    /** Resolves after a child of `taskId` changed state (debounced, or at once if one did since the last wait); rejects on abort. */
+    /**
+     * Resolves after a child of `taskId` changed state (debounced, or at once if one did since the last wait); rejects on
+     * abort. B-091: the coordinator's `maxParallel` slot is given back for the wait and taken again before this resolves.
+     */
     waitForChange(taskId: string, signal: AbortSignal): Promise<void>;
+    /** B-092: resolves once no proposal of `taskId` is open (slot given back meanwhile); rejects on abort. */
+    waitForDecisions(taskId: string, signal: AbortSignal): Promise<void>;
   };
 }
 
@@ -1297,20 +1302,27 @@ export class TaskRunner {
         }
         return { ...r, changed };
       },
-      waitForChange: async () => {
-        try {
-          await co.waitForChange(task.id, signal);
-        } catch (e) {
-          this.checkStopped(ctx);
-          throw e;
-        }
-      },
+      waitForChange: () => this.coordinatorWait(ctx, () => co.waitForChange(task.id, signal)),
+      waitForDecisions: () => this.coordinatorWait(ctx, () => co.waitForDecisions(task.id, signal)),
       record: (body, actor) => this.record(body, actor),
       checkStopped: () => this.checkStopped(ctx),
       done: (detail) => {
+        // A stop or sign-off that landed together with the last decision wins (its own end, D-162).
+        this.checkStopped(ctx);
         throw new TaskEnd('STOPPED', 'coordinator_done', detail);
       },
     });
+  }
+
+  /** A coordinator wait: an abort ends the run as a stop (or sign-off); one that raced a wake-up is caught right after it. */
+  private async coordinatorWait(ctx: RunContext, wait: () => Promise<void>): Promise<void> {
+    try {
+      await wait();
+    } catch (e) {
+      this.checkStopped(ctx);
+      throw e;
+    }
+    this.checkStopped(ctx);
   }
 
   // ---------------------------------------------------------------- step functions (one per flow step kind, D-123)

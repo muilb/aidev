@@ -1,14 +1,17 @@
 import { Link } from 'react-router-dom';
 import { currentStepOf, sessionGroup, stepLabel, type BoardSession } from '../lib/board';
-import { sessionStatus } from '../lib/boardFlow';
-import { sessionAgents, sessionDeps, sessionNow } from '../lib/boardLayout';
+import { cardAgents, isLive, sessionStatus } from '../lib/boardFlow';
+import { sessionDeps, sessionNow } from '../lib/boardLayout';
 import { sessionTitle } from '../lib/sessions';
 
-/* B-085 / B-100: a session as a compact dispatch card (#seq + title, flow · agents, step bar, now, dependency, status).
-   Clicking it selects the session: its swimlane is shown in the wide block below the diagram (board/SessionSwimlane.tsx). */
+/* B-085 / B-100: a session as a compact dispatch card (#seq + title, flow, step bar, now, dependency, status).
+   Clicking it selects the session: its swimlane is shown in the wide block below the diagram (board/SessionSwimlane.tsx).
+   B-101: the agents of the session with their state (from the same swimlane); the status dot pulses (`live`) while an
+   agent works or the session needs you. Inside the <button> only phrasing elements, so the list is spans with list roles. */
 export function SessionCard({ s, selected, onSelect }: { s: BoardSession; selected: boolean; onSelect: (taskId: string) => void }) {
   const cur = currentStepOf(s);
-  const agents = sessionAgents(s);
+  const agents = cardAgents(s);
+  const live = isLive(s);
   const now = sessionNow(s);
   const deps = sessionDeps(s);
   const group = sessionGroup(s);
@@ -27,15 +30,28 @@ export function SessionCard({ s, selected, onSelect }: { s: BoardSession; select
       <button type="button" className="board-card-select" aria-pressed={selected} data-testid="board-session-select" onClick={() => onSelect(s.taskId)}>
         <span className="board-card-top">
           <strong className="board-card-seq mono">#{s.seq}</strong>
-          <span className={`board-now-dot now-${now.kind}${now.tone ? ` agent-${now.tone}` : ''}`} aria-hidden="true" />
+          <span className={`board-now-dot now-${now.kind}${now.tone ? ` agent-${now.tone}` : ''}${live ? ' live' : ''}`} aria-hidden="true" data-testid="board-session-dot" data-live={String(live)} />
         </span>
         <span className="board-card-title">{sessionTitle(s, 60)}</span>
-        <span className="board-card-meta small" data-testid="board-session-agents">
-          <span className="mono board-flow">{s.flow}</span>
+        <span className="mono board-flow small">flow {s.flow}</span>
+        <span className="card-agents" role="list" aria-label="Agents" data-testid="board-session-agents">
           {agents.map((a) => (
-            <span key={a.key} className={`agent-tag mono agent-${a.tone}`} data-agent={a.key} data-tone={a.tone}>
-              <span className="agent-swatch" aria-hidden="true" />
-              {a.label}
+            <span
+              key={a.key}
+              role="listitem"
+              className={`card-agent agent-${a.tone} state-${a.state}`}
+              data-testid="board-session-agent"
+              data-agent={a.key}
+              data-tone={a.tone}
+              data-state={a.state}
+              title={`${a.name}${a.sub ? ` · ${a.sub}` : ''} · ${a.text}`}
+            >
+              <span className={`card-agent-dot${a.state === 'running' ? ' live' : ''}`} aria-hidden="true" />
+              <span className="card-agent-name mono">
+                {a.name}
+                {a.sub && <span className="card-agent-sub"> · {a.sub}</span>}
+              </span>
+              <span className="card-agent-state">{a.text}</span>
             </span>
           ))}
         </span>

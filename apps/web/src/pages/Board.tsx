@@ -49,7 +49,8 @@ export function BoardPage() {
             <CoordinatorStrip coordinators={coordinators} onDecided={reload} />
             <FlowDiagram b={b as typeof b & BoardPanelsData} epics={boardEpics(b)} groups={groups} selectedId={selectedId} onSelect={setPicked} onDecided={reload} />
           </div>
-          {selected && <SessionSwimlane s={selected} events={b.events} />}
+          {/* keyed: a new selection mounts the block again, with its short fade-in (B-101) */}
+          {selected && <SessionSwimlane key={selected.taskId} s={selected} events={b.events} />}
           <h2 className="section-title">Gate locks</h2>
           {b.locks.length === 0 ? (
             <p className="board-none muted small" data-testid="board-locks-empty">

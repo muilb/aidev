@@ -567,6 +567,7 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
   --agent-x2: #c2417a;
   --agent-x3: #6b8e23;
   --agent-x4: #b45309;
+  --wire: #b8bfca;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -581,6 +582,7 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
     --agent-x2: #f472b6;
     --agent-x3: #a3e635;
     --agent-x4: #fb923c;
+    --wire: #3e4757;
   }
 }
 .agent-claude { --agent: var(--agent-claude); }
@@ -605,14 +607,13 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 
 /* dispatch cards (B-085) */
 .board-groups { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.board-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.board-group-title { margin: 0; font-size: 0.95rem; }
+.board-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.board-group-title { margin: 0; font-size: 0.95rem; align-self: flex-start; max-width: 100%; }
 .board-row { min-width: 0; }
 .board-row.group-needs { border-color: var(--wait); }
 .board-row.group-running { border-left: 3px solid var(--run); }
 .board-card-meta, .board-card-now { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .board-flow { color: var(--muted); }
-.agent-tag { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .board-now { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .board-now-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--agent, var(--muted)); align-self: center; flex-shrink: 0; }
 .board-now.now-running:not([class*='agent-']) .board-now-dot { background: var(--run); }
@@ -676,7 +677,10 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .coord-body { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; }
 
 /* flow diagram */
-.flow { container-type: inline-size; display: flex; flex-direction: column; min-width: 0; }
+.flow { container-type: inline-size; position: relative; display: flex; flex-direction: column; gap: 30px; min-width: 0; }
+/* B-101: everything but the connector overlay is positioned, so it paints above the lines (lines end under a box's edge) */
+.flow > :not(.flow-wires):not(.flow-dots) { position: relative; }
+.flow-row.flow-top { gap: 22px 44px; }
 .flow-row { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 14px; }
 .flow-row.flow-pair { align-items: stretch; }
 .flow-box { --box: var(--muted); flex: 0 1 340px; min-width: 0; box-sizing: border-box; border: 1px dashed color-mix(in srgb, var(--box) 60%, var(--border)); border-radius: 8px; background: var(--surface); padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
@@ -697,25 +701,56 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .flow-pair { flex-wrap: nowrap; gap: 0; }
 .flow-pair > .flow-box { flex: 1 1 0; max-width: 470px; }
 .flow-asks { flex: 0 0 64px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; color: var(--muted); font-size: 0.7rem; }
-.flow-h { display: block; width: calc(100% - 8px); height: 1px; background: var(--agent-jev); }
-.flow-v { width: 1px; height: 26px; margin: 0 auto; background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.flow-asks-gap { display: block; width: 100%; height: 10px; }
 .flow-dispatch { margin: 0 auto; max-width: 560px; box-sizing: border-box; text-align: center; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); padding: 5px 10px; color: var(--muted); }
-.flow-ticks { display: flex; justify-content: space-around; height: 22px; }
-.flow-ticks > span { width: 1px; background: color-mix(in srgb, var(--muted) 45%, transparent); }
-.flow-sessions { min-width: 0; }
+.flow-sessions { min-width: 0; padding: 0 16px; }
 .flow-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .flow-proposal-text { overflow-wrap: anywhere; }
 @container (max-width: 640px) {
   .flow-pair { flex-direction: column; align-items: stretch; }
   .flow-pair > .flow-box { max-width: none; }
   .flow-asks { flex: none; flex-direction: row; height: 30px; gap: 8px; }
-  .flow-h { width: 1px; height: 100%; }
+  .flow-asks-gap { width: 1px; height: 100%; }
   .flow-box, .box-you:has(.board-events) { flex: 1 1 100%; max-width: none; }
+}
+/* one card per row (phone): only the left rail, no right lane */
+@container (max-width: 400px) {
+  .flow-sessions { padding: 0 0 0 14px; }
+}
+
+/* B-101 (D-168): measured connectors (lib/boardWires.ts) and the dots that travel along them */
+.flow-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
+.flow-wire { fill: none; stroke: var(--wire); stroke-width: 1; }
+.flow-wire.wire-proposal { stroke: color-mix(in srgb, var(--agent-coord) 60%, var(--wire)); }
+.flow-wire.wire-asks { stroke: var(--agent-jev); }
+.flow-dots { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.flow-dot { position: absolute; top: 0; left: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--agent, var(--run)); offset-rotate: 0deg; offset-anchor: 50% 50%; opacity: 0; animation: flow-travel 2s linear infinite; }
+.flow-dot.dot-proposal { --agent: var(--agent-coord); }
+.flow-dot.dot-asks { --agent: var(--agent-jev); animation-name: flow-bounce; animation-direction: alternate; animation-timing-function: ease-in-out; }
+@keyframes flow-travel { 0% { offset-distance: 0%; opacity: 0; } 12%, 88% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
+@keyframes flow-bounce { 0% { offset-distance: 0%; opacity: 0.2; } 20%, 80% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0.2; } }
+
+/* B-101: motion only where something happens; all of it off under prefers-reduced-motion */
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes run-scan { from { background-position: 0 0; } to { background-position: 24px 0; } }
+@keyframes swim-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.live { animation: live-pulse 1.4s ease-in-out infinite; }
+.board-card.group-running .board-seg.step-running, .swim-cell.cell-running {
+  background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0 6px, transparent 6px 12px);
+  background-size: 24px 100%;
+  animation: run-scan 0.9s linear infinite;
+}
+.swim-cell.cell-running { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--run) 14%, transparent) 0 6px, transparent 6px 12px); }
+.board-swimblock { animation: swim-in 150ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .live, .board-card.group-running .board-seg.step-running, .swim-cell.cell-running, .board-swimblock, .dot.tone-run { animation: none; }
+  .flow-dot { display: none; }
+  .board-card { transition: none; }
 }
 
 /* compact session cards, side by side */
-.board-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 10px; }
-.board-card { position: relative; display: flex; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.board-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 18px 10px; }
+.board-card { position: relative; display: flex; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); transition: border-color 150ms ease-out, box-shadow 150ms ease-out; }
 .board-card.group-needs { border-color: var(--wait); }
 .board-card.group-running { border-left: 3px solid var(--run); }
 .board-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
@@ -725,7 +760,19 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .board-card-top { display: flex; align-items: center; gap: 8px; padding-right: 44px; }
 .board-card-seq { font-size: 0.95rem; }
 .board-card-title { font-weight: 600; font-size: 0.86rem; line-height: 1.3; min-height: 2.6em; overflow-wrap: anywhere; }
-.board-card .board-card-meta { gap: 2px 8px; }
+.board-card .board-flow { margin-top: -2px; }
+/* B-101: the agents of the card, each with its state */
+.card-agents { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 0.72rem; line-height: 1.35; }
+.card-agent { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.card-agent-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--agent, var(--muted)); }
+.card-agent.state-waiting .card-agent-dot, .card-agent.state-idle .card-agent-dot { background: transparent; box-shadow: inset 0 0 0 1px var(--agent, var(--muted)); }
+.card-agent-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.card-agent-sub { color: var(--muted); }
+.card-agent-state { flex: none; color: var(--muted); }
+.card-agent.state-running .card-agent-state { color: var(--run); font-weight: 600; }
+.card-agent.state-needs-you .card-agent-state { color: var(--wait); font-weight: 600; }
+.card-agent.state-done .card-agent-state { color: var(--ok); }
+.card-agent.state-failed .card-agent-state { color: var(--bad); }
 .board-card .board-now { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .board-card-badges { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-card .badge { white-space: normal; font-size: 0.72rem; padding: 2px 8px; }

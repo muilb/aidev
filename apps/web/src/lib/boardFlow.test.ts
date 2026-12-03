@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardCoordinator, BoardSession } from './board';
 import {
-  connectorCount,
+  cardAgents,
   coordinatorKnown,
   defaultSelectedId,
   dispatchText,
+  isLive,
+  isWorking,
   latestProposal,
   needsYou,
   orderedSessions,
@@ -93,9 +95,6 @@ describe('compact card status / dispatch strip (B-100)', () => {
     expect(dispatchText(list, true)).toBe('dispatch to child sessions · 2 running · 1 queued · each in its own worktree');
     expect(dispatchText([], false)).toBe('dispatch to sessions · 0 running · 0 queued · each in its own worktree');
   });
-  it('connector lines: one per card, 1 to 5', () => {
-    expect([0, 1, 3, 9].map(connectorCount)).toEqual([1, 1, 3, 5]);
-  });
 });
 
 describe('coordinator boxes of the diagram (B-100)', () => {
@@ -132,5 +131,86 @@ describe('coordinator boxes of the diagram (B-100)', () => {
     const sessions = [session({ seq: 31, taskId: 't31', epic: old }), session({ seq: 32, taskId: 't32', epic: old })];
     const epics = boardEpics({ sessions, coordinators: [c] });
     expect(signoffLines(epics, [c])).toEqual(['#20: 1 / 3 child PRs created · sign off in the coordinator column', '#30 signed off · 2 child sessions still on the board']);
+  });
+});
+
+describe('agents of a card (B-101)', () => {
+  const STANDARD: SwimStep[] = [
+    { id: 'plan', kind: 'plan' },
+    { id: 'approve-plan', kind: 'approval', point: 'plan' },
+    { id: 'implement', kind: 'implement' },
+    { id: 'g1', kind: 'gate', stage: 'g1' },
+    { id: 'review', kind: 'review' },
+    { id: 'pr', kind: 'pr' },
+  ];
+  const BUGFIX: SwimStep[] = [
+    { id: 'repro', kind: 'repro', agent: 'tester' },
+    { id: 'fix', kind: 'fix', agent: 'builder' },
+    { id: 'review', kind: 'review', agents: ['security', 'perf'], merge: 'all-pass' },
+    { id: 'pr', kind: 'pr' },
+  ];
+  const states = (s: BoardSession) => cardAgents(s).map((a) => [a.name, a.sub ?? '', a.state]);
+  const ev = (type: string, data: object) => ({ id: 0, type, data });
+  const implementing = [ev('task_created', { approvePlan: false }), ev('task_state', { to: 'PLANNING' }), ev('task_state', { to: 'IMPLEMENTING' })];
+
+  it('roles with their provider: the one at work runs, the next one waits; the orchestrator only while it holds a step', () => {
+    const s = session({ flowSteps: STANDARD, audit: implementing });
+    expect(states(s)).toEqual([
+      ['implementer', 'claude', 'running'],
+      ['reviewer', 'codex', 'waiting'],
+    ]);
+    expect(isWorking(s) && isLive(s)).toBe(true);
+    const awaiting = [ev('task_created', { approvePlan: true }), ev('task_state', { to: 'PLANNING' }), ev('task_state', { to: 'AWAITING_PLAN_APPROVAL' }), ev('awaiting_approval', { kind: 'plan' })];
+    const w = session({ flowSteps: STANDARD, audit: awaiting });
+    expect(states(w)).toEqual([
+      ['implementer', 'claude', 'waiting'],
+      ['reviewer', 'codex', 'waiting'],
+      ['orchestrator', '', 'needs-you'],
+    ]);
+    expect(cardAgents(w).map((a) => a.text)).toEqual(['waiting', 'waiting', 'needs you']);
+    expect([isWorking(w), isLive(w)]).toEqual([false, true]);
+  });
+
+  it('flow agents and the reviewers of a merged review (done once voted); Jev while the session is alive and Jev answered', () => {
+    const audit = [
+      ev('skill_selected', { auto: true, choice: { source: 'jev', confidence: 0.9 } }),
+      ev('agent_prompt', { phase: 'implement', providerId: 'claude' }),
+      ev('agent_prompt', { phase: 'implement', providerId: 'claude' }),
+      ev('task_state', { to: 'REVIEWING' }),
+      ev('review', { vote: true, agent: 'security', verdict: 'pass', iteration: 1 }),
+    ];
+    const s = session({ flow: 'bugfix', flowSteps: BUGFIX, audit });
+    expect(states(s)).toEqual([
+      ['@tester', '', 'done'],
+      ['@builder', '', 'done'],
+      ['@security', '', 'done'],
+      ['@perf', '', 'running'],
+      ['jev', '1 answer', 'done'],
+    ]);
+    const fallbackOnly = audit.map((e) => (e.type === 'skill_selected' ? ev('skill_selected', { auto: true, choice: { source: 'fallback' } }) : e));
+    expect(states(session({ flow: 'bugfix', flowSteps: BUGFIX, audit: fallbackOnly })).map((x) => x[0])).not.toContain('jev');
+    expect(cardAgents(s).find((a) => a.key === 'tester')?.tone).toBe('claude');
+    const ended = session({ flow: 'bugfix', flowSteps: BUGFIX, audit: [...audit, ev('task_state', { to: 'PR_CREATED' })] });
+    expect(states(ended).map((x) => x[0])).not.toContain('jev');
+    expect(states(ended).every((x) => x[2] === 'done')).toBe(true);
+  });
+
+  it('a failed gate sends the flow back: the agents wait again while the session lives, failed once it ended', () => {
+    const audit = [...implementing, ev('task_state', { to: 'G1' }), ev('gate_results', { stage: 'g1', status: 'fail', iteration: 1, attempt: 1 })];
+    const flow: SwimStep[] = [{ id: 'implement', kind: 'implement' }, { id: 'review', kind: 'review', on_fail: 'implement' }];
+    const reviewFail = [ev('task_state', { to: 'IMPLEMENTING' }), ev('task_state', { to: 'REVIEWING' }), ev('review', { verdict: 'fail', iteration: 1 })];
+    expect(states(session({ flowSteps: STANDARD, audit }))[0]).toEqual(['implementer', 'claude', 'done']);
+    expect(states(session({ flowSteps: flow, audit: reviewFail }))[1]).toEqual(['reviewer', 'codex', 'waiting']);
+    expect(states(session({ flowSteps: flow, audit: [...reviewFail, ev('task_state', { to: 'FAILED' })] }))[1]).toEqual(['reviewer', 'codex', 'failed']);
+  });
+
+  it('without flow steps (older server): implementer and reviewer, idle; queued and paused cards do not move', () => {
+    expect(states(session())).toEqual([
+      ['implementer', 'claude', 'idle'],
+      ['reviewer', 'codex', 'idle'],
+    ]);
+    expect(isWorking(session({ queued: true }))).toBe(false);
+    expect(isLive(session({ waitingOn: after3 }))).toBe(false);
+    expect(isWorking(session())).toBe(true);
   });
 });

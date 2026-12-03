@@ -1,4 +1,5 @@
 import { CoordinatorSettings } from '../CoordinatorSettings';
+import { ParallelSettings } from '../ParallelSettings';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
@@ -382,6 +383,7 @@ export function SettingsPage() {
 
       <ModelsSection settings={settings.data} onSaved={settings.reload} />
 
+      <ParallelSettings settings={settings.data} onSaved={settings.reload} />
       <CoordinatorSettings settings={settings.data} onSaved={settings.reload} />
 
       <h2 className="section-title">Session defaults and safety</h2>

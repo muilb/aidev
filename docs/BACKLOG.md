@@ -133,6 +133,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-092 | Coordinator chạm trần lượt: chờ duyệt đề xuất của lượt cuối rồi mới kết thúc | fix | S | B-086 | done |
 | B-093 | Gate `integrity` đếm test `t.test(` (node:test, tap) | fix | S | — | done |
 | B-094 | Mobile: nav tự cuộn tới mục đang chọn | fix | S | B-076 | done |
+| B-095 | Settings: ô Max parallel / Max per project | fix | S | — | done |
 
 ## 4. Chi tiết từng item
 

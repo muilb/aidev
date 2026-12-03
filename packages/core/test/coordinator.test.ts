@@ -123,6 +123,52 @@ describe('coordinator (B-064)', () => {
   });
 });
 
+describe('epic sign-off (B-086, D-162)', () => {
+  it('rejects open proposals, ends the coordinator coordinator_done, leaves the children running; then terminal', async () => {
+    const x = setup();
+    const c = coordinator(x);
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const [first, second] = x.proposals.list({ coordinatorTaskId: c.id });
+    x.orchestrator.approveProposal(second!.id); // the docs part: one child, waits at its plan approval (inherited)
+    const [child] = x.orchestrator.children(c.id);
+    await until(() => x.tasks.get(child!.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    await until(() => x.tasks.get(c.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const open = x.proposals.list({ coordinatorTaskId: c.id, status: ['open'] }).map((p) => p.id);
+    expect(open).toContain(first!.id);
+
+    const r = x.orchestrator.signOffEpic(c.id);
+    expect(r).toEqual({ openRejected: open, children: [child!.id] });
+    await until(() => x.tasks.get(c.id)!.state === 'STOPPED');
+    expect(x.tasks.get(c.id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'signed off by user' });
+    expect(of(x, 'task_finished', c.id)[0]).toMatchObject({ state: 'STOPPED', reason: 'coordinator_done', detail: 'signed off by user' });
+    expect(x.proposals.list({ coordinatorTaskId: c.id, status: ['open'] })).toEqual([]);
+    expect(x.proposals.get(first!.id)).toMatchObject({ status: 'rejected', decision: { reason: 'epic signed off' } });
+    expect(of(x, 'epic_signed_off', c.id)).toEqual([expect.objectContaining({ children: [child!.id], openRejected: open })]);
+    expect(x.audit.list({ taskId: c.id }).find((e) => e.type === 'epic_signed_off')!.actor).toBe('user');
+    // The child is not stopped by the sign-off.
+    expect(x.tasks.get(child!.id)!.state).toBe('AWAITING_PLAN_APPROVAL');
+    expect(x.orchestrator.runningTaskIds()).toContain(child!.id);
+
+    expect(() => x.orchestrator.signOffEpic(c.id)).toThrow(expect.objectContaining({ code: 'terminal' }));
+    expect(() => x.orchestrator.signOffEpic(child!.id)).toThrow(expect.objectContaining({ code: 'not_coordinator' }));
+    expect(() => x.orchestrator.signOffEpic('nope')).toThrow(expect.objectContaining({ code: 'not_found' }));
+    x.orchestrator.stop(child!.id);
+    await x.orchestrator.whenIdle();
+  });
+
+  it('a queued coordinator ends at once', async () => {
+    const x = setup({ config: { maxParallel: 1 } });
+    const s = x.orchestrator.createTask({ projectId: x.project.id, description: 'a session', approvePlan: true });
+    const c = coordinator(x);
+    expect(x.orchestrator.queuedTaskIds()).toContain(c.id);
+    expect(x.orchestrator.signOffEpic(c.id)).toEqual({ openRejected: [], children: [] });
+    expect(x.tasks.get(c.id)).toMatchObject({ state: 'STOPPED', endReason: 'coordinator_done', endDetail: 'signed off by user' });
+    expect(x.orchestrator.queuedTaskIds()).not.toContain(c.id);
+    x.orchestrator.stop(s.id);
+    await x.orchestrator.whenIdle();
+  });
+});
+
 describe('parseCoordinatorOutput', () => {
   it('accepts fenced JSON and an empty list; rejects bad kinds, bad payloads, unknown fields', () => {
     expect(parseCoordinatorOutput('```json\n{"proposals":[]}\n```')).toEqual({ ok: true, proposals: [] });

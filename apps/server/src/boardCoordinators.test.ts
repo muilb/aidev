@@ -93,4 +93,38 @@ describe('GET /api/board coordinators (B-064b)', () => {
     for (const k of ctx.orchestrator.children(id)) ctx.orchestrator.stop(k.id);
     await ctx.orchestrator.whenIdle();
   });
+
+  it('B-086: split parts, tokens and queued on the card; sign-off rejects open proposals and ends the coordinator, children keep running; 409 terminal', async () => {
+    await put('/api/settings', { coordinatorEnabled: true, maxParallel: 3 });
+    const id = (await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true })).json().task.id as string;
+    await until(async () => ((await getJson('/api/board')).coordinators[0]?.openProposals.length ?? 0) === 2);
+    const c = (await getJson('/api/board')).coordinators[0];
+    expect(c).toMatchObject({ queued: false, split: [] });
+    expect(c.tokensUsed).toBeGreaterThan(0);
+    expect((await post(`/api/proposals/${c.openProposals[0].id}/approve`)).statusCode).toBe(200);
+    const after = (await getJson('/api/board')).coordinators[0];
+    expect(after.split.length).toBe(after.children.length);
+    expect(after.split.map((s: { seq: number }) => s.seq)).toEqual(after.children.map((k: { seq: number }) => k.seq));
+    expect(after.split.some((s: { after: string[] }) => s.after.length > 0)).toBe(true);
+    const kids = ctx.orchestrator.children(id).map((k) => k.id);
+    await until(() => kids.every((k) => ctx.tasks.get(k)!.state !== 'CREATED' || ctx.orchestrator.queuedTaskIds().includes(k)));
+
+    expect((await post('/api/coordinators/nope/signoff')).statusCode).toBe(404);
+    expect((await post(`/api/coordinators/${kids[0]}/signoff`)).json()).toMatchObject({ code: 'not_coordinator' });
+    const open = ctx.deps.proposals!.list({ coordinatorTaskId: id, status: ['open'] }).map((p) => p.id);
+    const r = await post(`/api/coordinators/${id}/signoff`);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ openRejected: open, children: kids });
+    await until(() => ctx.tasks.get(id)!.state === 'STOPPED');
+    expect(ctx.tasks.get(id)).toMatchObject({ endReason: 'coordinator_done', endDetail: 'signed off by user' });
+    expect(ctx.deps.proposals!.list({ coordinatorTaskId: id, status: ['open'] })).toEqual([]);
+    expect(ctx.audit.list({ taskId: id }).filter((e) => e.type === 'epic_signed_off')).toEqual([expect.objectContaining({ actor: 'user', payload: { children: kids, openRejected: open } })]);
+    expect(kids.every((k) => ctx.tasks.get(k)!.state !== 'STOPPED')).toBe(true);
+    expect((await getJson('/api/board')).coordinators).toEqual([]);
+    const again = await post(`/api/coordinators/${id}/signoff`);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: 'terminal' });
+    for (const k of kids) ctx.orchestrator.stop(k);
+    await ctx.orchestrator.whenIdle();
+  });
 });

@@ -124,7 +124,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-083 | Web: chi tiết session coordinator (badge, nút, JSON thô) | fix | S | B-064b | done |
 | B-084 | Live board: header tóm tắt epic, banner, chú thích agent | M10 | S | B-062 | todo |
 | B-085 | Live board: swimlane mở sẵn theo agent, cột Running now, card session có agent/now/phụ thuộc | M10 | M | B-071 | todo |
-| B-086 | Live board: card coordinator đầy đủ + Epic sign-off | M10 | M | B-064b | todo |
+| B-086 | Live board: card coordinator đầy đủ + Epic sign-off | M10 | M | B-064b | done |
 | B-087 | Live board: Decision inbox (pending, nguồn, auto-rules) | M10 | S | B-062 | done |
 | B-088 | Live board: panel Orchestrator / Jev | M10 | S | B-071 | done |
 | B-089 | Live board: Handoff outbox | M10 | S | B-060 | done |

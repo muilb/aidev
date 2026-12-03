@@ -207,6 +207,29 @@ export class ProposalError extends Error {
   }
 }
 
+/** Thrown by Orchestrator.signOffEpic (B-086, D-162): `not_found` 404, `not_coordinator` 400, `terminal` 409. */
+export class EpicSignoffError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'not_coordinator' | 'terminal',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'EpicSignoffError';
+  }
+}
+
+/** What Orchestrator.signOffEpic did. */
+export interface EpicSignoff {
+  /** Ids of the proposals that were still open and are now rejected ("epic signed off"). */
+  openRejected: number[];
+  /** Child sessions of the epic; never stopped by a sign-off. */
+  children: string[];
+}
+
+/** Reason stored on the proposals a sign-off rejects, and the end detail of the coordinator (D-162). */
+export const EPIC_SIGNOFF_REJECT_REASON = 'epic signed off';
+export const EPIC_SIGNOFF_DETAIL = 'signed off by user';
+
 export class Orchestrator {
   private readonly listeners = new Set<OrchestratorListener>();
   private readonly queue: string[] = [];
@@ -680,6 +703,38 @@ export class Orchestrator {
       this.recordProposalDecided(done, 'reject', { ...(why !== undefined ? { reason: why } : {}), affected: typeof target === 'string' ? [target] : [] });
       return done;
     });
+  }
+
+  /**
+   * B-086 (D-162): the user signs off the epic of coordinator `taskId`: every open proposal is rejected (reason "epic signed
+   * off"), `epic_signed_off` is audited, then the coordinator ends STOPPED `coordinator_done` ("signed off by user"); a running
+   * coordinator ends once its run sees the abort (asynchronously), a queued one at once. Child sessions are not touched: they
+   * keep running and their PR / merge needs no sign-off. Throws EpicSignoffError (`terminal` once the coordinator has ended).
+   */
+  signOffEpic(taskId: string): EpicSignoff {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new EpicSignoffError('not_found', `task not found: ${taskId}`);
+    if (task.kind !== 'coordinator') throw new EpicSignoffError('not_coordinator', `task #${task.seq} is not a coordinator`);
+    if (isTerminalState(task.state) || this.resumes.has(taskId)) throw new EpicSignoffError('terminal', `coordinator #${task.seq} has already ended`);
+    const open = this.deps.proposals?.list({ coordinatorTaskId: taskId, status: ['open'] }) ?? [];
+    const openRejected: number[] = [];
+    for (const p of open) {
+      this.rejectProposal(p.id, EPIC_SIGNOFF_REJECT_REASON);
+      openRejected.push(p.id);
+    }
+    const children = this.children(taskId).map((c) => c.id);
+    this.record({ type: 'epic_signed_off', taskId, children, openRejected }, 'user');
+    const end = { reason: 'coordinator_done' as const, detail: EPIC_SIGNOFF_DETAIL };
+    const runner = this.runners.get(taskId);
+    if (runner) {
+      runner.abort(new Error(EPIC_SIGNOFF_DETAIL), end);
+      return { openRejected, children };
+    }
+    const i = this.queue.indexOf(taskId);
+    if (i >= 0) this.queue.splice(i, 1);
+    this.endStored(task, 'STOPPED', end.reason, end.detail);
+    this.kick();
+    return { openRejected, children };
   }
 
   private depStore(): TaskDepStore {

@@ -297,6 +297,90 @@ export interface BoardCoordinator {
   maxTurns: number;
   children: BoardCoordinatorChild[];
   openProposals: BoardProposal[];
+  /** B-086 (absent from an older server): waiting in the queue for a slot. */
+  queued?: boolean;
+  /** B-086: tokens used by the epic (coordinator + children). */
+  tokensUsed?: number;
+  /** B-086: parts of every approved split, in creation order. */
+  split?: BoardSplitPart[];
+}
+
+/** B-086: one part of an approved split (server `BoardSplitPart`). */
+export interface BoardSplitPart {
+  key: string;
+  description: string;
+  taskId: string | null;
+  seq: number | null;
+  after: string[];
+  stackOn: string | null;
+}
+
+/* ---- B-086: coordinator card ---- */
+
+export interface ChildCounts {
+  /** Reached PR_CREATED. */
+  done: number;
+  /** Started and not ended (a turn running or waiting for an approval). */
+  running: number;
+  /** Not started yet (queued, or waiting for a dependency). */
+  waiting: number;
+  /** Ended without a PR (STOPPED / FAILED). */
+  ended: number;
+  total: number;
+}
+
+const ENDED = new Set(['PR_CREATED', 'STOPPED', 'FAILED']);
+
+/** Started and not ended: a running (or approval-waiting) child session. */
+export function isChildRunning(state: string): boolean {
+  return state !== 'CREATED' && !ENDED.has(state);
+}
+
+/** Done / running / waiting / ended counts of a coordinator's child sessions. */
+export function childCounts(children: readonly Pick<BoardCoordinatorChild, 'state'>[]): ChildCounts {
+  const c: ChildCounts = { done: 0, running: 0, waiting: 0, ended: 0, total: children.length };
+  for (const k of children) {
+    if (k.state === 'PR_CREATED') c.done++;
+    else if (ENDED.has(k.state)) c.ended++;
+    else if (k.state === 'CREATED') c.waiting++;
+    else c.running++;
+  }
+  return c;
+}
+
+/**
+ * "Split & order" lines of a coordinator card: one per split part, in creation order, e.g. "#12 api", "#14 ui · after #12",
+ * "#17 pow · on top of #12". A part without a session (gone) shows its key only; dependencies name sessions when known.
+ */
+export function splitLines(parts: readonly BoardSplitPart[]): string[] {
+  const seqOf = new Map(parts.filter((p) => p.seq !== null).map((p) => [p.key, p.seq as number]));
+  const ref = (key: string) => (seqOf.has(key) ? `#${seqOf.get(key)}` : key);
+  return parts.map((p) => {
+    const notes = [...(p.stackOn ? [`on top of ${ref(p.stackOn)}`] : []), ...(p.after.length ? [`after ${p.after.map(ref).join(', ')}`] : [])];
+    return `${p.seq !== null ? `#${p.seq} ` : ''}${p.key}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
+  });
+}
+
+/** Text of the Epic sign-off confirmation (D-162): what the sign-off does and does not do. */
+export function signoffConfirmText(c: Pick<BoardCoordinator, 'seq' | 'openProposals' | 'children'>): string {
+  const open = c.openProposals.length;
+  const live = c.children.filter((k) => !ENDED.has(k.state)).length;
+  const rejected = open === 0 ? 'No proposal is open.' : `${open === 1 ? 'The open proposal' : `The ${open} open proposals`} will be rejected.`;
+  const kids = live === 0 ? '' : ` ${live === 1 ? 'Its unfinished session keeps' : `Its ${live} unfinished sessions keep`} running; their PRs need no sign-off.`;
+  return `Sign off epic #${c.seq}? The coordinator stops for good. ${rejected}${kids}`;
+}
+
+const SIGNOFF_ERRORS: Record<string, string> = {
+  terminal: 'This coordinator has already ended.',
+  not_found: 'This coordinator no longer exists.',
+  not_coordinator: 'This session is not a coordinator.',
+};
+
+/** Message of a failed sign-off call, shown under the button. */
+export function describeSignoffError(err: unknown): string {
+  if (!(err instanceof ApiError)) return err instanceof Error ? err.message : String(err);
+  const code = (err.body as { code?: string } | undefined)?.code;
+  return (code && SIGNOFF_ERRORS[code]) || err.message;
 }
 
 /** "turn 2/5"; the cap is not shown when unknown. */

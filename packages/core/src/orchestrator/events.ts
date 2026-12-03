@@ -160,6 +160,12 @@ export type OrchestratorEventBody =
    * B-064: a coordinator turn (`turn` = its 1-based number, also `tasks.iteration`) stored these proposals (status `open`, for the user
    * to approve or reject); `rationales[i]` belongs to `ids[i]` (null = none given). Only recorded when at least one was stored.
    */
+  /**
+   * B-086 (D-162): the user signed off the epic of this coordinator (actor `user`): `openRejected` = ids of the proposals still
+   * open, rejected with "epic signed off"; `children` = its child sessions at that moment (they keep running). The coordinator
+   * then ends STOPPED `coordinator_done` ("signed off by user").
+   */
+  | { type: 'epic_signed_off'; taskId: string; children: string[]; openRejected: number[] }
   | { type: 'proposals_created'; taskId: string; turn: number; ids: number[]; rationales: (string | null)[] }
   /** B-064: the reply of a coordinator turn (attempt 1, or the retry 2) was not valid `{proposals: [...]}`; `issues` say why. */
   | { type: 'coordinator_output_invalid'; taskId: string; turn: number; attempt: number; issues: string[] }

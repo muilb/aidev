@@ -11,7 +11,7 @@ Nguồn: [HARNESS-UI-PLAN.md](HARNESS-UI-PLAN.md) (V1–V6, giai đoạn 1–5),
   1. `pnpm -r build && pnpm -r test` pass (build chạy `tsc`, tức là typecheck).
   2. Test nêu trong item đã được thêm hoặc mở rộng.
   3. Item có đường chạy end-to-end thì thử fake mode: `AIDEV_FAKE=pass pnpm dev` (hoặc `fix-then-pass`), ghi một dòng kết quả vào mô tả PR.
-  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-157**.
+  4. Nếu item đổi hoặc thêm một quyết định: thêm `D-nn` mới vào `docs/DECISIONS.md` (không sửa D cũ, ghi "thay D-xx"). Số D tiếp theo hiện là **D-161**.
   5. Đổi cột Status trong bảng mục 3 thành `done`.
 - **Quy ước test UI:** `apps/web` chỉ có vitest môi trường `node` (`vite.config.ts`), không có jsdom và không viết Playwright (D-14). Vì vậy mọi logic UI phải nằm trong `apps/web/src/lib/*.ts` (hàm thuần, có test); component chỉ render. Component được kiểm bằng fake mode. `data-testid` hiện có phải giữ nguyên.
 - **Cỡ:** S ≈ ≤150 dòng diff, M ≈ 150–400 dòng. Không có item L.
@@ -113,15 +113,15 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-072 | Tổng token theo session + `budgetCap` dừng ở "Needs you" | M9 | M | B-015, B-021 | done |
 | B-073 | Phím tắt, đường dẫn tương đối, thanh bên trên mobile | M9 | S | B-029 | done |
 | B-074 | Web: form skill giữ trường lạ + `defaultFlow`/`budgetCap`; ô ngân sách ở New session | M9 | S | B-054, B-072 | done |
-| B-075 | Web: sidebar "Recent sessions" đè dòng "Keys:" | fix | S | — | todo |
-| B-076 | Web mobile: nav ngang cuộn được, có dấu hiệu cuộn | fix | S | — | todo |
-| B-077 | Web Harness: cột tên gate không bẻ từng ký tự | fix | S | — | todo |
-| B-078 | Web: bỏ nhãn tiếng Việt lẫn trong UI ("Auto — để Decider chọn") | fix | S | — | todo |
-| B-079 | Web: session chờ phụ thuộc không hiện "all parallel slots are busy" | fix | S | — | todo |
-| B-080 | Web: không hiện "Resume from implement" khi chưa có plan | fix | S | — | todo |
-| B-081 | Web: số trên tab Review đếm đúng | fix | S | — | todo |
-| B-082 | Resume: đếm vòng / `max_iterations` sau resume ("Round 3 / 2") | fix | S | — | todo |
-| B-083 | Web: chi tiết session coordinator (badge, nút, JSON thô) | fix | S | B-064b | todo |
+| B-075 | Web: sidebar "Recent sessions" đè dòng "Keys:" | fix | S | — | done |
+| B-076 | Web mobile: nav ngang cuộn được, có dấu hiệu cuộn | fix | S | — | done |
+| B-077 | Web Harness: cột tên gate không bẻ từng ký tự | fix | S | — | done |
+| B-078 | Web: bỏ nhãn tiếng Việt lẫn trong UI ("Auto — để Decider chọn") | fix | S | — | done |
+| B-079 | Web: session chờ phụ thuộc không hiện "all parallel slots are busy" | fix | S | — | done |
+| B-080 | Web: không hiện "Resume from implement" khi chưa có plan | fix | S | — | done |
+| B-081 | Web: số trên tab Review đếm đúng | fix | S | — | done |
+| B-082 | Resume: đếm vòng / `max_iterations` sau resume ("Round 3 / 2") | fix | S | — | done |
+| B-083 | Web: chi tiết session coordinator (badge, nút, JSON thô) | fix | S | B-064b | done |
 
 ## 4. Chi tiết từng item
 

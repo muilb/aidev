@@ -155,7 +155,7 @@ export function HarnessPage() {
                       const def = g.def ?? null;
                       return (
                         <tr key={k} data-testid={`harness-gate-${g.gate}`}>
-                          <td>
+                          <td className="nowrap">
                             <code>{g.gate}</code>
                           </td>
                           <td data-testid={`harness-gate-runs-${g.gate}`} title={formatRunSummary(g)}>

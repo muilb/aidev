@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useLoad, useMeta, useTaskListEvents } from './hooks';
 import { api } from './lib/api';
 import { stateLabel } from './lib/format';
@@ -84,8 +84,29 @@ function useNeedsYouNotifications(tasks: Parameters<typeof needsYou>[0] | undefi
   return { on, message, toggle };
 }
 
+/**
+ * B-094: on a narrow screen the nav scrolls sideways, so the active item can sit off-screen after a
+ * route change. Bring it into view, but only when the nav really overflows, and leave the page's own
+ * scroll position alone (scrollIntoView also scrolls the window when the nav is above the fold).
+ */
+function useRevealActiveNav(nav: RefObject<HTMLElement | null>) {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const el = nav.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    const active = el.querySelector<HTMLElement>('a.active');
+    if (!active) return;
+    const x = window.scrollX;
+    const y = window.scrollY;
+    active.scrollIntoView({ inline: 'center', block: 'nearest' });
+    if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+  }, [pathname, nav]);
+}
+
 export function Sidebar() {
   const meta = useMeta();
+  const navRef = useRef<HTMLElement>(null);
+  useRevealActiveNav(navRef);
   const tasks = useLoad(() => api.tasks());
   const { slots, onSlots } = useSlots();
   useTaskListEvents(tasks.reload, onSlots);
@@ -107,7 +128,7 @@ export function Sidebar() {
       <Link to="/new" className="btn primary sidebar-new" data-testid="nav-new-task">
         + New session
       </Link>
-      <nav className="side-nav" aria-label="Main">
+      <nav className="side-nav" aria-label="Main" ref={navRef}>
         {NAV.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} data-testid={n.id} className={({ isActive }) => (isActive ? 'active' : '')}>
             {n.label}

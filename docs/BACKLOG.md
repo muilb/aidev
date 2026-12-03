@@ -136,6 +136,8 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-095 | Settings: ô Max parallel / Max per project | fix | S | — | done |
 | B-096 | Coordinator: trường tùy chọn rỗng trong split không làm hỏng lượt | fix | S | B-064a | done |
 | B-097 | Coordinator: timeline hiện output không hợp lệ; nhãn token "coordinator"; dòng now nhắc session xếp hàng | fix | S | B-086 | done |
+| B-098 | Live board: header/banner giữ epic đã sign-off khi các session con còn trên board | fix | S | B-084 | todo |
+| B-099 | Ô slot: tách session chờ phụ thuộc khỏi "queued" (chờ slot) | fix | S | B-091 | todo |
 
 ## 4. Chi tiết từng item
 
@@ -753,6 +755,16 @@ Thiết kế: `docs/design/CrossSession.dc.html` (bản lưu của artifact thi�
 - **B-092** D-163 từ chối mọi đề xuất mở khi coordinator kết thúc, nên đề xuất của lượt cuối (trần lượt) mất. Sửa: chạm trần lượt mà còn đề xuất mở → không kết thúc, chờ người dùng duyệt/từ chối; hết đề xuất mở (và không chạy thêm lượt) mới kết thúc `coordinator_done`. Sign-off/Stop vẫn từ chối ngay.
 - **B-093** `integrity` không đếm `t.test(` → xóa subtest node:test/tap không bị bắt (repo `calc`). Đếm `t.test(` khi file import `node:test` hoặc `tap`; không nhầm `re.test(`.
 - **B-094** Mục nav đang chọn nằm ngoài vùng nhìn ở 390 px (evidence mục 11, U3, U4): `scrollIntoView({ inline: 'center', block: 'nearest' })` cho mục active.
+
+### B-095 … B-099 — Lần chạy thật thứ hai trên Windows (2026-12-03, repo `shop`)
+
+Kết quả: epic 3 phần chạy song song (B-091 đúng: `2/2 (+1 queued, 1 waiting)`), coordinator tự kết thúc sau 2 lượt; epic có phần cùng file được xếp `stackOn` (D-161 đúng); Epic sign-off giữ session con chạy tiếp (D-162 đúng).
+
+- **B-095** Settings không có ô `maxParallel`/`maxPerProject`, phải gọi API bằng PowerShell. Đã thêm thẻ "Parallel sessions".
+- **B-096** Lượt 1 bị hỏi lại vì Claude gửi `"skill": ""` (chép giá trị giữ chỗ `"(optional)"` của ví dụ trong prompt). D-166.
+- **B-097** Timeline hiện thẻ split hai lần (lượt bị loại trông như hợp lệ); header ghi token "implementer" cho coordinator; dòng now không nhắc session xếp hàng.
+- **B-098** Sau sign-off, header ghi "3 sessions", banner mất "EPIC #n", chú thích mất `@coordinator`, trong khi session vẫn nhóm dưới "Epic #n". Giữ "epic #n (signed off) · n child sessions" khi còn session con của epic trên board.
+- **B-099** `slots 1/2 (+2 queued)` đếm cả session chờ phụ thuộc (stack/after) dù còn slot trống. Tách: "+n queued" chỉ cho session chờ slot, "n waiting on others" cho session chờ phụ thuộc (sidebar, board header).
 
 ## 5. Làm tiếp theo
 

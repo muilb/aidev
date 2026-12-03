@@ -23,6 +23,8 @@ export interface BoardSession {
   /** B-071: full step list of the flow and the reduced audit of the task (swimlane). */
   flowSteps?: SwimStep[];
   audit?: SwimEvent[];
+  /** B-085: the epic (coordinator) this session was split from, when it has one (absent from an older server). */
+  epic?: { taskId: string; seq: number; description: string };
 }
 
 export interface BoardEvent {
@@ -49,6 +51,8 @@ export interface BoardLogEntry {
   actor: string;
   type: string;
   payload: unknown;
+  /** B-090: the epic the entry belongs to (the coordinator itself or the coordinator of the task); null = none. */
+  epicTaskId?: string | null;
 }
 
 export interface BoardData {

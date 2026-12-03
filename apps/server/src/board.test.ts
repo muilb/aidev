@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reduceAuditEvent } from './board.js';
+import { epicTaskIdOf, reduceAuditEvent } from './board.js';
 
 describe('reduceAuditEvent (B-071)', () => {
   it('keeps only what the swimlane reads and drops bodies', () => {
@@ -25,5 +25,22 @@ describe('reduceAuditEvent, several reviewers (B-070)', () => {
     expect(
       reduceAuditEvent('review_merged', { iteration: 2, step: 'review', merge: 'majority', verdict: 'fail', verdicts: [{ agent: 'a', providerId: 'x', verdict: 'pass', error: 'e' }, { agent: 'b', verdict: 'error', error: 'boom' }], findings: [{ message: 'long' }], error: 'b failed' }),
     ).toEqual({ iteration: 2, step: 'review', merge: 'majority', verdict: 'fail', verdicts: [{ agent: 'a', verdict: 'pass' }, { agent: 'b', verdict: 'error' }], error: true });
+  });
+});
+
+describe('epicTaskIdOf (B-090)', () => {
+  const tasks: Record<string, { id: string; kind?: string; parentTaskId: string | null }> = {
+    c: { id: 'c', kind: 'coordinator', parentTaskId: null },
+    k: { id: 'k', parentTaskId: 'c' },
+    f: { id: 'f', parentTaskId: 'k' },
+    n: { id: 'n', parentTaskId: null },
+  };
+  const get = (id: string) => tasks[id] as never;
+  it('is the coordinator itself, the coordinator of a child, else null', () => {
+    expect(epicTaskIdOf(tasks.c as never, get)).toBe('c');
+    expect(epicTaskIdOf(tasks.k as never, get)).toBe('c');
+    expect(epicTaskIdOf(tasks.f as never, get)).toBeNull();
+    expect(epicTaskIdOf(tasks.n as never, get)).toBeNull();
+    expect(epicTaskIdOf(undefined, get)).toBeNull();
   });
 });

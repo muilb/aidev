@@ -4,68 +4,28 @@ import { Empty, ErrorNote, Page } from '../components';
 import { useBoardEvents, useLoad } from '../hooks';
 import { api } from '../lib/api';
 import {
-  currentStepOf,
   decideBody,
   describeDecideError,
   eventButtons,
   eventTitle,
   firstOptions,
-  logLine,
   lockText,
   overlapFiles,
   handoffFindings,
   handoffDirection,
-  sessionGroup,
-  sessionLabels,
-  sortSessions,
   sourceLabel,
-  stepLabel,
   taskRef,
   type BoardEvent,
   type BoardSession,
   type DecideAction,
   type DecideFailure,
 } from '../lib/board';
-import { formatDateTime } from '../lib/format';
-import { sessionTitle, slotsText } from '../lib/sessions';
-import { latestHandoff } from '../lib/swimlane';
-import { Swimlane } from '../Swimlane';
 import { CoordinatorStrip } from '../CoordinatorStrip';
+import { BoardHeader } from '../board/BoardHeader';
+import { EpicLog } from '../board/EpicLog';
+import { SessionGroups } from '../board/SessionGroups';
 
 const POLL_MS = 5000;
-
-function SessionRow({ s, events }: { s: BoardSession; events: BoardEvent[] }) {
-  const cur = currentStepOf(s);
-  return (
-    <li className="board-row" data-testid="board-session" data-task-id={s.taskId} data-seq={s.seq} data-group={sessionGroup(s)} data-current-step={cur ?? ''}>
-      <div className="board-row-head">
-        <Link to={`/tasks/${s.taskId}`} className="board-row-title" data-testid="board-session-link">
-          <strong>#{s.seq}</strong> {sessionTitle(s, 60)}
-        </Link>
-        <span className="muted small mono">{s.flow}</span>
-        {sessionLabels(s).map((l) => (
-          <span key={l.key} className={`badge tone-${l.tone}`} data-testid="board-session-label" data-label={l.key}>
-            {l.text}
-          </span>
-        ))}
-      </div>
-      <ol className="board-steps" aria-label={`Steps of #${s.seq}`}>
-        {s.steps.map((st) => (
-          <li key={st.key} className={`board-step step-${st.status}${st.key === cur ? ' current' : ''}`} data-testid="board-step" data-step={st.key} data-status={st.status} data-current={st.key === cur ? 'true' : 'false'}>
-            {stepLabel(st.key)}
-            {st.iteration ? <span className="step-round"> ×{st.iteration}</span> : null}
-          </li>
-        ))}
-      </ol>
-      {s.flowSteps && s.flowSteps.length > 0 && (
-        <details className="board-swim" data-testid="board-swimlane-toggle">
-          <summary>Swimlane</summary>
-          <Swimlane steps={s.flowSteps} events={s.audit ?? []} handoff={latestHandoff(events, s.taskId)} taskId={s.taskId} />
-        </details>
-      )}
-    </li>
-  );
-}
 
 function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions: BoardSession[]; onDecided: () => void }) {
   const [first, setFirst] = useState('');
@@ -150,26 +110,18 @@ export function BoardPage() {
     return () => clearInterval(t);
   }, [reload]);
   const b = board.data;
-  const sessions = b ? sortSessions(b.sessions) : [];
   return (
-    <Page title="Live board" actions={b ? <span className="muted small" data-testid="board-slots">Slots {slotsText(b.slots)}</span> : undefined}>
+    <Page title="Live board">
       <ErrorNote error={board.error} />
       {!b && board.loading && <p className="muted">Loading…</p>}
       {b && (
         <>
+          <BoardHeader b={b} />
           <CoordinatorStrip coordinators={b.coordinators ?? []} onDecided={reload} />
           <div className="board-grid">
             <section aria-label="Sessions">
-              <h2 className="section-title">Sessions</h2>
-              {sessions.length === 0 ? (
-                <Empty>No session is running, waiting or queued.</Empty>
-              ) : (
-                <ul className="board-rows" data-testid="board-sessions">
-                  {sessions.map((s) => (
-                    <SessionRow key={s.taskId} s={s} events={b.events} />
-                  ))}
-                </ul>
-              )}
+              <h2 className="section-title">Dispatch to sessions</h2>
+              <SessionGroups sessions={b.sessions} coordinators={b.coordinators ?? []} events={b.events} />
             </section>
             <section aria-label="Cross-session events">
               <h2 className="section-title">Cross-session events</h2>
@@ -207,18 +159,8 @@ export function BoardPage() {
               </tbody>
             </table>
           )}
-          <h2 className="section-title">Harness log</h2>
-          {b.harnessLog.length === 0 ? (
-            <Empty>Nothing logged yet.</Empty>
-          ) : (
-            <ul className="board-log" data-testid="board-log">
-              {b.harnessLog.map((l) => (
-                <li key={l.id} data-testid="board-log-entry" data-type={l.type}>
-                  <span className="muted small mono">{formatDateTime(l.ts)}</span> <span className="muted small">{l.actor}</span> {logLine(l)}
-                </li>
-              ))}
-            </ul>
-          )}
+          <h2 className="section-title">Epic log</h2>
+          <EpicLog entries={b.harnessLog} coordinators={b.coordinators ?? []} sessions={b.sessions} />
         </>
       )}
     </Page>

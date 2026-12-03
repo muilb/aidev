@@ -1,7 +1,26 @@
-import { JEV_THRESHOLD, buildSwimlane, cellText, jevText, votesText, type SwimEvent, type SwimStep } from './lib/swimlane';
+import { agentTone } from './lib/boardLayout';
+import { JEV_THRESHOLD, buildSwimlane, cellText, jevText, rowNowText, votesText, type SwimEvent, type SwimStep } from './lib/swimlane';
 
-/** B-071: the swimlane of one session (Live board and the Flow tab of Session detail). Pure render of `buildSwimlane`. */
-export function Swimlane({ steps, events, handoff, taskId }: { steps: readonly SwimStep[]; events: readonly SwimEvent[]; handoff?: string | null; taskId?: string }) {
+/**
+ * B-071: the swimlane of one session (Live board and the Flow tab of Session detail). Pure render of `buildSwimlane`.
+ * B-085: each row head carries its agent colour (`toneOf`, default `agentTone`, the same as the board legend) and an optional
+ * sub line (`subOf`, e.g. the provider); the column "Running now" (right after the row heads, so it stays in view when the steps scroll) says what each row is doing at this moment.
+ */
+export function Swimlane({
+  steps,
+  events,
+  handoff,
+  taskId,
+  toneOf = (k) => agentTone(k),
+  subOf,
+}: {
+  steps: readonly SwimStep[];
+  events: readonly SwimEvent[];
+  handoff?: string | null;
+  taskId?: string;
+  toneOf?: (rowKey: string) => string;
+  subOf?: (rowKey: string) => string | undefined;
+}) {
   if (steps.length === 0) return <p className="muted small" data-testid="swimlane-empty">The flow of this session is not available.</p>;
   const lane = buildSwimlane(steps, events);
   return (
@@ -11,6 +30,9 @@ export function Swimlane({ steps, events, handoff, taskId }: { steps: readonly S
           <thead>
             <tr>
               <th scope="col" className="swim-corner" />
+              <th scope="col" className="swim-now-head" data-testid="swimlane-now-col">
+                Running now
+              </th>
               {lane.columns.map((c) => (
                 <th key={c.id} scope="col" data-testid="swimlane-col" data-step={c.id} data-kind={c.kind} title={c.kind}>
                   {c.label}
@@ -21,9 +43,18 @@ export function Swimlane({ steps, events, handoff, taskId }: { steps: readonly S
           <tbody>
             {lane.rows.map((r) => (
               <tr key={r.key} data-testid="swimlane-row" data-row={r.key} data-kind={r.kind}>
-                <th scope="row" className="swim-rowhead">
-                  {r.label}
+                <th scope="row" className={`swim-rowhead agent-${toneOf(r.key)}`} data-tone={toneOf(r.key)}>
+                  <span className="swim-rowname">{r.label}</span>
+                  {subOf?.(r.key) && <span className="swim-rowsub">{subOf(r.key)}</span>}
                 </th>
+                {(() => {
+                  const now = rowNowText(lane, r.key);
+                  return (
+                    <td className={`swim-now${now ? ' is-busy' : ''}`} data-testid="swimlane-now-cell" data-row={r.key}>
+                      {now || <span className="muted">–</span>}
+                    </td>
+                  );
+                })()}
                 {r.cells.map((c) => (
                   <td
                     key={c.stepId}

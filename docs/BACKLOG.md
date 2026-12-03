@@ -122,13 +122,13 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-081 | Web: số trên tab Review đếm đúng | fix | S | — | done |
 | B-082 | Resume: đếm vòng / `max_iterations` sau resume ("Round 3 / 2") | fix | S | — | done |
 | B-083 | Web: chi tiết session coordinator (badge, nút, JSON thô) | fix | S | B-064b | done |
-| B-084 | Live board: header tóm tắt epic, banner, chú thích agent | M10 | S | B-062 | todo |
-| B-085 | Live board: swimlane mở sẵn theo agent, cột Running now, card session có agent/now/phụ thuộc | M10 | M | B-071 | todo |
+| B-084 | Live board: header tóm tắt epic, banner, chú thích agent | M10 | S | B-062 | done |
+| B-085 | Live board: swimlane mở sẵn theo agent, cột Running now, card session có agent/now/phụ thuộc | M10 | M | B-071 | done |
 | B-086 | Live board: card coordinator đầy đủ + Epic sign-off | M10 | M | B-064b | todo |
 | B-087 | Live board: Decision inbox (pending, nguồn, auto-rules) | M10 | S | B-062 | todo |
 | B-088 | Live board: panel Orchestrator / Jev | M10 | S | B-071 | todo |
 | B-089 | Live board: Handoff outbox | M10 | S | B-060 | todo |
-| B-090 | Live board: epic log nhóm theo epic | M10 | S | B-061 | todo |
+| B-090 | Live board: epic log nhóm theo epic | M10 | S | B-061 | done |
 
 ## 4. Chi tiết từng item
 

@@ -86,6 +86,14 @@ describe('GET /api/board coordinators (B-064b)', () => {
     expect(after.openProposals.map((p: { id: number }) => p.id)).toEqual([c.openProposals[1].id]);
     expect(after.children.length).toBeGreaterThan(0);
     expect(after.children[0]).toMatchObject({ seq: 2, waitingOn: [] });
+    // B-085 / B-090: child sessions carry their epic, log entries of the coordinator and its children their epic id.
+    const kid = after.children[0].taskId as string;
+    await until(async () => (await getJson('/api/board')).harnessLog.some((e: { taskId: string }) => e.taskId === kid));
+    const withKid = await getJson('/api/board');
+    for (const s of withKid.sessions) expect(s.epic).toEqual({ taskId: id, seq: 1, description: 'Epic: greeting API' });
+    const epics = new Map(withKid.harnessLog.map((e: { taskId: string; epicTaskId: string | null }) => [e.taskId, e.epicTaskId]));
+    expect(epics.get(id)).toBe(id);
+    expect(epics.get(kid)).toBe(id);
 
     expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(200);
     await until(() => ctx.tasks.get(id)!.state === 'STOPPED');

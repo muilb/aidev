@@ -140,7 +140,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-099 | Ô slot: tách session chờ phụ thuộc khỏi "queued" (chờ slot) | fix | S | B-091 | todo |
 | B-100 | Live board: bố cục theo thiết kế (cột coordinator, sơ đồ luồng, thẻ session gọn, swimlane rộng) | M10 | M | B-084…B-090 | done |
 | B-101 | Live board: đường nối SVG đo theo vị trí thẻ, hiệu ứng chuyển động, agent trong thẻ | M10 | M | B-100 | done |
-| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent): v1 cho chờ duyệt plan / PR | M10 | L | B-021, B-064a | done (v1) |
+| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent): chờ duyệt plan / PR, session FAILED / STOPPED | M10 | L | B-021, B-064a | done (v2) |
 | B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
 | B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
 | B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
@@ -804,7 +804,12 @@ Nguồn: rà soát Live board với người dùng. Ở khối "Needs you" ngư�
   - Server: `POST /api/tasks/:id/ask` (`question` 1–4000 ký tự) trả `{ askId, answer, asks }`; `GET /api/tasks/:id/asks` trả chuỗi hỏi–đáp của lần chờ duyệt hiện tại. Mã 409 cho lỗi trạng thái, 422 cho `agent_error` / `read_only`.
   - Web: "Ask the agent" trong mỗi mục duyệt của "Needs you" và ở khối Approvals trên trang session (`board/AskAgent.tsx`); Ctrl+Enter gửi; trong lúc agent trả lời nút Approve / Reject bị khóa. Lượt `ask` không hiện thành một bước trên swimlane.
 - **Trả lời năm câu hỏi mở:** (1) không lấy thêm slot: lượt hỏi chạy trong slot mà task đang giữ; (2) token tính vào ngân sách của task, hết ngân sách thì từ chối (`budget`); (3) tối đa 10 câu cho mỗi lần chờ duyệt, mỗi lúc một câu; (4) câu trả lời không được chèn vào prompt của bước sau (agent vẫn nhớ vì cùng phiên); (5) "yêu cầu sửa PR rồi chạy tiếp" chưa làm, tách thành việc riêng nếu cần.
-- **Chưa làm:** hỏi khi session FAILED / STOPPED; hỏi coordinator về một đề xuất; "yêu cầu sửa" cho PR.
+- **Đã làm (v2, D-173): hỏi khi session đã FAILED / STOPPED.**
+  - Core: `Orchestrator.ask` nhận cả task đã kết thúc (không phải coordinator, còn worktree). Lượt hỏi không phải là một run: không đổi state, không chạy gate, không ghi `task_finished`, không lấy slot `maxParallel` (chỉ lấy slot lượt của provider). Prompt có thêm mục "How the session ended" (state, lý do, chi tiết). Nối tiếp phiên implementer đã lưu; nếu provider không còn phiên đó thì hỏi lại một lần trong phiên mới. `kind` của event là `ended`. Mã lỗi mới: `no_worktree`. Tối đa 10 câu kể từ lần kết thúc gần nhất (`endedAskCount`); resume bị từ chối (`ask_in_progress`) trong lúc agent trả lời.
+  - Server: chuỗi hỏi–đáp bắt đầu lại khi session kết thúc (`task_finished`) và khi resume.
+  - Web: "Ask the agent" dưới thẻ lỗi trên trang session, và trên dòng session failed / stopped ở Live board.
+  - Kiểm chứng: `pnpm test` (web 373, core 858, server 265), build; fake mode: dừng một session, hỏi trên bảng rồi hỏi tiếp trên trang session (chuỗi giữ nguyên, nút Resume vẫn còn). Ảnh `docs/evidence/` Z3, Z4. Chưa thử với provider thật, kể cả trường hợp phiên cũ đã mất.
+- **Chưa làm:** hỏi coordinator về một đề xuất; "yêu cầu sửa" cho PR; hỏi về session đã tạo PR.
 - **Kiểm chứng:** `pnpm test` (web 372, core 852, server 264), build; chạy fake mode: hỏi hai câu trong "Needs you" rồi duyệt plan, hỏi trên trang session bằng Ctrl+Enter. Ảnh `docs/evidence/` Z1, Z2. Chưa thử với provider thật (claude / codex / copilot): phase `ask` chỉ được gắn chế độ chỉ đọc tường minh ở provider claude; các provider khác dựa vào kiểm tra snapshot.
 - **Nghiệm thu (ban đầu):** hỏi một câu khi đang chờ duyệt plan → có câu trả lời, state vẫn AWAITING_PLAN_APPROVAL, không file nào đổi (snapshot trước / sau như D-154), câu hỏi và câu trả lời có trong audit; duyệt plan sau đó chạy như bình thường.
 

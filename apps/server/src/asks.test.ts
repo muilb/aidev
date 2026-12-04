@@ -31,4 +31,15 @@ describe('askThread (B-102)', () => {
     expect(askThread([])).toEqual([]);
     expect(askThread([ev('agent_answer', { askId: 9, answer: 'orphan' })])).toEqual([]);
   });
+  it('a session that ended starts a new thread (kind `ended`); a resume clears it', () => {
+    const base = [
+      ev('awaiting_approval', { kind: 'plan' }),
+      ev('agent_question', { kind: 'plan', askId: 1, question: 'before' }),
+      ev('task_finished', { state: 'FAILED' }),
+      ev('agent_question', { kind: 'ended', askId: 1, question: 'why?' }, 't1'),
+      ev('agent_answer', { kind: 'ended', askId: 1, answer: 'gates' }, 't2'),
+    ];
+    expect(askThread(base)).toEqual([{ askId: 1, kind: 'ended', question: 'why?', askedAt: 't1', answer: 'gates', answeredAt: 't2' }]);
+    expect(askThread([...base, ev('task_resumed', {})])).toEqual([]);
+  });
 });

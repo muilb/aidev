@@ -856,7 +856,7 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .board-group-summary { font-weight: 400; }
 p.board-group-summary { margin: 0; }
 .board-finished-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.board-finished { display: flex; align-items: baseline; gap: 8px; font-size: 0.82rem; padding: 3px 8px; border-radius: 6px; background: var(--surface-2); min-width: 0; }
+.board-finished { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 0.82rem; padding: 3px 8px; border-radius: 6px; background: var(--surface-2); min-width: 0; }
 .board-finished-title { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .board-finished-status { margin-left: auto; flex: none; font-weight: 600; white-space: nowrap; }
 .board-finished-status.tone-ok { color: var(--ok); }
@@ -906,3 +906,7 @@ p.board-group-summary { margin: 0; }
 .ask-who { font-family: var(--mono, ui-monospace, monospace); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-right: 4px; }
 .ask textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.85rem; }
 .ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* B-102 (D-173): questions about an ended session */
+.board-finished-askbox { flex: 1 0 100%; padding: 6px 0 4px; }
+.ended-ask { margin: 8px 0; }

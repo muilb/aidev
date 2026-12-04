@@ -187,15 +187,31 @@ export function withHandoffs(prompt: string, handoffs: readonly HandoffSection[]
  * the session continues the one that produced what is being approved, so the plan / the change are already in its context
  * (they are repeated here for providers that start a new session).
  */
-export function askPrompt(input: { point: 'plan' | 'pr'; iteration: number; question: string; task: string; plan?: string }): string {
+export function askPrompt(input: {
+  point: 'plan' | 'pr' | 'ended';
+  iteration: number;
+  question: string;
+  task: string;
+  plan?: string;
+  /** `ended` only: how the session ended. */
+  end?: { state: string; reason?: string | null; detail?: string | null };
+}): string {
   const subject = input.point === 'plan' ? 'the plan you proposed' : 'the change you made (it is committed in this worktree; the plan is below)';
+  const intro =
+    input.point === 'ended'
+      ? 'This session has ended without a pull request (how it ended is below). The user is deciding what to do next (resume it, fork it, or leave it) and has a question first. Answer it. ' +
+        'The worktree still holds the work done so far. If you do not know why something failed, say so instead of guessing.'
+      : `The user is deciding whether to approve ${subject} and has a question first. Answer it.`;
+  const end = input.end ? [`## How the session ended
+${[input.end.state, input.end.reason, input.end.detail ? truncateText(input.end.detail, 4000) : undefined].filter(Boolean).join(' · ')}`] : [];
   return [
     phaseMarker('ask', input.iteration),
-    `The user is deciding whether to approve ${subject} and has a question first. Answer it.`,
+    intro,
     'Rules: this turn is read-only. Do not create, edit or delete any file and do not run commands. You may read files. ' +
       'Do not change the plan or start the work: only answer. Reply in plain text, as short as the question allows, in the language of the question.',
     `## Task\n${input.task}`,
     ...(input.plan ? [`## Plan\n${input.plan}`] : []),
+    ...end,
     `## Question\n${input.question}`,
   ].join('\n\n');
 }

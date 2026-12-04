@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { flowAgentIssues, flowUsesAgents, loadRoster } from '../agents/flowAgents.js';
 import type { AgentConfig, ResolvedAgent } from '../agents/types.js';
 import type { AuditLog } from '../audit/auditLog.js';
+import type { AskPoint } from './events.js';
 import type { ProjectStore, ProposalStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepFail, type StepResult } from '../flows/interpreter.js';
@@ -515,12 +516,22 @@ export const MAX_QUESTIONS_PER_APPROVAL = 10;
 /** B-102: why a question cannot be asked or got no answer; `code` is machine-readable (API 409 / 502). */
 export class AskError extends Error {
   constructor(
-    readonly code: 'not_waiting' | 'ask_in_progress' | 'limit' | 'budget' | 'agent_error' | 'read_only' | 'stopped',
+    readonly code: 'not_waiting' | 'ask_in_progress' | 'limit' | 'budget' | 'no_worktree' | 'agent_error' | 'read_only' | 'stopped',
     message: string,
   ) {
     super(message);
     this.name = 'AskError';
   }
+}
+
+/** B-102: questions asked since the task last ended (`task_finished`); a resume and its new end start the count again. */
+export function endedAskCount(events: readonly { type: string }[]): number {
+  let n = 0;
+  for (const e of events) {
+    if (e.type === 'task_finished' || e.type === 'task_resumed') n = 0;
+    else if (e.type === 'agent_question') n++;
+  }
+  return n;
 }
 
 export class TaskRunner {
@@ -603,9 +614,54 @@ export class TaskRunner {
     } catch (e) {
       throw new AskError('budget', e instanceof TaskEnd ? (e.detail ?? 'token budget used up') : errorMessage(e));
     }
-    this.asking = true;
     const askId = ++this.asked;
-    const kind = p.kind;
+    return this.answer(ctx, p.kind, askId, question);
+  }
+
+  /**
+   * B-102 (D-173): ask the agent about a session that ended FAILED / STOPPED. The runner is made for this one question (it
+   * is not a run: no state change, no gates, no `task_finished`). The turn reopens the stored worktree as it is, continues the
+   * implementer's stored session when the provider still has it (else starts a new one, once), and is told how the session ended.
+   * `asked`: questions already asked since the session ended.
+   */
+  async askEnded(question: string, asked: number): Promise<{ askId: number; answer: string }> {
+    const task = this.deps.tasks.get(this.taskId);
+    if (!task || (task.state !== 'FAILED' && task.state !== 'STOPPED') || task.kind === 'coordinator') {
+      throw new AskError('not_waiting', `task ${this.taskId} has no agent to ask right now`);
+    }
+    if (this.asking) throw new AskError('ask_in_progress', 'the agent is still answering the previous question');
+    if (asked >= MAX_QUESTIONS_PER_APPROVAL) throw new AskError('limit', `at most ${MAX_QUESTIONS_PER_APPROVAL} questions after a session ended; resume it with a note, or fork it`);
+    const stub = storedHandle(this.deps, task);
+    if (!stub || !existsSync(stub.cwd)) throw new AskError('no_worktree', 'the session has no worktree (it ended before one was created, or it was removed), so the agent has nothing to look at');
+    const ctx: RunContext = {
+      task,
+      state: task.state,
+      iteration: task.iteration,
+      stop: this.stop,
+      handle: stub,
+      implementerSession: task.implementerSessionId ?? undefined,
+      usage: { implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } },
+      priorTokens: tokensUsedBy(this.deps.audit, this.taskId),
+    };
+    if (task.resolvedSkill) {
+      try {
+        ctx.skill = await this.deps.skills.get(task.resolvedSkill, stub.cwd);
+      } catch {
+        // the skill only sets model / effort / budget defaults here; without it the provider's own apply
+      }
+    }
+    try {
+      this.checkBudget(ctx);
+    } catch (e) {
+      throw new AskError('budget', e instanceof TaskEnd ? (e.detail ?? 'token budget used up') : errorMessage(e));
+    }
+    this.ctx = ctx;
+    return this.answer(ctx, 'ended', asked + 1, question);
+  }
+
+  /** One question, one read-only turn; shared by `ask` (at an approval) and `askEnded`. */
+  private async answer(ctx: RunContext, kind: AskPoint, askId: number, question: string): Promise<{ askId: number; answer: string }> {
+    this.asking = true;
     const base = { taskId: this.taskId, kind, askId };
     this.record({ type: 'agent_question', ...base, question }, 'user');
     const fail = (reason: 'agent_error' | 'read_only' | 'stopped', detail: string): never => {
@@ -615,10 +671,19 @@ export class TaskRunner {
     try {
       const before = await snapshotWorktree(ctx.handle!.cwd, { signal: ctx.stop.signal });
       const task = this.deps.tasks.get(this.taskId) ?? ctx.task;
-      const prompt = askPrompt({ point: kind, iteration: ctx.iteration, question, task: task.description, plan: task.plan ?? undefined });
+      const end = kind === 'ended' ? { state: task.state, reason: task.endReason, detail: task.endDetail } : undefined;
+      const prompt = askPrompt({ point: kind, iteration: ctx.iteration, question, task: task.description, plan: task.plan ?? undefined, end });
+      const turn = () => this.runAgent(ctx, 'implementer', 'ask', prompt, undefined, { writeScopes: [[]], bash: false });
       let r: { finalText: string };
       try {
-        r = await this.runAgent(ctx, 'implementer', 'ask', prompt, undefined, { writeScopes: [[]], bash: false });
+        try {
+          r = await turn();
+        } catch (e) {
+          // An ended session's stored agent session may be gone (expired, another machine): ask once more in a new one.
+          if (kind !== 'ended' || !ctx.implementerSession || ctx.stop.signal.aborted) throw e;
+          ctx.implementerSession = undefined;
+          r = await turn();
+        }
       } catch (e) {
         // A failed answer never ends the task: the approval keeps waiting. (A stop ends it through the wait itself.)
         if (ctx.stop.signal.aborted) return fail('stopped', 'the session was stopped');

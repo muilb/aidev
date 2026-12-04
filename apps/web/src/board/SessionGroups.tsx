@@ -1,4 +1,7 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { askButtonLabel } from '../lib/ask';
+import { AskAgent } from './AskAgent';
 import type { BoardFinished } from '../lib/board';
 import { FINISHED_FOLD_OVER, finishedStatus, type BoardGroup } from '../lib/boardNeeds';
 import { sessionTitle } from '../lib/sessions';
@@ -10,6 +13,10 @@ import { SessionCard } from './SessionCard';
 
 function FinishedRow({ f }: { f: BoardFinished }) {
   const st = finishedStatus(f);
+  // B-102 (D-173): a failed / stopped session can be asked about right here, before opening it to resume.
+  const [asking, setAsking] = useState(false);
+  const [asked, setAsked] = useState(0);
+  const askable = f.state === 'FAILED' || f.state === 'STOPPED';
   return (
     <li className="board-finished" data-testid="board-finished" data-task-id={f.taskId} data-state={f.state}>
       <span className="mono muted">#{f.seq}</span>
@@ -23,6 +30,16 @@ function FinishedRow({ f }: { f: BoardFinished }) {
         <a href={f.prUrl} target="_blank" rel="noreferrer" className="small" data-testid="board-finished-pr">
           PR ↗
         </a>
+      )}
+      {askable && (
+        <button type="button" className="btn small" aria-expanded={asking} data-testid="board-finished-ask" onClick={() => setAsking((v) => !v)}>
+          {asking ? 'Hide questions' : askButtonLabel(asked)}
+        </button>
+      )}
+      {asking && (
+        <div className="board-finished-askbox">
+          <AskAgent taskId={f.taskId} kind="ended" onCount={setAsked} />
+        </div>
       )}
     </li>
   );

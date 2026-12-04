@@ -1103,9 +1103,11 @@ describe('server (fake mode)', () => {
 
     await post(`/api/tasks/${id}/stop`);
     await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'STOPPED');
-    const late = await post(`/api/tasks/${id}/ask`, { question: 'too late' });
-    expect(late.statusCode).toBe(409);
-    expect(late.json()).toMatchObject({ code: 'not_waiting' });
+    // D-173: a stopped session can still be asked about; the questions start a new thread and the session stays stopped
+    const late = await post(`/api/tasks/${id}/ask`, { question: 'Why did it stop?' });
+    expect(late.statusCode).toBe(200);
+    expect(late.json().asks).toMatchObject([{ askId: 1, kind: 'ended', question: 'Why did it stop?' }]);
+    expect((await getJson(`/api/tasks/${id}`)).task).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
   });
 
   describe('B-033: skills CRUD', () => {

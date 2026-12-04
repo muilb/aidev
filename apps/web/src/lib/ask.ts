@@ -2,7 +2,7 @@
 
 export interface AskEntry {
   askId: number;
-  kind: 'plan' | 'pr';
+  kind: AskKind;
   question: string;
   askedAt: string;
   answer?: string;
@@ -10,15 +10,19 @@ export interface AskEntry {
   answeredAt?: string;
 }
 
+/** Where a question is asked: at a plan / PR approval, or after the session ended FAILED / STOPPED (D-173). */
+export type AskKind = 'plan' | 'pr' | 'ended';
+
 export const MAX_QUESTION_LENGTH = 4000;
 
 const ASK_ERRORS: Record<string, string> = {
-  not_waiting: 'This session is no longer waiting for an approval, so there is nothing to ask about.',
+  not_waiting: 'This session is running again or has finished, so the agent cannot be asked right now.',
+  no_worktree: 'This session has no worktree (it ended before one was created, or it was removed), so the agent has nothing to look at.',
   ask_in_progress: 'The agent is still answering. Wait for the answer, then ask or decide.',
-  limit: 'You reached the number of questions for this approval. Decide now, or reject with a comment.',
+  limit: 'You reached the number of questions for this stop. Decide now (approve, reject with a comment, or resume with a note).',
   budget: 'The token budget of this session is used up, so the agent cannot answer.',
   stopped: 'The session was stopped before the agent answered.',
-  read_only: 'The agent changed files while answering. The changes were discarded and the answer was not kept. Ask again, or reject with a comment.',
+  read_only: 'The agent changed files while answering. The changes were discarded and the answer was not kept. Ask again, or decide.',
   agent_error: 'The agent could not answer.',
 };
 
@@ -45,3 +49,17 @@ export function canAsk(question: string, busy: boolean): boolean {
 
 /** "Ask the agent" / "Ask the agent · 2" (how many questions the thread holds). */
 export const askButtonLabel = (count: number): string => (count > 0 ? `Ask the agent · ${count}` : 'Ask the agent');
+
+/** The session ended in a way the agent can be asked about (D-173): FAILED / STOPPED, not a coordinator, worktree known. */
+export function canAskEnded(task: { state: string; kind?: string; worktreePath?: string | null }): boolean {
+  return (task.state === 'FAILED' || task.state === 'STOPPED') && task.kind !== 'coordinator' && !!task.worktreePath;
+}
+
+const ASK_PLACEHOLDER: Record<AskKind, string> = {
+  plan: 'Ask about the plan. The agent answers and changes nothing.',
+  pr: 'Ask about the change. The agent answers and changes nothing.',
+  ended: 'Ask why it ended or what is left to do. The agent answers and changes nothing.',
+};
+export const askPlaceholder = (kind: AskKind): string => ASK_PLACEHOLDER[kind];
+/** The line next to the send button: what stays as it is. */
+export const askHint = (kind: AskKind): string => (kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : 'Ctrl+Enter sends · the approval stays open');

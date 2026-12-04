@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
+import { reviseDraft, answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
 
 describe('asking the agent at an approval (B-102)', () => {
   it('explains a refused or failed question by its code', () => {
@@ -45,7 +45,7 @@ describe('asking the agent at an approval (B-102)', () => {
     expect(askWho('plan')).toBe('agent');
     expect(askCoordinatorLabel(0)).toBe('Ask the coordinator');
     expect(askCoordinatorLabel(2)).toBe('Ask the coordinator · 2');
-    expect(askHint('proposal')).toContain('proposal stays open');
+    expect(askHint('proposal')).toContain('Revise');
     expect(askPlaceholder('proposal')).toContain('coordinator answers');
     expect(describeAskError(new ApiError('x', 409, { error: 'x', code: 'coordinator_busy' }))).toMatch(/middle of a turn/);
   });
@@ -61,5 +61,10 @@ describe('asking the agent at an approval (B-102)', () => {
     ]);
     expect(answerParts('2 ** 3 and an open ` mark')).toEqual([{ text: '2 ** 3 and an open ` mark' }]);
     expect(answerParts('')).toEqual([]);
+  });
+  it('"Revise…" starts from the last question; the hint says an answer never changes the proposal (D-175)', () => {
+    expect(reviseDraft([{ question: 'why?' }, { question: 'split it once more' }])).toBe('split it once more');
+    expect(reviseDraft([])).toBe('');
+    expect(askHint('proposal')).toContain('never changes the proposal');
   });
 });

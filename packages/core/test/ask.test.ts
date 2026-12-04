@@ -278,4 +278,60 @@ describe('B-102: asking the coordinator about a proposal (D-174)', () => {
     h.orchestrator.stop(c.id);
     await h.orchestrator.whenIdle();
   });
+
+  it('D-175: revise sends the proposal back: rejected with the change, the coordinator runs a turn now and proposes again', async () => {
+    const c = epic();
+    await waiting(c.id);
+    const [p, other] = h.proposals.list({ coordinatorTaskId: c.id });
+    const done = h.orchestrator.reviseProposal(p!.id, '  split the UI in two  ');
+    expect(done).toMatchObject({ status: 'rejected', decision: { reason: 'split the UI in two', revise: true } });
+    await until(() => h.proposals.list({ coordinatorTaskId: c.id }).length === 3);
+    await waiting(c.id);
+    const all = h.proposals.list({ coordinatorTaskId: c.id });
+    expect(all.map((x) => x.status)).toEqual(['rejected', 'open', 'open']);
+    expect((all[2]!.payload as { tasks: { key: string }[] }).tasks.map((t) => t.key)).toEqual(['api', 'ui-core', 'ui-filter']);
+    expect(h.tasks.get(c.id)).toMatchObject({ state: 'AWAITING_PLAN_APPROVAL', iteration: 2 });
+    const turn2 = h.implementer.calls.filter((x) => x.phase === 'coordinate')[1]!;
+    expect(turn2.prompt).toContain(`## Changes the user asked for`);
+    expect(turn2.prompt).toContain(`- proposal ${p!.id}: split the UI in two`);
+    expect(turn2.prompt).toContain(`proposal ${p!.id} split rejected (user's reason: split the UI in two)`);
+    expect(h.audit.list({ taskId: c.id }).find((e) => e.type === 'proposal_decided')!.payload).toMatchObject({ action: 'reject', revise: true, reason: 'split the UI in two' });
+    // the untouched proposal is still open; an empty change is refused and changes nothing
+    expect(h.proposals.get(other!.id)!.status).toBe('open');
+    const refused = (fn: () => unknown) => {
+      try {
+        fn();
+        return 'ok';
+      } catch (e) {
+        return e instanceof ProposalError ? e.code : String(e);
+      }
+    };
+    expect(refused(() => h.orchestrator.reviseProposal(other!.id, '   '))).toBe('invalid_instruction');
+    expect(refused(() => h.orchestrator.reviseProposal(p!.id, 'again'))).toBe('not_open');
+    h.orchestrator.stop(c.id);
+    await h.orchestrator.whenIdle();
+    expect(refused(() => h.orchestrator.reviseProposal(9999, 'x'))).toBe('not_found');
+  });
+
+  it('D-175: revising the only open proposal does not end the coordinator; at the turn cap it is refused', async () => {
+    h = createHarness({ provider: fakeScenario('pass'), config: { maxParallel: 3, maxPerProject: 1, coordinatorDebounceMs: 0, coordinatorMaxTurns: 2 } });
+    const c = h.orchestrator.createTask({ projectId: h.project.id, description: 'Epic: greeting', kind: 'coordinator', approvePlan: true });
+    await waiting(c.id);
+    const [p, other] = h.proposals.list({ coordinatorTaskId: c.id });
+    h.orchestrator.rejectProposal(other!.id);
+    h.orchestrator.reviseProposal(p!.id, 'three parts'); // nothing open, no session: without the revision it would end
+    await until(() => h.proposals.list({ coordinatorTaskId: c.id, status: ['open'] }).length === 1 && h.tasks.get(c.id)!.iteration === 2);
+    expect(h.tasks.get(c.id)!.state).not.toBe('STOPPED');
+    const [again] = h.proposals.list({ coordinatorTaskId: c.id, status: ['open'] });
+    let code2 = '';
+    try {
+      h.orchestrator.reviseProposal(again!.id, 'once more');
+    } catch (e) {
+      code2 = e instanceof ProposalError ? e.code : String(e);
+    }
+    expect(code2).toBe('turn_cap');
+    expect(h.proposals.get(again!.id)!.status).toBe('open');
+    h.orchestrator.stop(c.id);
+    await h.orchestrator.whenIdle();
+  });
 });

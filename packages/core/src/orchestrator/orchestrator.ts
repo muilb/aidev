@@ -202,7 +202,7 @@ export class ForkError extends Error {
  */
 export class ProposalError extends Error {
   constructor(
-    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended' | 'ask_in_progress',
+    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended' | 'ask_in_progress' | 'turn_cap' | 'invalid_instruction',
     message: string,
   ) {
     super(message);
@@ -251,6 +251,8 @@ interface CoordinatorRun {
   decided?: () => void;
   /** D-164: a decision left nothing to react to after the wake, while it waited for its slot: the turn is skipped. */
   settleOnGrant?: boolean;
+  /** B-102 (D-175): proposals the user sent back with a change, not yet put into a turn's prompt. */
+  revisions?: { proposalId: number; instruction: string }[];
 }
 
 export class Orchestrator {
@@ -337,6 +339,12 @@ export class Orchestrator {
         waitForChange: (taskId, signal) => this.coordinatorWait(taskId, signal),
         takeSlot: (taskId, signal) => this.coordinatorTakeSlot(taskId, signal),
         waitForDecisions: (taskId, signal) => this.coordinatorWaitDecisions(taskId, signal),
+        takeRevisions: (taskId) => {
+          const c = this.coordinators.get(taskId);
+          const r = c?.revisions ?? [];
+          if (c) c.revisions = undefined;
+          return r;
+        },
       },
     };
     if (deps.crossEvents) {
@@ -607,6 +615,8 @@ export class Orchestrator {
 
   /** D-164: nothing left for coordinator `taskId` to react to: no proposal open, every child session (if any) ended. */
   private coordinatorSettled(taskId: string): boolean {
+    // D-175: a revision the user asked for is something to react to.
+    if (this.coordinators.get(taskId)?.revisions?.length) return false;
     return !this.hasOpenProposals(taskId) && this.children(taskId).every((t) => isTerminalState(t.state));
   }
 
@@ -729,7 +739,7 @@ export class Orchestrator {
   }
 
   /** Record `proposal_decided` (actor `user`) on the coordinator task and on every other affected task. */
-  private recordProposalDecided(p: Proposal, action: 'approve' | 'reject' | 'fail', extra: { createdTaskIds?: string[]; reason?: string; affected?: string[] } = {}): void {
+  private recordProposalDecided(p: Proposal, action: 'approve' | 'reject' | 'fail', extra: { createdTaskIds?: string[]; reason?: string; affected?: string[]; revise?: boolean } = {}): void {
     const body = {
       proposalId: p.id,
       kind: p.kind,
@@ -737,6 +747,7 @@ export class Orchestrator {
       coordinatorTaskId: p.coordinatorTaskId,
       ...(extra.createdTaskIds ? { createdTaskIds: extra.createdTaskIds } : {}),
       ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+      ...(extra.revise ? { revise: true as const } : {}),
     };
     const ids = [...new Set([p.coordinatorTaskId, ...(extra.createdTaskIds ?? []), ...(extra.affected ?? [])])];
     for (const taskId of ids) if (this.deps.tasks.get(taskId)) this.record({ type: 'proposal_decided', taskId, ...body }, 'user');
@@ -848,6 +859,40 @@ export class Orchestrator {
   }
 
   /** Reject an open proposal (any kind): nothing is created or changed; audited like an approval (`action: reject`). */
+  /**
+   * B-102 (D-175): send an open proposal back to its coordinator with a change ("split the UI in two"). The proposal is
+   * rejected with that text as its reason, and the coordinator runs a turn now (not only when a session changes state) whose
+   * prompt names the change, so it proposes again. Refused: `coordinator_ended` (ended or stopping), `turn_cap` (no turn
+   * left; raise the cap in Settings), `ask_in_progress`, `invalid_instruction` (empty).
+   */
+  reviseProposal(id: number, instruction: string): Proposal {
+    const store = this.proposalStore();
+    const row = this.openProposal(id);
+    const text = instruction.trim();
+    if (!text) throw new ProposalError('invalid_instruction', 'say what the coordinator should change');
+    const owner = this.deps.tasks.get(row.coordinatorTaskId);
+    const c = this.coordinators.get(row.coordinatorTaskId);
+    if (!owner || !c || isTerminalState(owner.state) || this.runners.get(owner.id)?.stopping) {
+      throw new ProposalError('coordinator_ended', 'the coordinator has ended, so it cannot propose again');
+    }
+    this.refuseWhileAnswering(row);
+    if (owner.iteration >= this.config.coordinatorMaxTurns) {
+      throw new ProposalError('turn_cap', `the coordinator has used its ${owner.iteration} turn(s); raise the turn limit in Settings to let it propose again`);
+    }
+    // Before the decision is recorded: the event must not find "nothing left to react to" and end the coordinator.
+    c.revisions = [...(c.revisions ?? []), { proposalId: id, instruction: text }];
+    const done = this.atomic(() => {
+      store.decide(id, 'rejected', { reason: text, revise: true });
+      const d = store.get(id)!;
+      this.recordProposalDecided(d, 'reject', { reason: text, revise: true });
+      return d;
+    });
+    // Its next turn runs now: at once when it is waiting, else right after the turn in progress.
+    c.dirty = true;
+    if (c.wake && !c.timer) c.wake('change');
+    return done;
+  }
+
   /**
    * B-102 (D-174): while the coordinator answers a question, none of its proposals is decided: a decision can end the
    * coordinator (nothing open, every session ended) under the answering turn.

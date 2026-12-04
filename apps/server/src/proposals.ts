@@ -7,6 +7,8 @@ import { dependencyHttpError } from './deps.js';
 
 /** B-102 (D-174): one question to the coordinator about a proposal. */
 const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
+/** B-102 (D-175): what the coordinator should change when a proposal is sent back. */
+const ReviseBody = z.object({ instruction: z.string().trim().min(1).max(2000) }).strict();
 const RejectBody = z.object({ reason: z.string().max(2000).optional() }).strict();
 
 function httpError(status: number, message: string, extra?: Record<string, unknown>): Error {
@@ -20,7 +22,7 @@ function call<T>(fn: () => T): T {
   } catch (e) {
     if (e instanceof DependencyError) throw dependencyHttpError(e);
     if (e instanceof ProposalError) {
-      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_payload' ? 400 : 409;
+      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_payload' || e.code === 'invalid_instruction' ? 400 : 409;
       throw httpError(status, e.message, { code: e.code });
     }
     throw e;
@@ -61,6 +63,16 @@ export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): v
    * 404 not_found; 409 not_waiting (decided, or the coordinator ended), coordinator_busy (it is in a turn), ask_in_progress,
    * limit, budget, stopped; 422 agent_error, read_only. While it answers, approve / reject of its proposals → 409 ask_in_progress.
    */
+  /**
+   * B-102 (D-175): `POST /api/proposals/:id/revise {instruction}` → `{proposal}`: the proposal is rejected with the
+   * instruction as its reason and the coordinator runs a turn now to propose again. 409 coordinator_ended, turn_cap (no turn
+   * left: raise the limit in Settings), ask_in_progress, not_open; 400 bad body.
+   */
+  app.post<{ Params: { id: string } }>('/api/proposals/:id/revise', async (req) => {
+    const body = ReviseBody.safeParse(req.body ?? {});
+    if (!body.success) throw httpError(400, body.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    return out(call(() => orchestrator.reviseProposal(proposalId(req.params.id), body.data.instruction)));
+  });
   const proposalAsks = (id: number) => {
     const p = ctx.deps.proposals?.get(id);
     if (!p) throw httpError(404, 'proposal not found', { code: 'not_found' });

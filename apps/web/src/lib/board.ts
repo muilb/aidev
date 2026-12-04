@@ -570,6 +570,9 @@ const PROPOSAL_ERRORS: Record<string, string> = {
   unsupported: 'This kind of proposal cannot be approved yet.',
   invalid_payload: 'The proposal is not valid and was marked failed.',
   already_finished: 'A session in this proposal already finished.',
+  ask_in_progress: 'The coordinator is answering a question. Decide once the answer is in.',
+  turn_cap: 'The coordinator has no turn left, so it cannot propose again. Raise "Coordinator turns" in Settings, or reject this proposal and create the sessions yourself.',
+  coordinator_ended: 'The coordinator has ended, so this proposal can only be rejected.',
 };
 
 /** Message of a failed approve/reject call, shown where the buttons are. */

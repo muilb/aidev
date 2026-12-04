@@ -66,7 +66,7 @@ const ASK_PLACEHOLDER: Record<AskKind, string> = {
 export const askPlaceholder = (kind: AskKind): string => ASK_PLACEHOLDER[kind];
 /** The line next to the send button: what stays as it is. */
 export const askHint = (kind: AskKind): string =>
-  kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · the proposal stays open' : 'Ctrl+Enter sends · the approval stays open';
+  kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · an answer never changes the proposal: use "Revise…" to get a new one' : 'Ctrl+Enter sends · the approval stays open';
 /** Who answers: the coordinator for a proposal, else the session's agent. */
 export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
 /** "Ask the coordinator" / "Ask the coordinator · 2". */
@@ -90,4 +90,9 @@ export function answerParts(text: string): AnswerPart[] {
   }
   if (last < text.length) out.push({ text: text.slice(last) });
   return out;
+}
+
+/** D-175: what "Revise…" starts with: the user's last question (it is often the change they want), else empty. */
+export function reviseDraft(thread: readonly Pick<AskEntry, 'question'>[]): string {
+  return thread.at(-1)?.question ?? '';
 }

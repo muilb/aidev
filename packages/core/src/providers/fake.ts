@@ -224,7 +224,7 @@ export function coordinateJson(proposals: { kind: string; payload: unknown; rati
 
 /**
  * B-064: the fake coordinator. Turn 1 proposes two `split`s (an API part with a UI part after it; a docs part); later turns
- * propose nothing. With FAKE_INVALID_PROPOSALS in the epic every reply (the retry too) is invalid. Writes nothing.
+ * propose nothing, except after a revision the user asked for (one new `split`). With FAKE_INVALID_PROPOSALS in the epic every reply (the retry too) is invalid. Writes nothing.
  */
 export function fakeCoordinator(): FakeScriptFn {
   let invalid = false;
@@ -232,6 +232,26 @@ export function fakeCoordinator(): FakeScriptFn {
     if (call.prompt.includes(FAKE_INVALID_PROPOSALS)) invalid = true;
     const usage = { inputTokens: 200, outputTokens: 60 };
     if (invalid) return { usage, finalText: coordinateJson([{ kind: 'split', payload: { tasks: [{ key: 'a', description: 'x', dependsOn: ['missing'] }] } }]) };
+    // B-102 (D-175): the user sent a proposal back with a change: propose again (three parts, the change as the rationale).
+    const revise = /## Changes the user asked for\n[^\n]*\n- proposal \d+: ([^\n]*)/.exec(call.prompt);
+    if (revise) {
+      return {
+        usage,
+        finalText: coordinateJson([
+          {
+            kind: 'split',
+            payload: {
+              tasks: [
+                { key: 'api', description: 'Add the API endpoint of the epic' },
+                { key: 'ui-core', description: 'Add the UI for the new endpoint: list and add', dependsOn: ['api'] },
+                { key: 'ui-filter', description: 'Add the UI filter', dependsOn: ['ui-core'] },
+              ],
+            },
+            rationale: `Revised as asked: ${revise[1]}`,
+          },
+        ]),
+      };
+    }
     if ((call.iteration ?? 1) > 1) return { usage, finalText: coordinateJson([]) };
     return {
       events: [{ type: 'message', text: 'Reading the repository and the epic…' }],

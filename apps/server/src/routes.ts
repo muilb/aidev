@@ -1,7 +1,8 @@
-import { AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
+import { ASK_TYPES, askThread } from './asks.js';
 import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
 import { DependsOnBody, dependencyHttpError, registerDepRoutes } from './deps.js';
 import { flowErrors, flowSummary, registerFlowRoutes, unknownFlowGates } from './flows.js';
@@ -73,6 +74,8 @@ const ForkBody = z.object({
 /** ResumeError codes that are the caller's input, not the task's state. */
 const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations', 'invalid_budget_cap']);
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
+/** B-102: one question to the agent at an approval. */
+const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
 
 /** Events that make the task list worth refreshing (global stream). */
 const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created']);
@@ -385,6 +388,27 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { comment } = parseBody(CommentBody, req.body);
     guarded(() => orchestrator.rejectPR(req.params.id, comment?.trim() || undefined));
     return { ok: true };
+  });
+  /**
+   * B-102 (D-172): ask the agent a question while the task waits for a plan / PR approval. Waits for the answer (one agent
+   * turn). 409 + `code` when it cannot be asked (`not_waiting`, `ask_in_progress`, `limit`, `budget`, `stopped`), 422 + `code`
+   * when the agent gave no usable answer (`agent_error`, `read_only`). The task is unchanged in every case.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/ask', async (req, reply) => {
+    getTask(req.params.id);
+    const { question } = parseBody(AskBody, req.body);
+    try {
+      const r = await orchestrator.ask(req.params.id, question);
+      return { ok: true, askId: r.askId, answer: r.answer, asks: askThread(ctx.audit.list({ taskId: req.params.id, types: [...ASK_TYPES] })) };
+    } catch (e) {
+      if (!(e instanceof AskError)) throw e;
+      return reply.code(e.code === 'agent_error' || e.code === 'read_only' ? 422 : 409).send({ error: e.message, code: e.code });
+    }
+  });
+  /** B-102: the questions asked at the approval the task waits for now (or its last one), oldest first. */
+  app.get<{ Params: { id: string } }>('/api/tasks/:id/asks', async (req) => {
+    getTask(req.params.id);
+    return { asks: askThread(ctx.audit.list({ taskId: req.params.id, types: [...ASK_TYPES] })) };
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/stop', async (req) => {
     const t = getTask(req.params.id);

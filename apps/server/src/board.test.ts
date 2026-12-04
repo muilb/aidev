@@ -49,16 +49,14 @@ describe('keepsFinished (B-104: ended sessions on the board)', () => {
   const now = new Date('2026-12-04T12:00:00Z');
   const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString();
   it('a child of a running epic stays, however long ago it ended', () => {
-    expect(keepsFinished(ago(500), { running: true, signedOff: false }, now)).toBe(true);
+    expect(keepsFinished(ago(500), { running: true }, now)).toBe(true);
   });
-  it('a child of a signed-off epic leaves at once', () => {
-    expect(keepsFinished(ago(0.1), { running: false, signedOff: true }, now)).toBe(false);
+  it('a child of an epic that is over (signed off, or ended on its own) leaves at once', () => {
+    expect(keepsFinished(ago(0.1), { running: false }, now)).toBe(false);
   });
-  it('no epic, or an epic that ended without a sign-off: 24 hours', () => {
+  it('no epic: 24 hours', () => {
     expect(keepsFinished(ago(23), null, now)).toBe(true);
     expect(keepsFinished(ago(25), null, now)).toBe(false);
-    expect(keepsFinished(ago(23), { running: false, signedOff: false }, now)).toBe(true);
-    expect(keepsFinished(ago(25), { running: false, signedOff: false }, now)).toBe(false);
     expect(keepsFinished('not a date', null, now)).toBe(false);
   });
 });

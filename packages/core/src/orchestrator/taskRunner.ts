@@ -29,7 +29,7 @@ import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import { childLine, runCoordinatorLoop } from './coordinator.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
-import { implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
+import { askPrompt, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
 import { mergeReviews, parseReview, type ReviewerOutcome } from './review.js';
 import { assertTransition, canResume, resumeBlocker, resumeFlowShape, resumedRunMaxIterations, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
@@ -509,10 +509,28 @@ export function lastReviewerProvider(deps: Pick<TaskRunnerDeps, 'audit'>, taskId
  * (B-019). Owns the run context, the task's stop signal and its pending approval; every step is written
  * through `host.record`. Created by the Orchestrator, which decides when a run starts (queue, D-06).
  */
+/** B-102: questions the user may ask at one approval (each is a full agent turn). */
+export const MAX_QUESTIONS_PER_APPROVAL = 10;
+
+/** B-102: why a question cannot be asked or got no answer; `code` is machine-readable (API 409 / 502). */
+export class AskError extends Error {
+  constructor(
+    readonly code: 'not_waiting' | 'ask_in_progress' | 'limit' | 'budget' | 'agent_error' | 'read_only' | 'stopped',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AskError';
+  }
+}
+
 export class TaskRunner {
   private readonly stop = new AbortController();
   private ctx?: RunContext;
   private pending?: PendingApproval;
+  /** B-102: a question is being answered right now (one at a time; the approval cannot be decided meanwhile). */
+  private asking = false;
+  /** B-102: questions asked at the approval the run is waiting for now (reset with each wait). */
+  private asked = 0;
   /** B-086: the end an abort asked for instead of `user_stop` (epic sign-off). */
   private endOverride?: { reason: EndReason; detail?: string };
   private readonly deps: TaskRunnerDeps;
@@ -561,9 +579,69 @@ export class TaskRunner {
   decide(kind: ApprovalKind, decision: ApprovalDecision): boolean {
     const p = this.pending;
     if (!p || p.kind !== kind) return false;
+    // B-102: the answering turn uses the worktree and the agent's session; the next step must not start under it.
+    if (this.asking) throw new AskError('ask_in_progress', 'the agent is answering a question; decide once the answer is in');
     this.record({ type: 'approval', taskId: this.taskId, kind, approved: decision.approved, comment: decision.comment }, 'user');
     p.resolve(decision);
     return true;
+  }
+
+  /**
+   * B-102 (D-172): ask the agent a question while the run waits for an approval. One read-only turn (phase `ask`: read tools
+   * only, empty write scope, no shell) in the implementer's session, so the plan / the change is in context. The task's
+   * state, plan and pending approval do not change. Files the turn changed anyway are discarded and the answer is
+   * withheld. The turn's tokens count toward the task's budget. Throws AskError when it cannot be asked.
+   */
+  async ask(question: string): Promise<{ askId: number; answer: string }> {
+    const ctx = this.ctx;
+    const p = this.pending;
+    if (!ctx || !p || ctx.stop.signal.aborted) throw new AskError('not_waiting', `task ${this.taskId} is not waiting for an approval`);
+    if (this.asking) throw new AskError('ask_in_progress', 'the agent is still answering the previous question');
+    if (this.asked >= MAX_QUESTIONS_PER_APPROVAL) throw new AskError('limit', `at most ${MAX_QUESTIONS_PER_APPROVAL} questions per approval; decide, or reject with a comment`);
+    try {
+      this.checkBudget(ctx);
+    } catch (e) {
+      throw new AskError('budget', e instanceof TaskEnd ? (e.detail ?? 'token budget used up') : errorMessage(e));
+    }
+    this.asking = true;
+    const askId = ++this.asked;
+    const kind = p.kind;
+    const base = { taskId: this.taskId, kind, askId };
+    this.record({ type: 'agent_question', ...base, question }, 'user');
+    const fail = (reason: 'agent_error' | 'read_only' | 'stopped', detail: string): never => {
+      this.record({ type: 'agent_answer_failed', ...base, reason, detail }, 'system');
+      throw new AskError(reason, detail);
+    };
+    try {
+      const before = await snapshotWorktree(ctx.handle!.cwd, { signal: ctx.stop.signal });
+      const task = this.deps.tasks.get(this.taskId) ?? ctx.task;
+      const prompt = askPrompt({ point: kind, iteration: ctx.iteration, question, task: task.description, plan: task.plan ?? undefined });
+      let r: { finalText: string };
+      try {
+        r = await this.runAgent(ctx, 'implementer', 'ask', prompt, undefined, { writeScopes: [[]], bash: false });
+      } catch (e) {
+        // A failed answer never ends the task: the approval keeps waiting. (A stop ends it through the wait itself.)
+        if (ctx.stop.signal.aborted) return fail('stopped', 'the session was stopped');
+        return fail('agent_error', e instanceof TaskEnd ? (e.detail ?? e.reason ?? 'agent error') : errorMessage(e));
+      }
+      const d = diffSnapshots(before, await snapshotWorktree(ctx.handle!.cwd, { signal: ctx.stop.signal }));
+      const changed = [...d.added, ...d.modified, ...d.removed].sort();
+      if (changed.length > 0) {
+        const findings = changed.map((f) => ({ file: f, line: 0, severity: 'major' as const, message: `${f} was changed while answering a question, which must not modify files.`, source: 'aidev' }));
+        this.record({ type: 'step_guard_failed', taskId: this.taskId, iteration: ctx.iteration, step: 'ask', guard: 'read_only', findings }, 'system');
+        await this.restoreWorktree(ctx, 'step_guard');
+        return fail('read_only', `the agent changed files while answering (discarded): ${changed.join(', ')}`);
+      }
+      const answer = r.finalText.trim();
+      if (!answer) return fail('agent_error', 'the agent gave an empty answer');
+      this.record({ type: 'agent_answer', ...base, answer, providerId: this.providerFor(ctx, 'implementer').id }, agentActor('implementer', this.providerFor(ctx, 'implementer')));
+      return { askId, answer };
+    } catch (e) {
+      if (e instanceof AskError) throw e;
+      return fail('agent_error', errorMessage(e));
+    } finally {
+      this.asking = false;
+    }
   }
 
   // ---------------------------------------------------------------- run
@@ -2059,6 +2137,7 @@ export class TaskRunner {
         reject(new TaskEnd('STOPPED', 'user_stop'));
       };
       signal.addEventListener('abort', onAbort, { once: true });
+      this.asked = 0;
       this.pending = {
         taskId: ctx.task.id,
         kind,

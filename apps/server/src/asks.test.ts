@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { askThread } from './asks.js';
+
+const ev = (type: string, payload: unknown, ts = '2026-12-04T10:00:00Z') => ({ type, ts, payload });
+
+describe('askThread (B-102)', () => {
+  it('pairs questions with their answers or failures, oldest first; an open question has neither', () => {
+    const t = askThread([
+      ev('awaiting_approval', { kind: 'plan' }),
+      ev('agent_question', { kind: 'plan', askId: 1, question: 'why?' }, 't1'),
+      ev('agent_answer', { kind: 'plan', askId: 1, answer: 'because' }, 't2'),
+      ev('agent_question', { kind: 'plan', askId: 2, question: 'sure?' }, 't3'),
+      ev('agent_answer_failed', { kind: 'plan', askId: 2, reason: 'read_only', detail: 'changed a.ts' }, 't4'),
+      ev('agent_question', { kind: 'plan', askId: 3, question: 'and now?' }, 't5'),
+    ]);
+    expect(t).toEqual([
+      { askId: 1, kind: 'plan', question: 'why?', askedAt: 't1', answer: 'because', answeredAt: 't2' },
+      { askId: 2, kind: 'plan', question: 'sure?', askedAt: 't3', failed: { reason: 'read_only', detail: 'changed a.ts' }, answeredAt: 't4' },
+      { askId: 3, kind: 'plan', question: 'and now?', askedAt: 't5' },
+    ]);
+  });
+  it('a new approval wait starts a new thread (ids start again at 1)', () => {
+    const t = askThread([
+      ev('awaiting_approval', { kind: 'plan' }),
+      ev('agent_question', { kind: 'plan', askId: 1, question: 'old plan?' }),
+      ev('agent_answer', { kind: 'plan', askId: 1, answer: 'old' }),
+      ev('awaiting_approval', { kind: 'pr' }),
+      ev('agent_question', { kind: 'pr', askId: 1, question: 'the diff?' }),
+    ]);
+    expect(t).toEqual([{ askId: 1, kind: 'pr', question: 'the diff?', askedAt: '2026-12-04T10:00:00Z' }]);
+    expect(askThread([])).toEqual([]);
+    expect(askThread([ev('agent_answer', { askId: 9, answer: 'orphan' })])).toEqual([]);
+  });
+});

@@ -60,12 +60,11 @@ export const FINISHED_LIMIT = 40;
 
 /**
  * B-104 (D-170): does an ended session stay on the board? While its epic runs: yes, so the epic shows its whole progress.
- * Once the epic was signed off: no (the user said the epic is done). Otherwise (no epic, or an epic that ended without a
- * sign-off): for `FINISHED_KEEP_HOURS` after it ended.
+ * Once the epic is over, signed off or ended on its own (every session done, turns used up): no. A finished epic is history,
+ * and several of them would push the running work down the page. No epic: for `FINISHED_KEEP_HOURS` after it ended.
  */
-export function keepsFinished(endedAt: string, epic: { running: boolean; signedOff: boolean } | null, now: Date): boolean {
-  if (epic?.running) return true;
-  if (epic?.signedOff) return false;
+export function keepsFinished(endedAt: string, epic: { running: boolean } | null, now: Date): boolean {
+  if (epic) return epic.running;
   const t = Date.parse(endedAt);
   return Number.isFinite(t) && now.getTime() - t <= FINISHED_KEEP_HOURS * 3_600_000;
 }
@@ -102,6 +101,8 @@ export function reduceAuditEvent(type: string, p: Record<string, any>): Record<s
     case 'task_state':
       return { to: p.to, iteration: p.iteration };
     case 'agent_prompt':
+      // B-102: a question answered at an approval is not a step of the flow.
+      if (p.phase === 'ask') return null;
       return { role: p.role, providerId: p.providerId, phase: p.phase, iteration: p.iteration, ...(typeof p.agent === 'string' ? { agent: p.agent } : {}) };
     case 'gate_results':
       return { stage: p.stage, iteration: p.iteration, attempt: p.attempt, status: Array.isArray(p.results) && p.results.every((r: { status?: string }) => r.status === 'pass') ? 'pass' : 'fail' };
@@ -343,7 +344,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
       const epic = epicId ? tasks.get(epicId) : undefined;
       const running = epic ? !isTerminalState(epic.state) : false;
       const ended = epic && !running ? epicEnd(epic.id) : undefined;
-      if (!keepsFinished(t.updatedAt, epic ? { running, signedOff: ended === 'signed_off' } : null, now)) return [];
+      if (!keepsFinished(t.updatedAt, epic ? { running } : null, now)) return [];
       const f: BoardFinishedSession = { finished: true, taskId: t.id, seq: t.seq, projectId: t.projectId, description: t.description, state: t.state, endReason: t.endReason ?? null, flow: t.flowDef ? 'override' : (t.flow ?? 'standard'), prUrl: t.prUrl ?? null, endedAt: t.updatedAt };
       if (epic) f.epic = { taskId: epic.id, seq: epic.seq, description: epic.description, ...(ended ? { ended } : {}) };
       return [f];

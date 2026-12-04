@@ -6,12 +6,15 @@ import { api } from '../lib/api';
 import type { BoardData } from '../lib/board';
 import { coordinatorKnown } from '../lib/boardFlow';
 import { approveLabel, NEEDS_VISIBLE, needsItems, type NeedsItem } from '../lib/boardNeeds';
+import { askButtonLabel } from '../lib/ask';
+import { AskAgent } from './AskAgent';
 import { EventCard } from './DecisionInbox';
 
 /* B-104 (D-170): the "Needs you" queue at the top of the Live board. Everything that waits for a decision is here and
    only here: plan / PR approvals (approve, look at the plan, reject with a comment, without opening the session),
    coordinator proposals and harness events (overlap, handoff). The coordinator card and the Decision inbox keep a count.
-   A look ("View plan") never decides; only Approve and Confirm reject do. */
+   A look ("View plan") never decides; only Approve and Confirm reject do. B-102: "Ask the agent" opens a question box; the
+   agent answers without changing anything, and the decision buttons wait while it answers. */
 
 function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { kind: 'plan' | 'pr' }>; onSelect: (taskId: string) => void; onDecided: () => void }) {
   const [open, setOpen] = useState(false);
@@ -19,6 +22,9 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [asking, setAsking] = useState(false);
+  const [answering, setAnswering] = useState(false);
+  const [asked, setAsked] = useState(0);
   const isPlan = it.kind === 'plan';
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -42,7 +48,7 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
         </button>
       </div>
       <div className="needsq-actions">
-        <button type="button" className="btn primary small" disabled={busy} data-testid="needsq-approve" onClick={() => void run(() => (isPlan ? api.approvePlan(it.taskId) : api.approvePR(it.taskId)))}>
+        <button type="button" className="btn primary small" disabled={busy || answering} data-testid="needsq-approve" onClick={() => void run(() => (isPlan ? api.approvePlan(it.taskId) : api.approvePR(it.taskId)))}>
           {approveLabel(it.kind)}
         </button>
         {isPlan ? (
@@ -54,8 +60,11 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
             Open the diff ›
           </Link>
         )}
+        <button type="button" className="btn small" aria-expanded={asking} data-testid="needsq-ask" onClick={() => setAsking((v) => !v)}>
+          {asking ? 'Hide questions' : askButtonLabel(asked)}
+        </button>
         {!rejecting && (
-          <button type="button" className="btn small" disabled={busy} data-testid="needsq-reject" onClick={() => setRejecting(true)}>
+          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-reject" onClick={() => setRejecting(true)}>
             Reject…
           </button>
         )}
@@ -80,7 +89,7 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
             <button
               type="button"
               className="btn danger small"
-              disabled={busy || (isPlan && !comment.trim())}
+              disabled={busy || answering || (isPlan && !comment.trim())}
               data-testid="needsq-reject-confirm"
               onClick={() => void run(() => (isPlan ? api.rejectPlan(it.taskId, comment.trim()) : api.rejectPR(it.taskId, comment.trim() || undefined)))}
             >
@@ -92,6 +101,7 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
           </div>
         </div>
       )}
+      {asking && <AskAgent taskId={it.taskId} kind={it.kind} onBusy={setAnswering} onCount={setAsked} />}
       <ErrorNote error={error} />
     </li>
   );

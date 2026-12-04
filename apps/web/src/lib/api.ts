@@ -4,6 +4,7 @@ import type { RosterAgent } from './agents';
 import type { ResumeBody } from './resume';
 import type { BoardData, DecideAction } from './board';
 import type { Slots } from './sessions';
+import type { AskEntry } from './ask';
 import type { AuditRow, DryRunResult, AuthStatus, GateDefsResult, GateSelfTestResult, GateStatsResult, Meta, ModelView, Project, SettingsData, SkillInfo, SkillResult, Task, TaskSummary, VerifyResult, WireEvent } from './types';
 
 export class ApiError extends Error {
@@ -101,6 +102,9 @@ export const api = {
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
   fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
+  /** B-102: ask the agent a question at an approval; resolves with the answer and the whole thread. */
+  ask: (id: string, question: string) => post<{ ok: true; askId: number; answer: string; asks: AskEntry[] }>(`/api/tasks/${id}/ask`, { question }),
+  asks: (id: string) => request<{ asks: AskEntry[] }>(`/api/tasks/${id}/asks`).then((r) => r.asks),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),
   rejectPR: (id: string, comment?: string) => post(`/api/tasks/${id}/pr/reject`, { comment }),

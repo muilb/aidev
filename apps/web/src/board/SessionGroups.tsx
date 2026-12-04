@@ -1,14 +1,12 @@
 import { Link } from 'react-router-dom';
 import type { BoardFinished } from '../lib/board';
-import { finishedStatus, type BoardGroup } from '../lib/boardNeeds';
+import { FINISHED_FOLD_OVER, finishedStatus, type BoardGroup } from '../lib/boardNeeds';
 import { sessionTitle } from '../lib/sessions';
 import { SessionCard } from './SessionCard';
 
 /* B-085 / B-100: compact dispatch cards laid out side by side (wrapping), grouped under their epic ("Epic #n: …"), then
    "Other sessions"; no headings without an epic. B-104: each heading carries the progress of its group, and the sessions
-   that ended stay below the cards as one-line rows (folded when there are many), so an epic shows all of its work. */
-
-const FOLD_OVER = 3;
+   that ended stay below the cards as one-line rows (folded when there are more than three), so an epic shows all of its work. */
 
 function FinishedRow({ f }: { f: BoardFinished }) {
   const st = finishedStatus(f);
@@ -30,7 +28,7 @@ function FinishedRow({ f }: { f: BoardFinished }) {
   );
 }
 
-function Finished({ list, alone }: { list: BoardFinished[]; alone: boolean }) {
+function Finished({ list }: { list: BoardFinished[] }) {
   if (list.length === 0) return null;
   const rows = (
     <ul className="board-finished-list">
@@ -39,8 +37,8 @@ function Finished({ list, alone }: { list: BoardFinished[]; alone: boolean }) {
       ))}
     </ul>
   );
-  // Few rows, or nothing else in the group: show them. Many next to running cards: fold them away.
-  if (alone || list.length <= FOLD_OVER) return rows;
+  // A few rows are shown; many are folded away so finished work never pushes the running cards down the page.
+  if (list.length <= FINISHED_FOLD_OVER) return rows;
   return (
     <details className="board-finished-fold" data-testid="board-finished-fold">
       <summary>{list.length} finished</summary>
@@ -82,7 +80,7 @@ export function SessionGroups({ groups, selectedId, onSelect }: { groups: BoardG
               ))}
             </ul>
           )}
-          <Finished list={g.finished} alone={g.sessions.length === 0} />
+          <Finished list={g.finished} />
         </div>
       ))}
     </div>

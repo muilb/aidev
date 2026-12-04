@@ -16,6 +16,7 @@ import { KeyedSemaphores } from './semaphore.js';
 import { DEFAULT_MAX_PATCH_CHARS, type HandoffSection } from './prompts.js';
 import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
 import {
+  AskError,
   TaskRunner,
   baseSyncRecovery,
   errorMessage,
@@ -32,7 +33,7 @@ import {
 } from './taskRunner.js';
 
 // Declared in taskRunner.ts since B-024; still part of this module's public API.
-export { agentActor } from './taskRunner.js';
+export { agentActor, AskError, MAX_QUESTIONS_PER_APPROVAL } from './taskRunner.js';
 export type { ApprovalDecision, ApprovalKind, ResumeOptions } from './taskRunner.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6); see TaskRunnerDeps. */
@@ -1246,6 +1247,16 @@ export class Orchestrator {
   /** D-04: task → STOPPED, branch/worktree kept. */
   rejectPR(taskId: string, comment?: string): void {
     this.decide(taskId, 'pr', { approved: false, comment });
+  }
+
+  /**
+   * B-102 (D-172): ask the agent of a task a question while it waits for a plan / PR approval; resolves with the answer.
+   * Nothing about the task changes. Throws AskError (`not_waiting`, `ask_in_progress`, `limit`, `budget`, or why no answer came).
+   */
+  ask(taskId: string, question: string): Promise<{ askId: number; answer: string }> {
+    const runner = this.runners.get(taskId);
+    if (!runner) return Promise.reject(new AskError('not_waiting', `task ${taskId} is not waiting for an approval`));
+    return runner.ask(question);
   }
 
   /** The first approval a running task is waiting for, if any (see pendingApprovals for all of them). */

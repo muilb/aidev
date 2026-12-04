@@ -1079,6 +1079,35 @@ describe('server (fake mode)', () => {
     expect(after.finished[0].epic).toBeUndefined();
   });
 
+  it('B-102: POST /api/tasks/:id/ask answers at the plan approval and leaves the task as it was', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'ask me', approvePlan: true })).json().task.id as string;
+    // not waiting yet / unknown task / empty question
+    expect((await post('/api/tasks/nope/ask', { question: 'x' })).statusCode).toBe(404);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    expect((await post(`/api/tasks/${id}/ask`, { question: '   ' })).statusCode).toBe(400);
+    expect((await getJson(`/api/tasks/${id}/asks`)).asks).toEqual([]);
+    const before = (await getJson(`/api/tasks/${id}`)).task;
+
+    const res = await post(`/api/tasks/${id}/ask`, { question: 'Why this plan?' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, askId: 1 });
+    expect(res.json().answer).toContain('Why this plan?');
+    expect(res.json().asks).toMatchObject([{ askId: 1, kind: 'plan', question: 'Why this plan?', answer: res.json().answer }]);
+    expect((await getJson(`/api/tasks/${id}/asks`)).asks).toHaveLength(1);
+    const after = (await getJson(`/api/tasks/${id}`)).task;
+    expect(after).toMatchObject({ state: 'AWAITING_PLAN_APPROVAL', pendingApproval: 'plan', plan: before.plan, iteration: before.iteration });
+    // the board's swimlane data does not take the answering turn for a step
+    const board = await getJson(`/api/board?projectId=${projectId}`);
+    expect(board.sessions[0].audit.some((e: { type: string; data: { phase?: string } }) => e.type === 'agent_prompt' && e.data.phase === 'ask')).toBe(false);
+
+    await post(`/api/tasks/${id}/stop`);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'STOPPED');
+    const late = await post(`/api/tasks/${id}/ask`, { question: 'too late' });
+    expect(late.statusCode).toBe(409);
+    expect(late.json()).toMatchObject({ code: 'not_waiting' });
+  });
+
   describe('B-033: skills CRUD', () => {
     const put = (url: string, payload: unknown) => app.inject({ method: 'PUT', url, payload: payload as object, headers: LOCAL });
     const del = (url: string) => app.inject({ method: 'DELETE', url, headers: LOCAL });

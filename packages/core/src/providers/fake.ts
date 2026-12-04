@@ -184,6 +184,8 @@ export class FakeProvider implements AgentProvider {
 
   private async resolveTurn(call: FakeCall): Promise<FakeTurn> {
     const { script, phases } = this.options;
+    // B-102: a question at an approval gets a scripted answer unless the test scripts the `ask` phase itself.
+    if (call.phase === 'ask' && phases?.ask === undefined) return fakeAnswer(call);
     if (typeof script === 'function') return script(call);
     if (call.phase && phases?.[call.phase] !== undefined) {
       const p = phases[call.phase]!;
@@ -193,6 +195,12 @@ export class FakeProvider implements AgentProvider {
     if (Array.isArray(script)) return pick(script, call.index) ?? {};
     return { finalText: 'ok' };
   }
+}
+
+/** B-102: the fake agent's answer to a question (phase `ask`): it repeats the question, writes nothing. */
+export function fakeAnswer(call: Pick<FakeCall, 'prompt'>): FakeTurn {
+  const question = call.prompt.split('## Question\n')[1]?.trim() ?? '';
+  return { usage: { inputTokens: 80, outputTokens: 30 }, finalText: `(fake agent) You asked: "${question}". Nothing was changed; the plan and the approval are as they were.` };
 }
 
 /** Build a review JSON string (SPEC §4 schema) for scripting the reviewer. */

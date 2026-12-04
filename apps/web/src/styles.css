@@ -894,3 +894,15 @@ p.board-group-summary { margin: 0; }
 @media (max-width: 960px) {
   .board-layout.has-harness.has-coord { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---- B-102: ask the agent at an approval ---- */
+.ask { display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--border); padding-top: 6px; min-width: 0; }
+.ask-thread { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.ask-turn { display: flex; flex-direction: column; gap: 2px; }
+.ask-q, .ask-a { margin: 0; font-size: 0.85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-a { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+.ask-a.ask-failed { border-color: color-mix(in srgb, var(--wait) 50%, var(--border)); background: var(--wait-bg); }
+.ask-a.ask-pending { color: var(--muted); font-style: italic; }
+.ask-who { font-family: var(--mono, ui-monospace, monospace); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-right: 4px; }
+.ask textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.85rem; }
+.ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

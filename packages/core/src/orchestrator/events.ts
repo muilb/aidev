@@ -201,6 +201,10 @@ export type OrchestratorEventBody =
   | { type: 'base_rebase_failed'; taskId: string; from: string; to: string; branch: string; iteration: number; error: string; recovered?: true }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
+  /** B-102: a question of the user at an approval, and the agent's answer (or why there is none). */
+  | { type: 'agent_question'; taskId: string; kind: 'plan' | 'pr'; askId: number; question: string }
+  | { type: 'agent_answer'; taskId: string; kind: 'plan' | 'pr'; askId: number; answer: string; providerId: string }
+  | { type: 'agent_answer_failed'; taskId: string; kind: 'plan' | 'pr'; askId: number; reason: 'agent_error' | 'read_only' | 'stopped'; detail: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }
   | { type: 'task_finished'; taskId: string; state: TaskState; reason?: EndReason; detail?: string; iterations: number; usage: Record<AgentRole, UsageTotals> };
 

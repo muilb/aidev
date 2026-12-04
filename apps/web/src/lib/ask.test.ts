@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError } from './api';
+import { askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
+
+describe('asking the agent at an approval (B-102)', () => {
+  it('explains a refused or failed question by its code', () => {
+    const err = (code: string, error = 'server text') => new ApiError(error, 409, { error, code });
+    expect(describeAskError(err('ask_in_progress'))).toMatch(/still answering/);
+    expect(describeAskError(err('not_waiting'))).toMatch(/no longer waiting/);
+    expect(describeAskError(err('limit'))).toMatch(/number of questions/);
+    expect(describeAskError(err('read_only'))).toMatch(/discarded/);
+    expect(describeAskError(err('agent_error', 'quota exceeded'))).toBe('The agent could not answer. quota exceeded');
+    expect(describeAskError(err('something_new', 'server text'))).toBe('server text');
+    expect(describeAskError(new Error('network down'))).toBe('network down');
+  });
+  it('a turn of the thread shows the answer, why there is none, or that the agent is working', () => {
+    expect(askStatus({ answer: 'Because.' })).toEqual({ text: 'Because.', tone: 'answer' });
+    expect(askStatus({ answer: '' })).toEqual({ text: '', tone: 'answer' });
+    expect(askStatus({ failed: { reason: 'read_only', detail: 'x' } })).toMatchObject({ tone: 'failed' });
+    expect(askStatus({ failed: { reason: 'unknown', detail: 'the detail' } })).toEqual({ text: 'the detail', tone: 'failed' });
+    expect(askStatus({})).toEqual({ text: 'The agent is answering…', tone: 'pending' });
+  });
+  it('sends only a real question, one at a time', () => {
+    expect(canAsk('why?', false)).toBe(true);
+    expect(canAsk('   ', false)).toBe(false);
+    expect(canAsk('why?', true)).toBe(false);
+    expect(canAsk('x'.repeat(MAX_QUESTION_LENGTH + 1), false)).toBe(false);
+  });
+  it('the button counts the questions asked', () => {
+    expect([askButtonLabel(0), askButtonLabel(2)]).toEqual(['Ask the agent', 'Ask the agent · 2']);
+  });
+});

@@ -826,7 +826,8 @@ Nguồn: rà soát Live board với người dùng. Ở khối "Needs you" ngư�
   - Server: `POST /api/tasks/:id/pr/request-changes {comment}` (bắt buộc có nội dung).
   - Web: nút "Request changes…" trong mục PR của "Needs you" và ở khối Approvals trên trang session; timeline ghi "Pull request sent back for changes"; ô swimlane ghi "changes requested" thay cho "PR rejected". Thẻ đang mở ô nhập (reject / request changes) chiếm cả hàng.
   - Kiểm chứng: `pnpm test` (web 376, core 866, server 269), build; fake mode: yêu cầu sửa trong "Needs you", session rời hàng chờ, chạy vòng 2, quay lại chờ duyệt PR, duyệt thì tạo PR. Ảnh `docs/evidence/` Z8, Z9. Chưa thử với provider thật.
-- **Chưa làm:** hỏi về session đã tạo PR.
+- **Bỏ qua (quyết định của người dùng, 2026-12-04):** hỏi về session đã tạo PR. Lý do: sau khi PR được tạo không còn quyết định nào chờ trong app (review diễn ra trên GitHub), session PR_CREATED không resume được nên câu trả lời không dẫn tới hành động nào, và mỗi câu hỏi vẫn tốn một lượt agent. Nếu sau này cần thì làm lại được nhanh vì dùng chung đường với "hỏi session FAILED / STOPPED" (D-173).
+- **Chưa kiểm với provider thật:** hỏi session FAILED / STOPPED, Revise, Request changes (đã có checklist gửi người dùng).
 - **Kiểm chứng:** `pnpm test` (web 372, core 852, server 264), build; chạy fake mode: hỏi hai câu trong "Needs you" rồi duyệt plan, hỏi trên trang session bằng Ctrl+Enter. Ảnh `docs/evidence/` Z1, Z2. Chưa thử với provider thật (claude / codex / copilot): phase `ask` chỉ được gắn chế độ chỉ đọc tường minh ở provider claude; các provider khác dựa vào kiểm tra snapshot.
 - **Nghiệm thu (ban đầu):** hỏi một câu khi đang chờ duyệt plan → có câu trả lời, state vẫn AWAITING_PLAN_APPROVAL, không file nào đổi (snapshot trước / sau như D-154), câu hỏi và câu trả lời có trong audit; duyệt plan sau đó chạy như bình thường.
 

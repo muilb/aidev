@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTypingTarget, nextSessionId, shortcutFor } from './shortcuts';
+import { isBoardAction, isTypingTarget, nextSessionId, shortcutFor } from './shortcuts';
 
 const body = { tagName: 'BODY', isContentEditable: false };
 
@@ -9,6 +9,11 @@ describe('shortcutFor', () => {
     expect(shortcutFor({ key: 'j', target: body })).toBe('next-session');
     expect(shortcutFor({ key: 'k', target: body })).toBe('prev-session');
     expect(shortcutFor({ key: 'a', target: body })).toBe('approve');
+  });
+
+  it('o opens the selected session; on the Live board every action but "new session" belongs to the board (B-105)', () => {
+    expect(shortcutFor({ key: 'o', target: body })).toBe('open');
+    expect((['new-session', 'next-session', 'prev-session', 'approve', 'open'] as const).map(isBoardAction)).toEqual([false, true, true, true, true]);
   });
 
   it('accepts upper case (Shift or Caps Lock)', () => {

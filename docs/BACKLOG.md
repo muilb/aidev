@@ -143,6 +143,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent) | chưa xếp | L | B-021, B-064a | todo |
 | B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
 | B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
+| B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
 
 ## 4. Chi tiết từng item
 
@@ -823,6 +824,17 @@ Chỉ đổi web (`apps/web`), không đổi server / core. Đợt 2 (giữ sess
 - **Chọn epic:** khi có từ hai nhóm, hàng chip `Show: Epic #3 · Other` cho chọn nhóm muốn xem; không chọn = hiện tất cả; lựa chọn nằm trên URL (`?e=3,other`), link cũ không khớp nhóm nào thì hiện tất cả. Thẻ coordinator lọc theo; "Needs you" không bao giờ bị lọc. Chọn một session từ "Needs you" thuộc nhóm đang ẩn thì bỏ lọc.
 - **Giới hạn đã biết:** epic chưa có session nào trên bảng thì chưa có chip (chỉ có thẻ coordinator); xem diff của PR vẫn phải mở trang session.
 - **Kiểm chứng:** `pnpm test` (web 361, core 846, server 261), build; chạy fake mode với 2 epic + 2 session lẻ, bấm thật View plan / Reject… / chip / Approve PR. Ảnh `docs/evidence/` X1, X2.
+
+### B-105 — Live board đợt 3: bảng chỉ còn việc đang chạy, harness gọn một cột (2026-12-04)
+
+Chỉ đổi web. D-171.
+
+- **Bố cục:** dưới "Needs you" là ba cột: coordinator (trái), thẻ session (giữa), **Harness** (phải). Màn hình hẹp hơn 1180px thì cột Harness xuống dưới; hẹp hơn 960px thì xếp một cột.
+- **Cột Harness (`board/HarnessColumn.tsx`, `lib/boardHarness.ts`):** slots (`3 / 4 busy`, vạch từng slot, số đang xếp hàng, coordinator giữa hai lượt), gate locks (chỉ lock đang giữ / có người chờ), Jev, gate runs 24h, PRs created 24h, handoffs, auto-rules. Một dòng chỉ chuyển thành cảnh báo khi người dùng có việc phải làm: Jev không trả lời lần nào (`Jev never answers · n / n fallback`, kèm link Settings), có lỗi decider, gate không chạy được (`env_error`). Mục "Gate locks" riêng ở cuối trang được gộp vào đây.
+- **Sơ đồ luồng chuyển sang trang Harness:** mục "How it works" (`/harness#how-it-works`), vẫn là sơ đồ sống của B-100 / B-101 (đường nối đo thật, chấm chạy). Bấm một thẻ ở đó thì về `/board?s=<seq>`. Cột Harness có link "How it works ›".
+- **Phím tắt trên bảng:** `j` / `k` chọn thẻ kế / trước theo thứ tự đang hiện (vòng lại ở hai đầu), `a` duyệt plan / PR của session đang chọn (có hộp xác nhận), `o` mở session đó; `n` vẫn là tạo session. Không nhận phím khi đang gõ trong ô nhập. Ở các trang khác `j` / `k` / `a` giữ nghĩa cũ (B-073).
+- **Sửa kèm:** cột swimlane rộng lại 88px (80px làm gãy chữ "implement" khi bảng phải cuộn); harness event nhắc tới session đã xong hiện `#seq` thay cho id.
+- **Kiểm chứng:** `pnpm test` (web 367, core 846, server 261), build; chạy fake mode, bấm thật `j` / `k` / `a` / `o`, gõ trong ô nhận xét không kích hoạt phím, link "How it works" và bấm thẻ quay về bảng; xem ảnh 1440 / 1100 / 390px. Ảnh `docs/evidence/` Y1, Y2.
 
 ## 5. Làm tiếp theo
 

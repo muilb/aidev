@@ -864,3 +864,33 @@ p.board-group-summary { margin: 0; }
 .board-finished-status.tone-idle { color: var(--muted); }
 .board-finished-fold > summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); padding: 2px 0; }
 .board-finished-fold[open] > summary { margin-bottom: 4px; }
+
+/* ---- B-105: Live board, phase 3 (sessions in the middle, Harness column on the right) ---- */
+.board-layout.has-harness { grid-template-columns: minmax(0, 1fr) minmax(230px, 280px); }
+.board-layout.has-harness.has-coord { grid-template-columns: minmax(250px, 300px) minmax(0, 1fr) minmax(230px, 280px); }
+.board-sessions { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.board-sessions .board-cards { justify-content: start; }
+.board-keys { margin: 0; }
+.board-harness { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; font-size: 0.85rem; min-width: 0; }
+.harness-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.harness-title { margin: 0; font-size: 0.95rem; }
+.harness-list { margin: 0; display: flex; flex-direction: column; }
+.harness-list > div { padding: 7px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
+.harness-list > div.harness-warn { background: var(--wait-bg); margin: 0 -12px; padding: 7px 12px; border-top-color: color-mix(in srgb, var(--wait) 40%, var(--border)); }
+.harness-list dt { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.harness-list dd { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.harness-warn strong { color: var(--wait); }
+.harness-note { font-size: 0.8rem; }
+.harness-pips { display: flex; gap: 3px; margin: 2px 0; }
+.harness-pip { width: 18px; height: 6px; border-radius: 3px; background: var(--border); }
+.harness-pip.is-busy { background: var(--run); }
+.harness-flow { margin-bottom: 8px; }
+@media (max-width: 1180px) {
+  /* the Harness column drops under the sessions; the coordinator column stays beside them */
+  .board-layout.has-harness { grid-template-columns: minmax(0, 1fr); }
+  .board-layout.has-harness.has-coord { grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); }
+  .board-layout.has-harness.has-coord > .board-harness { grid-column: 1 / -1; }
+}
+@media (max-width: 960px) {
+  .board-layout.has-harness.has-coord { grid-template-columns: minmax(0, 1fr); }
+}

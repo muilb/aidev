@@ -1,25 +1,27 @@
 import { useCallback, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ErrorNote, Page } from '../components';
 import { useBoardEvents, useLoad } from '../hooks';
 import { api } from '../lib/api';
-import { lockText } from '../lib/board';
 import { orderedSessions, pickedSeqOf, resolveSelectedId } from '../lib/boardFlow';
-import { boardEpics } from '../lib/boardLayout';
+import { BOARD_KEYS_HINT } from '../lib/boardHarness';
+import { nextSessionId, shortcutFor } from '../lib/shortcuts';
 import { groupBoard, pickedEpicsOf, showsEpicPicker, toggleEpic, visibleGroups } from '../lib/boardNeeds';
 import { CoordinatorStrip } from '../CoordinatorStrip';
 import { BoardHeader } from '../board/BoardHeader';
 import { EpicLog } from '../board/EpicLog';
 import { EpicPicker } from '../board/EpicPicker';
-import { FlowDiagram } from '../board/FlowDiagram';
+import { HarnessColumn } from '../board/HarnessColumn';
+import { SessionGroups } from '../board/SessionGroups';
 import { NeedsQueue } from '../board/NeedsQueue';
 import { SessionSwimlane } from '../board/SessionSwimlane';
 import type { BoardPanelsData } from '../lib/boardPanels';
 
 const POLL_MS = 5000;
 
-/* B-100 (D-167): coordinator column on the left (sticky), the flow diagram on the right, the selected session's swimlane
-   full width below, then Gate locks and the Epic log. Narrow screens stack everything. */
+/* B-100 (D-167), B-104, B-105 (D-171): the "Needs you" queue on top; then the coordinator column (left, sticky), the session
+   cards (middle) and the Harness column (right); the selected session's swimlane full width below, then the Epic log.
+   Narrow screens stack everything. The flow diagram is on the Harness page. */
 export function BoardPage() {
   const board = useLoad(() => api.board());
   const { reload } = board;
@@ -82,6 +84,34 @@ export function BoardPage() {
   useEffect(() => {
     if (pickedGone) setPicked(null);
   }, [pickedGone, setPicked]);
+  // B-105: keys act on the selected card: j / k step through the cards in the order shown, a approves what that session
+  // waits for (after a confirmation), o opens it. Ignored while typing (lib/shortcuts.ts).
+  const navigate = useNavigate();
+  const orderKey = ordered.map((s) => s.taskId).join('\n');
+  const pending = selected?.pendingApproval;
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const action = shortcutFor({ key: ev.key, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, altKey: ev.altKey, target: ev.target as HTMLElement | null });
+      if (!action || action === 'new-session') return;
+      if (action === 'next-session' || action === 'prev-session') {
+        const next = nextSessionId(orderKey ? orderKey.split('\n') : [], selectedId ?? undefined, action === 'next-session' ? 1 : -1);
+        if (!next) return;
+        ev.preventDefault();
+        setPicked(next);
+      } else if (!selectedId) {
+        return;
+      } else if (action === 'open') {
+        ev.preventDefault();
+        navigate(`/tasks/${selectedId}`);
+      } else if (pending) {
+        ev.preventDefault();
+        if (!window.confirm(`Approve ${pending === 'plan' ? 'the plan' : 'the pull request'} of the selected session?`)) return;
+        (pending === 'plan' ? api.approvePlan(selectedId) : api.approvePR(selectedId)).catch((e: unknown) => window.alert(e instanceof Error ? e.message : String(e))).finally(reload);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [orderKey, selectedId, pending, setPicked, navigate, reload]);
   return (
     <Page title="Live board">
       <ErrorNote error={board.error} />
@@ -89,39 +119,24 @@ export function BoardPage() {
       {b && (
         <div className="board-page">
           <BoardHeader b={b} />
-          <NeedsQueue b={b} sessions={b.sessions} onSelect={setPicked} onDecided={reload} />
+          <NeedsQueue b={b} onSelect={setPicked} onDecided={reload} />
           {showsEpicPicker(allGroups) && <EpicPicker groups={allGroups} picked={pickedEpics} onToggle={(k) => setEpics(toggleEpic(pickedEpics, k))} onClear={() => setEpics([])} />}
-          <div className={`board-layout${shownCoordinators.length > 0 ? ' has-coord' : ''}`}>
+          {/* B-105: epics on the left, the sessions in the middle, what the harness does on its own on the right. The flow
+              diagram moved to the Harness page ("How it works"). */}
+          <div className={`board-layout has-harness${shownCoordinators.length > 0 ? ' has-coord' : ''}`}>
             <CoordinatorStrip coordinators={shownCoordinators} onDecided={reload} />
-            <FlowDiagram b={b as typeof b & BoardPanelsData} epics={boardEpics(b)} groups={groups} selectedId={selectedId} onSelect={setPicked} />
+            <section className="board-sessions" aria-label="Sessions">
+              <SessionGroups groups={groups} selectedId={selectedId} onSelect={setPicked} />
+              {ordered.length > 0 && (
+                <p className="board-keys muted small" data-testid="board-keys">
+                  {BOARD_KEYS_HINT}
+                </p>
+              )}
+            </section>
+            <HarnessColumn b={b as typeof b & BoardPanelsData} />
           </div>
           {/* keyed: a new selection mounts the block again, with its short fade-in (B-101) */}
           {selected && <SessionSwimlane key={selected.taskId} s={selected} events={b.events} />}
-          <h2 className="section-title">Gate locks</h2>
-          {b.locks.length === 0 ? (
-            <p className="board-none muted small" data-testid="board-locks-empty">
-              No gate lock is held or awaited.
-            </p>
-          ) : (
-            <table className="table" data-testid="board-locks">
-              <thead>
-                <tr>
-                  <th>Project</th>
-                  <th>Lock</th>
-                  <th>State</th>
-                </tr>
-              </thead>
-              <tbody>
-                {b.locks.map((l) => (
-                  <tr key={`${l.projectId}/${l.name}`} data-testid="board-lock" data-held={String(l.held)}>
-                    <td className="mono small">{l.projectId}</td>
-                    <td className="mono small">{l.name}</td>
-                    <td>{lockText(l)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
           <h2 className="section-title">Epic log</h2>
           <EpicLog entries={b.harnessLog} coordinators={coordinators} sessions={b.sessions} />
         </div>

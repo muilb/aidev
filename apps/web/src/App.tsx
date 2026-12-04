@@ -13,7 +13,7 @@ import { Sidebar } from './Sidebar';
 import { useLoad } from './hooks';
 import { api } from './lib/api';
 import { recentSessions } from './lib/sessions';
-import { nextSessionId, shortcutFor } from './lib/shortcuts';
+import { isBoardAction, nextSessionId, shortcutFor } from './lib/shortcuts';
 
 const SESSION_PATH = /^\/tasks\/([^/]+)$/;
 
@@ -49,6 +49,9 @@ export function App() {
         target: ev.target as HTMLElement | null,
       });
       if (!action) return;
+      // B-105: on the Live board j / k / a / o act on the selected card (pages/Board.tsx has its own listener).
+      if (location.pathname === '/board' && isBoardAction(action)) return;
+      if (action === 'open') return;
       const current = SESSION_PATH.exec(location.pathname)?.[1];
       if (action === 'new-session') {
         ev.preventDefault();

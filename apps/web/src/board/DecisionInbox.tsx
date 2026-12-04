@@ -21,7 +21,7 @@ import {
 } from '../lib/board';
 import { autoRulesText, eventsLine, pendingCount, proposalCount, proposalsLine } from '../lib/boardPanels';
 
-export function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions: BoardSession[]; onDecided: () => void }) {
+export function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions: Pick<BoardSession, 'taskId' | 'seq'>[]; onDecided: () => void }) {
   const [first, setFirst] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<DecideFailure>();

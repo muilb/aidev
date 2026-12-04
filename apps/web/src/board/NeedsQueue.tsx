@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ProposalCard } from '../CoordinatorStrip';
 import { ErrorNote } from '../components';
 import { api } from '../lib/api';
-import type { BoardData, BoardSession } from '../lib/board';
+import type { BoardData } from '../lib/board';
 import { coordinatorKnown } from '../lib/boardFlow';
 import { approveLabel, NEEDS_VISIBLE, needsItems, type NeedsItem } from '../lib/boardNeeds';
 import { EventCard } from './DecisionInbox';
@@ -97,8 +97,10 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
   );
 }
 
-export function NeedsQueue({ b, sessions, onSelect, onDecided }: { b: BoardData; sessions: BoardSession[]; onSelect: (taskId: string) => void; onDecided: () => void }) {
+export function NeedsQueue({ b, onSelect, onDecided }: { b: BoardData; onSelect: (taskId: string) => void; onDecided: () => void }) {
   const [all, setAll] = useState(false);
+  // An event may name a session that has ended since: finished sessions are known by #seq too.
+  const sessions = [...b.sessions, ...(b.finished ?? [])];
   const items = needsItems(b);
   if (items.length === 0)
     return (

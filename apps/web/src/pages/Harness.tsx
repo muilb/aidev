@@ -1,6 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Empty, ErrorNote, Page } from '../components';
-import { useLoad } from '../hooks';
+import { useBoardEvents, useLoad } from '../hooks';
+import { FlowDiagram } from '../board/FlowDiagram';
+import { boardEpics } from '../lib/boardLayout';
+import { groupBoard } from '../lib/boardNeeds';
+import type { BoardPanelsData } from '../lib/boardPanels';
 import { api } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import {
@@ -54,6 +59,15 @@ export function HarnessPage() {
       }),
     );
   });
+  // B-105 (D-171): the live flow diagram ("How it works") moved here from the Live board. A click on a card goes to the board.
+  const board = useLoad(() => api.board());
+  useBoardEvents(board.reload);
+  const navigate = useNavigate();
+  const { hash } = useLocation();
+  const flowReady = !!board.data;
+  useEffect(() => {
+    if (hash === '#how-it-works' && flowReady) document.getElementById('how-it-works')?.scrollIntoView({ block: 'start' });
+  }, [hash, flowReady]);
   const [sortKey, setSortKey] = useState<GateSortKey>('runs');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
   const [tests, setTests] = useState<Record<string, TestState>>({});
@@ -105,6 +119,30 @@ export function HarnessPage() {
           ))}
         </ol>
       </section>
+
+      <h2 id="how-it-works">How it works</h2>
+      <p className="muted">
+        The coordinator proposes, the harness enforces, you approve. Live: a dot moves along a line only while something happens there. Click a session to see it on the{' '}
+        <a href="/board" onClick={(e) => (e.preventDefault(), navigate('/board'))}>
+          Live board
+        </a>
+        .
+      </p>
+      <ErrorNote error={board.error} />
+      {board.data && (
+        <div className="harness-flow" data-testid="harness-flow">
+          <FlowDiagram
+            b={board.data as typeof board.data & BoardPanelsData}
+            epics={boardEpics(board.data)}
+            groups={groupBoard(board.data.sessions, [], board.data.coordinators ?? [])}
+            selectedId={null}
+            onSelect={(taskId) => {
+              const seq = board.data?.sessions.find((s) => s.taskId === taskId)?.seq;
+              navigate(seq ? `/board?s=${seq}` : '/board');
+            }}
+          />
+        </div>
+      )}
 
       <h2>Gate library</h2>
       <p className="muted">

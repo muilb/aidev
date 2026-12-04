@@ -134,6 +134,8 @@ export interface TaskRunnerHost {
     takeSlot(taskId: string, signal: AbortSignal): Promise<'change' | 'settled'>;
     /** B-092: resolves once no proposal of `taskId` is open (slot given back meanwhile); rejects on abort. */
     waitForDecisions(taskId: string, signal: AbortSignal): Promise<void>;
+    /** B-102 (D-175): take the revisions the user asked for (`reviseProposal`) since the coordinator's last turn. */
+    takeRevisions?(taskId: string): { proposalId: number; instruction: string }[];
   };
 }
 
@@ -1490,6 +1492,7 @@ export class TaskRunner {
         return kids.length > 0 && kids.every((c) => isTerminalState(c.state));
       },
       proposals: () => store.list({ coordinatorTaskId: task.id }),
+      takeRevisions: () => (co.takeRevisions?.(task.id) ?? []).map((r) => `- proposal ${r.proposalId}: ${r.instruction}`),
       createProposal: (p) => store.create({ coordinatorTaskId: task.id, kind: p.kind, payload: p.payload }),
       enter: (state, turn) => {
         ctx.iteration = turn;

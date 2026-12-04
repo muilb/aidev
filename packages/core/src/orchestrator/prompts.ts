@@ -143,7 +143,7 @@ export const COORDINATE_JSON_SCHEMA =
  * B-064: one coordinator turn. `children` / `proposals` are short summaries (never transcripts), one line each.
  * The coordinator only reads; everything it suggests waits for the user.
  */
-export function coordinatePrompt(input: { epic: string; turn: number; maxTurns: number; children: string[]; proposals: string[] }): string {
+export function coordinatePrompt(input: { epic: string; turn: number; maxTurns: number; children: string[]; proposals: string[]; /** B-102 (D-175): changes the user asked for when sending a proposal back. */ revisions?: string[] }): string {
   return [
     phaseMarker('coordinate', input.turn),
     'You coordinate an epic that is split into sessions (each session is one task run by another agent). ' +
@@ -153,6 +153,9 @@ export function coordinatePrompt(input: { epic: string; turn: number; maxTurns: 
     `## Turn\n${input.turn} of at most ${input.maxTurns}.`,
     `## Sessions of this epic\n${input.children.length ? input.children.join('\n') : '(none yet: propose a split of the epic)'}`,
     `## Proposals so far\n${input.proposals.length ? input.proposals.join('\n') : '(none)'}`,
+    ...(input.revisions?.length
+      ? [`## Changes the user asked for\nThe user sent these proposals back (they are now rejected) and asked you to propose them again with the change described. Make the new proposal(s) in this reply; keep what the user did not ask to change.\n${input.revisions.join('\n')}`]
+      : []),
     'Do not repeat a proposal that is still open. Reply {"proposals":[]} when nothing needs to change.',
     `Reply with ONLY a JSON object matching this schema, no prose:\n${COORDINATE_JSON_SCHEMA}`,
   ].join('\n\n');
@@ -225,7 +228,7 @@ export function askProposalPrompt(input: { turn: number; question: string; epic:
     phaseMarker('ask', input.turn),
     'You are the coordinator of this epic. The user is deciding whether to approve one of your proposals (below) and has a question first. Answer it.',
     'Rules: this turn is read-only. Do not create, edit or delete any file and do not run commands. You may read files. ' +
-      'Do not output JSON and do not make a new proposal here: only answer. If the proposal should change, say what you would change; the user can reject it with that reason. ' +
+      'Do not output JSON and do not make a new proposal here: only answer. This answer does not change the proposal. If the user wants it changed, describe the changed proposal briefly and tell them to press "Revise" on the proposal and say what to change: you are then asked to propose it again. ' +
       'Reply in plain text, as short as the question allows, in the language of the question.',
     `## Epic\n${input.epic}`,
     `## The proposal being asked about\n${input.proposal}${input.rationale ? `\nYour rationale: ${input.rationale}` : ''}`,

@@ -91,6 +91,24 @@ describe('GET /api/board coordinators (B-064b)', () => {
     expect((await getJson(`/api/proposals/${p!.id}/asks`)).asks).toHaveLength(1);
   });
 
+  it('B-102 (D-175): POST /api/proposals/:id/revise rejects it with the change and the coordinator proposes again', async () => {
+    await put('/api/settings', { coordinatorEnabled: true, maxParallel: 3 });
+    await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true });
+    await until(async () => ((await getJson('/api/board')).coordinators[0]?.openProposals.length ?? 0) === 2);
+    const [p] = (await getJson('/api/board')).coordinators[0].openProposals as { id: number }[];
+    expect((await post(`/api/proposals/${p!.id}/revise`, { instruction: ' ' })).statusCode).toBe(400);
+    const res = await post(`/api/proposals/${p!.id}/revise`, { instruction: 'split the UI in two' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().proposal).toMatchObject({ status: 'rejected', decision: { reason: 'split the UI in two', revise: true } });
+    await until(async () => {
+      const c = (await getJson('/api/board')).coordinators[0];
+      return c.turn === 2 && c.openProposals.some((x: { rationale?: string }) => x.rationale === 'Revised as asked: split the UI in two');
+    });
+    const again = await post(`/api/proposals/${p!.id}/revise`, { instruction: 'x' });
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: 'not_open' });
+  });
+
   it('lists the coordinator (not as a session) with open proposals + rationale, then its child after approve', async () => {
     await put('/api/settings', { coordinatorEnabled: true, maxParallel: 3 });
     const id = (await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true })).json().task.id as string;

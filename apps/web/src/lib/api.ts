@@ -57,6 +57,8 @@ export const api = {
   /** B-063 / B-064b: 400 `invalid_payload`/`cycle`, 409 `stack_started`/`not_open`/`coordinator_ended` (D-163)/... (`code` in the body). */
   approveProposal: (id: number) => post<{ proposal: unknown; createdTasks?: string[] }>(`/api/proposals/${id}/approve`),
   rejectProposal: (id: number, body: { reason?: string }) => post<{ proposal: unknown }>(`/api/proposals/${id}/reject`, body),
+  /** B-102 (D-175): send a proposal back with a change; the coordinator proposes again. 409 `turn_cap` / `coordinator_ended` / `ask_in_progress`. */
+  reviseProposal: (id: number, instruction: string) => post<{ proposal: unknown }>(`/api/proposals/${id}/revise`, { instruction }),
   /** B-086 (D-162): sign off an epic; 409 `terminal` once the coordinator ended. */
   signoffCoordinator: (taskId: string) => post<{ task: unknown; openRejected: number[]; children: string[] }>(`/api/coordinators/${taskId}/signoff`),
   slots: () => request<Slots>('/api/slots'),

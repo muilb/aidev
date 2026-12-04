@@ -35,6 +35,10 @@ export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known:
   const [asking, setAsking] = useState(false);
   const [answering, setAnswering] = useState(false);
   const [asked, setAsked] = useState(0);
+  // B-102 (D-175): send the proposal back with a change; the coordinator proposes again in its next turn.
+  const [revising, setRevising] = useState(false);
+  const [change, setChange] = useState('');
+  const [lastQuestion, setLastQuestion] = useState('');
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
@@ -79,11 +83,49 @@ export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known:
             Reject
           </button>
         )}
+        {!revising && (
+          <button
+            type="button"
+            className="btn"
+            data-testid="coordinator-revise"
+            disabled={busy || answering}
+            title="Reject this proposal and have the coordinator propose it again with your change"
+            onClick={() => {
+              setChange((c) => c || lastQuestion);
+              setRevising(true);
+            }}
+          >
+            Revise…
+          </button>
+        )}
         <button type="button" className="btn" aria-expanded={asking} data-testid="coordinator-ask" onClick={() => setAsking((v) => !v)}>
           {asking ? 'Hide questions' : askCoordinatorLabel(asked)}
         </button>
       </div>
-      {asking && <AskAgent taskId={String(p.id)} proposalId={p.id} kind="proposal" onBusy={setAnswering} onCount={setAsked} />}
+      {revising && (
+        <div className="stack proposal-revise" data-testid="coordinator-revise-form">
+          <textarea
+            rows={2}
+            data-testid="coordinator-revise-text"
+            value={change}
+            onChange={(e) => setChange(e.target.value)}
+            placeholder="What should the coordinator change? For example: split the UI into two sessions."
+            maxLength={2000}
+            aria-label="What the coordinator should change"
+            disabled={busy}
+          />
+          <div className="board-event-actions">
+            <button type="button" className="btn primary" data-testid="coordinator-revise-confirm" disabled={busy || answering || !change.trim()} onClick={() => void run(() => api.reviseProposal(p.id, change.trim()))}>
+              Ask for a new proposal
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setRevising(false)}>
+              Cancel
+            </button>
+            <span className="muted small">This proposal is rejected; the coordinator uses one turn to propose again.</span>
+          </div>
+        </div>
+      )}
+      {asking && <AskAgent taskId={String(p.id)} proposalId={p.id} kind="proposal" onBusy={setAnswering} onCount={setAsked} onLast={setLastQuestion} />}
       {rejecting && (
         <div className="board-event-actions">
           <input type="text" data-testid="coordinator-reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (optional, the coordinator sees it)" maxLength={2000} aria-label="Reason for rejecting" disabled={busy} />

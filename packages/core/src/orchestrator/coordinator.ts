@@ -94,7 +94,8 @@ export function childLine(t: Task, dependsOn: Task[], extra?: string): string {
 /** One line per earlier proposal of this coordinator for the prompt. */
 export function proposalLine(p: Proposal): string {
   const payload = JSON.stringify(p.payload);
-  return `- proposal ${p.id} ${p.kind} ${p.status}: ${payload.length > 400 ? `${payload.slice(0, 400)}…` : payload}`;
+  const reason = p.status === 'rejected' ? (p.decision as { reason?: unknown } | null)?.reason : undefined;
+  return `- proposal ${p.id} ${p.kind} ${p.status}${typeof reason === 'string' && reason ? ` (user's reason: ${reason.slice(0, 300)})` : ''}: ${payload.length > 400 ? `${payload.slice(0, 400)}…` : payload}`;
 }
 
 /** What the loop needs from its TaskRunner (which owns state, audit, the worktree and the agent turn). */
@@ -108,6 +109,8 @@ export interface CoordinatorLoopHost {
   /** There is at least one child session and every one of them is in a terminal state. */
   allChildrenEnded(): boolean;
   proposals(): Proposal[];
+  /** B-102 (D-175): take the changes the user asked for since the last turn (prompt lines); absent = none. */
+  takeRevisions?(): string[];
   createProposal(p: CoordinatorProposal): Proposal;
   /** Move to PLANNING (a turn runs) or AWAITING_PLAN_APPROVAL (waiting); `turn` becomes `tasks.iteration`. */
   enter(state: 'PLANNING' | 'AWAITING_PLAN_APPROVAL', turn: number): void;
@@ -185,7 +188,7 @@ async function settleAtCap(h: CoordinatorLoopHost, turn: number): Promise<void> 
 }
 
 async function coordinatorTurn(h: CoordinatorLoopHost, turn: number, maxTurns: number): Promise<void> {
-  const prompt = coordinatePrompt({ epic: h.epic, turn, maxTurns, children: h.childLines(), proposals: h.proposals().map(proposalLine) });
+  const prompt = coordinatePrompt({ epic: h.epic, turn, maxTurns, children: h.childLines(), proposals: h.proposals().map(proposalLine), revisions: h.takeRevisions?.() });
   let sessionId: string | undefined;
   let lastIssues: string[] = [];
   for (let attempt = 1; attempt <= 2; attempt++) {

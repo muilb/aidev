@@ -155,7 +155,7 @@ export type OrchestratorEventBody =
    * B-063: the user decided a coordinator proposal (actor `user`; recorded on the coordinator task and on every task
    * it created or changed). `fail` = the stored payload was invalid / could not be applied; `reason` then says why.
    */
-  | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string }
+  | { type: 'proposal_decided'; taskId: string; proposalId: number; kind: string; action: 'approve' | 'reject' | 'fail'; coordinatorTaskId: string; createdTaskIds?: string[]; reason?: string; revise?: true }
   /**
    * B-064: a coordinator turn (`turn` = its 1-based number, also `tasks.iteration`) stored these proposals (status `open`, for the user
    * to approve or reject); `rationales[i]` belongs to `ids[i]` (null = none given). Only recorded when at least one was stored.

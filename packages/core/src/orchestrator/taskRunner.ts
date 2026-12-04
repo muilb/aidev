@@ -202,6 +202,8 @@ export type ApprovalKind = 'plan' | 'pr';
 export interface ApprovalDecision {
   approved: boolean;
   comment?: string;
+  /** B-102 (D-176), PR only, with `approved: false`: not a rejection; the agent makes these changes and the flow runs on. */
+  changes?: string;
 }
 
 /** Options of Orchestrator.resume (B-019). */
@@ -603,7 +605,7 @@ export class TaskRunner {
     if (!p || p.kind !== kind) return false;
     // B-102: the answering turn uses the worktree and the agent's session; the next step must not start under it.
     if (this.asking) throw new AskError('ask_in_progress', 'the agent is answering a question; decide once the answer is in');
-    this.record({ type: 'approval', taskId: this.taskId, kind, approved: decision.approved, comment: decision.comment }, 'user');
+    this.record({ type: 'approval', taskId: this.taskId, kind, approved: decision.approved, comment: decision.changes ?? decision.comment, ...(decision.changes ? { changes: true as const } : {}) }, 'user');
     p.resolve(decision);
     return true;
   }
@@ -1006,6 +1008,7 @@ export class TaskRunner {
           plan: planOf(input.plan),
           findings: input.findings,
           note: input.note,
+          changeRequest: input.changeRequest,
           alreadyImplementing: input.alreadyEntered,
           allowWrite: step.allow_write,
           stepPrompt: step.prompt,
@@ -1565,6 +1568,7 @@ export class TaskRunner {
     const d = await this.waitForApproval(ctx, point);
     if (d.approved) return { ok: true };
     if (point === 'plan') return { ok: false, findings: [], next: 'plan', feedback: d.comment?.trim() || 'The plan was rejected. Propose a different plan.' };
+    if (d.changes) return { ok: false, findings: [], next: 'changes', feedback: d.changes };
     return { ok: false, findings: [], next: 'end', end: { state: 'STOPPED', reason: 'pr_rejected', detail: d.comment } };
   }
 
@@ -1578,6 +1582,8 @@ export class TaskRunner {
     plan: string | undefined;
     findings: Finding[];
     note?: string;
+    /** D-176: what the user asked to change at the PR approval. */
+    changeRequest?: string;
     alreadyImplementing?: boolean;
     /** The flow step's `allow_write` (D-123): G0 write scope of the turn (D-131). */
     allowWrite?: string[];
@@ -1615,6 +1621,7 @@ export class TaskRunner {
           skill: ctx.skill,
           findings: input.findings,
           note: input.note,
+          ...(input.changeRequest ? { changeRequest: input.changeRequest } : {}),
           stepPrompt: input.stepPrompt,
           ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
           ...(input.reproFiles ? { reproFiles: input.reproFiles } : {}),

@@ -46,6 +46,9 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
   const [asking, setAsking] = useState(false);
   const [answering, setAnswering] = useState(false);
   const [asked, setAsked] = useState(0);
+  // B-102 (D-176), PR only: send the change back to the agent.
+  const [changing, setChanging] = useState(false);
+  const [change, setChange] = useState('');
   const kind = task.pendingApproval;
   if (!kind) return null;
 
@@ -55,6 +58,8 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
     try {
       await fn();
       setRejecting(false);
+      setChanging(false);
+      setChange('');
       setComment('');
       onDone();
     } catch (e) {
@@ -81,6 +86,23 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
           <textarea data-testid={isPlan ? 'reject-plan-comment' : 'reject-pr-comment'} rows={3} value={comment} onChange={(e) => setComment(e.target.value)} autoFocus />
         </label>
       )}
+      {changing && (
+        <div className="stack" data-testid="pr-changes-form">
+          <label>
+            <span>What should the agent change?</span>
+            <textarea data-testid="pr-changes-text" rows={3} value={change} onChange={(e) => setChange(e.target.value)} maxLength={4000} autoFocus />
+          </label>
+          <div className="btn-row">
+            <button className="btn primary" disabled={busy || answering || !change.trim()} data-testid="pr-changes-confirm" onClick={() => run(() => api.requestPRChanges(task.id, change.trim()))}>
+              Send back to the agent
+            </button>
+            <button className="btn" disabled={busy} onClick={() => setChanging(false)}>
+              Cancel
+            </button>
+          </div>
+          <p className="hint">The agent works on top of what is there; gates and review run again, then the session comes back here.</p>
+        </div>
+      )}
       <ErrorNote error={error} />
       <div className="btn-row">
         <button
@@ -91,6 +113,11 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
         >
           Approve
         </button>
+        {!isPlan && !changing && (
+          <button className="btn" disabled={busy || answering} data-testid="pr-changes-button" onClick={() => { setChanging(true); setRejecting(false); }}>
+            Request changes…
+          </button>
+        )}
         {!rejecting ? (
           <button className="btn danger" disabled={busy || answering} data-testid={isPlan ? 'reject-plan-button' : 'reject-pr-button'} onClick={() => setRejecting(true)}>
             Reject…

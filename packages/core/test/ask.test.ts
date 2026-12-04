@@ -335,3 +335,53 @@ describe('B-102: asking the coordinator about a proposal (D-174)', () => {
     await h.orchestrator.whenIdle();
   });
 });
+
+describe('B-102: request changes at the PR approval (D-176)', () => {
+  /** Decide each PR approval in turn with `steps`; the last one repeats. */
+  const atPr = (steps: ((id: string) => void)[]) => {
+    let n = 0;
+    h.orchestrator.subscribe((e) => {
+      if (e.type !== 'awaiting_approval' || e.kind !== 'pr') return;
+      const step = steps[Math.min(n++, steps.length - 1)]!;
+      setTimeout(() => step(e.taskId), 1);
+    });
+  };
+  const impl = (n: number): FakeTurn => ({ files: { 'src/a.ts': `export const a = ${n};\n` }, finalText: 'done', usage: { inputTokens: 10, outputTokens: 5 } });
+
+  it('sends the change back: one more implement round with the request, gates and review again, then the PR approval again', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: [impl(1), impl(2)], review: PASS } } });
+    atPr([(id) => h.orchestrator.requestPRChanges(id, '  rename a to b  '), (id) => h.orchestrator.approvePR(id)]);
+    const task = await h.run({ approvePR: true });
+    expect(task).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    const implCalls = h.implementer.calls.filter((c) => c.phase === 'implement');
+    expect(implCalls).toHaveLength(2);
+    expect(implCalls[1]!.prompt).toContain('## Changes the user asked for (round 2)');
+    expect(implCalls[1]!.prompt).toContain('rename a to b');
+    expect(implCalls[1]!.prompt).not.toContain('## Fix these findings');
+    expect(implCalls[0]!.prompt).not.toContain('Changes the user asked for');
+    expect(h.implementer.calls.filter((c) => c.phase === 'review')).toHaveLength(2);
+    const approvals = h.audit.list({ taskId: task.id }).filter((e) => e.type === 'approval').map((e) => e.payload);
+    expect(approvals).toMatchObject([
+      { kind: 'pr', approved: false, changes: true, comment: 'rename a to b' },
+      { kind: 'pr', approved: true },
+    ]);
+    const states = h.states(task.id);
+    expect(states.filter((s) => s === 'AWAITING_PR_APPROVAL')).toHaveLength(2);
+    expect(states.at(-1)).toBe('PR_CREATED');
+    expect(h.workspace.pullRequests).toHaveLength(1);
+  });
+
+  it('the requested round runs even when the iteration cap is used up; a plain reject still stops the task', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: [impl(1), impl(2)], review: PASS } } });
+    atPr([(id) => h.orchestrator.requestPRChanges(id, 'one more thing'), (id) => h.orchestrator.rejectPR(id, 'no')]);
+    const task = await h.run({ approvePR: true, maxIterations: 1 });
+    expect(task).toMatchObject({ state: 'STOPPED', endReason: 'pr_rejected', iteration: 2 });
+  });
+
+  it('refused: an empty request, a task that is not waiting for the PR approval', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    const task = await h.run();
+    expect(() => h.orchestrator.requestPRChanges(task.id, 'x')).toThrow(/not waiting/);
+    expect(() => h.orchestrator.requestPRChanges(task.id, '   ')).toThrow(/what the agent should change/);
+  });
+});

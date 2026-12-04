@@ -511,9 +511,9 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
       return (
         <Card
           kind="approval"
-          tone={item.approved ? 'ok' : 'bad'}
+          tone={item.approved ? 'ok' : item.changes ? 'wait' : 'bad'}
           ts={item.ts}
-          title={`${item.approval === 'plan' ? 'Plan' : 'Pull request'} ${item.approved ? 'approved' : 'rejected'}`}
+          title={`${item.approval === 'plan' ? 'Plan' : 'Pull request'} ${item.approved ? 'approved' : item.changes ? 'sent back for changes' : 'rejected'}`}
         >
           {item.comment && <p className="small">“{item.comment}”</p>}
         </Card>

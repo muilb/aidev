@@ -140,7 +140,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-099 | Ô slot: tách session chờ phụ thuộc khỏi "queued" (chờ slot) | fix | S | B-091 | todo |
 | B-100 | Live board: bố cục theo thiết kế (cột coordinator, sơ đồ luồng, thẻ session gọn, swimlane rộng) | M10 | M | B-084…B-090 | done |
 | B-101 | Live board: đường nối SVG đo theo vị trí thẻ, hiệu ứng chuyển động, agent trong thẻ | M10 | M | B-100 | done |
-| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent): chờ duyệt plan / PR, session FAILED / STOPPED, đề xuất của coordinator | M10 | L | B-021, B-064a | done (v3) |
+| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent): chờ duyệt plan / PR, session FAILED / STOPPED, đề xuất của coordinator, Revise, yêu cầu sửa PR | M10 | L | B-021, B-064a | done (v5) |
 | B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
 | B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
 | B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
@@ -821,7 +821,12 @@ Nguồn: rà soát Live board với người dùng. Ở khối "Needs you" ngư�
   - Web: nút "Revise…" trên thẻ đề xuất, ô nhập điền sẵn câu hỏi gần nhất, nút "Ask for a new proposal"; dòng gợi ý dưới ô hỏi ghi rõ câu trả lời không đổi đề xuất.
   - Fake mode: coordinator giả đề xuất lại một split 3 phần khi được yêu cầu sửa.
   - Kiểm chứng: `pnpm test` (web 376, core 863, server 268), build; fake mode: hỏi, bấm Revise (ô nhập có sẵn câu hỏi), đề xuất cũ rời hàng chờ, đề xuất mới xuất hiện. Ảnh `docs/evidence/` Z6, Z7. Chưa thử với provider thật.
-- **Chưa làm:** "yêu cầu sửa" cho PR; hỏi về session đã tạo PR.
+- **Đã làm (v5, D-176): "Request changes" ở bước duyệt PR.** Trước đó ở bước duyệt PR chỉ có Approve (tạo PR) hoặc Reject (session dừng hẳn, muốn sửa phải Resume).
+  - Core: `Orchestrator.requestPRChanges(taskId, comment)`. Bước duyệt trả kết quả mới `next: 'changes'`; flow interpreter quay lại bước ghi (implement / fix) gần nhất trước bước duyệt, đưa yêu cầu của người dùng vào prompt (mục "Changes the user asked for"), rồi chạy lại các bước sau nó (gates, review) và dừng lại ở duyệt PR. Không tính là vòng hỏng: không kiểm tra `stuck`; nếu đã hết `max_iterations` thì được thêm đúng một vòng cho yêu cầu này. Event `approval` có thêm `changes: true`. Nội dung yêu cầu được che secret như ghi chú resume, tối đa 4000 ký tự.
+  - Server: `POST /api/tasks/:id/pr/request-changes {comment}` (bắt buộc có nội dung).
+  - Web: nút "Request changes…" trong mục PR của "Needs you" và ở khối Approvals trên trang session; timeline ghi "Pull request sent back for changes"; ô swimlane ghi "changes requested" thay cho "PR rejected". Thẻ đang mở ô nhập (reject / request changes) chiếm cả hàng.
+  - Kiểm chứng: `pnpm test` (web 376, core 866, server 269), build; fake mode: yêu cầu sửa trong "Needs you", session rời hàng chờ, chạy vòng 2, quay lại chờ duyệt PR, duyệt thì tạo PR. Ảnh `docs/evidence/` Z8, Z9. Chưa thử với provider thật.
+- **Chưa làm:** hỏi về session đã tạo PR.
 - **Kiểm chứng:** `pnpm test` (web 372, core 852, server 264), build; chạy fake mode: hỏi hai câu trong "Needs you" rồi duyệt plan, hỏi trên trang session bằng Ctrl+Enter. Ảnh `docs/evidence/` Z1, Z2. Chưa thử với provider thật (claude / codex / copilot): phase `ask` chỉ được gắn chế độ chỉ đọc tường minh ở provider claude; các provider khác dựa vào kiểm tra snapshot.
 - **Nghiệm thu (ban đầu):** hỏi một câu khi đang chờ duyệt plan → có câu trả lời, state vẫn AWAITING_PLAN_APPROVAL, không file nào đổi (snapshot trước / sau như D-154), câu hỏi và câu trả lời có trong audit; duyệt plan sau đó chạy như bình thường.
 

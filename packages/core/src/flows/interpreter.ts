@@ -28,12 +28,15 @@ export interface StepEnd {
  *    `fail` = the task ends FAILED `step_failed`); a writing step that changed nothing (D-84) is entered again.
  *    Either way the round failed: stuck (D-09) and the iteration cap (D-24) are checked first.
  *  - `plan`: re-run the plan step with `feedback` (a rejected plan); not a round (D-24).
+ *  - `changes` (B-102, D-176): the user sent the finished change back at the PR approval with `feedback`: the last writing
+ *    step before this one runs again with it, then the steps after it as usual. Not a failed round: no stuck check, and the
+ *    round the user asked for always runs (the cap is raised by one when it is used up).
  *  - `end`: the task ends with `end`.
  */
 export interface StepFail {
   ok: false;
   findings: Finding[];
-  next: 'on_fail' | 'plan' | 'end';
+  next: 'on_fail' | 'plan' | 'changes' | 'end';
   end?: StepEnd;
   feedback?: string;
   /** Review findings left open for the next VERIFYING_FINDINGS (D-25); undefined = unchanged. */
@@ -70,7 +73,7 @@ export interface FlowHost {
    * a resume already moved the task into the step's state. `reproFiles`: the test files the flow's `repro` steps wrote so far
    * (B-053), for the prompt of a `fix` step; absent when there is none.
    */
-  implement(step: WriteStep, input: { plan: string; findings: Finding[]; note?: string; alreadyEntered: boolean; reproFiles?: string[] }): Promise<StepResult<RoundDiff>>;
+  implement(step: WriteStep, input: { plan: string; findings: Finding[]; note?: string; /** D-176: what the user asked to change at the PR approval. */ changeRequest?: string; alreadyEntered: boolean; reproFiles?: string[] }): Promise<StepResult<RoundDiff>>;
   /** The committed diff without an implementer turn (resume into REVIEWING, `reviewOnly`). */
   roundDiff(reviewOnly: boolean): Promise<StepResult<RoundDiff>>;
   /** `gates` is set only when the step's list is not the stage's default set (see `stepGateList`). */
@@ -181,6 +184,8 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
   // its `repro_files_locked` audit event); without them the gates fall back to the test files of the whole diff.
   let reproFiles: string[] = [...(input.reproFiles ?? [])];
   let note = resume?.note; // first writing step after a resume only (D-116)
+  let changeRequest: string | undefined; // next writing step only (D-176)
+  let cap = maxIterations;
   let alreadyEntered = false;
   let pc = 0;
 
@@ -218,11 +223,14 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
       case 'fix': {
         const guidance = note;
         note = undefined;
+        const asked = changeRequest;
+        changeRequest = undefined;
         const before = round?.diff;
         const r = await host.implement(step, {
           plan,
           findings,
           ...(guidance !== undefined ? { note: guidance } : {}),
+          ...(asked !== undefined ? { changeRequest: asked } : {}),
           alreadyEntered,
           ...(reproFiles.length > 0 ? { reproFiles } : {}),
         });
@@ -276,6 +284,18 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
       continue;
     }
 
+    if (result.next === 'changes') {
+      const back = steps.findLastIndex((s, i) => i < pc && isWriteStep(s));
+      if (back < 0) return internal(`step "${step.id}" asked for changes but the flow has no implement step before it`);
+      changeRequest = result.feedback;
+      findings = [];
+      openReviewFindings = [];
+      lastFail = undefined; // the user's request starts fresh: it is never "the same findings again"
+      if (host.iteration() >= cap) cap = host.iteration() + 1;
+      pc = back;
+      continue;
+    }
+
     // An ordinary failure: the round failed. A writing step is entered again; other steps follow on_fail.
     if (result.openReviewFindings) openReviewFindings = result.openReviewFindings;
     const target = isWriteStep(step) ? step.id : onFailTarget(step);
@@ -291,7 +311,7 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
     if (lastFail && lastFail.target === target && lastFail.key === key) {
       return host.end({ state: 'FAILED', reason: 'stuck', detail: `same findings in iterations ${iteration - 1} and ${iteration}` });
     }
-    if (iteration >= maxIterations) return host.end({ state: 'FAILED', reason: 'max_iterations', detail: `max_iterations=${maxIterations} reached` });
+    if (iteration >= cap) return host.end({ state: 'FAILED', reason: 'max_iterations', detail: `max_iterations=${maxIterations} reached` });
     lastFail = { target, key };
     findings = result.findings;
     // on_fail back to the plan step (B-052): the planner sees what failed; the findings still reach the next implement.

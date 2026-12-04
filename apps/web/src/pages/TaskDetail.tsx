@@ -11,7 +11,7 @@ import { stepsFromFlowDef } from '../lib/swimlane';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { AskAgent } from '../board/AskAgent';
-import { askButtonLabel } from '../lib/ask';
+import { askButtonLabel, canAskEnded } from '../lib/ask';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
 import { budgetBar, roleTokens } from '../lib/budget';
 import { buildStepper, totalTokens } from '../lib/stepper';
@@ -19,6 +19,23 @@ import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
 import { ResumePanel } from '../ResumePanel';
 import { ErrorCard, Timeline } from '../Timeline';
+
+/** B-102 (D-173): ask the agent about a session that ended FAILED / STOPPED, before deciding to resume or fork it. */
+function EndedAsk({ task }: { task: Task }) {
+  const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState(0);
+  return (
+    <div className="stack ended-ask" data-testid="ended-ask">
+      <div className="row">
+        <button className="btn" aria-expanded={open} data-testid="ask-toggle" onClick={() => setOpen((v) => !v)}>
+          {open ? 'Hide questions' : askButtonLabel(asked)}
+        </button>
+        <span className="muted small">Ask why it ended or what is left. The agent only reads; nothing changes until you resume.</span>
+      </div>
+      {open && <AskAgent taskId={task.id} kind="ended" onCount={setAsked} />}
+    </div>
+  );
+}
 
 function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
   const [rejecting, setRejecting] = useState(false);
@@ -324,6 +341,7 @@ export function TaskDetailPage() {
           {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />}
         </div>
       )}
+      {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} />}
       {model.warnings.length > 0 && (
         <div className="alert alert-wait" data-testid="task-warnings">
           {model.warnings.map((w, i) => (

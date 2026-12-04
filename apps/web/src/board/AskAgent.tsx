@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry } from '../lib/ask';
+import { askHint, askPlaceholder, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
 
-/* B-102 (D-172): ask the agent a question while a session waits for a plan / PR approval. The agent answers in one
+/* B-102 (D-172, D-173): ask the agent a question while a session waits for a plan / PR approval, or after it ended FAILED / STOPPED. The agent answers in one
    read-only turn; the plan, the change and the approval stay as they are. `onBusy` tells the parent an answer is on its way,
    so it can hold its Approve / Reject buttons (the server refuses a decision meanwhile). */
-export function AskAgent({ taskId, kind, onBusy, onCount }: { taskId: string; kind: 'plan' | 'pr'; onBusy?: (busy: boolean) => void; onCount?: (n: number) => void }) {
+export function AskAgent({ taskId, kind, onBusy, onCount }: { taskId: string; kind: AskKind; onBusy?: (busy: boolean) => void; onCount?: (n: number) => void }) {
   const [thread, setThread] = useState<AskEntry[]>([]);
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
@@ -73,7 +73,7 @@ export function AskAgent({ taskId, kind, onBusy, onCount }: { taskId: string; ki
             void send();
           }
         }}
-        placeholder={kind === 'plan' ? 'Ask about the plan. The agent answers and changes nothing.' : 'Ask about the change. The agent answers and changes nothing.'}
+        placeholder={askPlaceholder(kind)}
         aria-label="Question for the agent"
         data-testid="ask-question"
         disabled={busy}
@@ -82,7 +82,7 @@ export function AskAgent({ taskId, kind, onBusy, onCount }: { taskId: string; ki
         <button type="button" className="btn small" disabled={!canAsk(question, busy)} data-testid="ask-send" onClick={() => void send()}>
           {busy ? 'Answering…' : 'Send question'}
         </button>
-        <span className="muted small">Ctrl+Enter sends · the approval stays open</span>
+        <span className="muted small">{askHint(kind)}</span>
       </div>
       {error && (
         <div className="alert alert-wait" role="alert" data-testid="ask-error">

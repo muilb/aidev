@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
+import { askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
 
 describe('asking the agent at an approval (B-102)', () => {
   it('explains a refused or failed question by its code', () => {
     const err = (code: string, error = 'server text') => new ApiError(error, 409, { error, code });
     expect(describeAskError(err('ask_in_progress'))).toMatch(/still answering/);
-    expect(describeAskError(err('not_waiting'))).toMatch(/no longer waiting/);
+    expect(describeAskError(err('not_waiting'))).toMatch(/running again or has finished/);
+    expect(describeAskError(err('no_worktree'))).toMatch(/no worktree/);
     expect(describeAskError(err('limit'))).toMatch(/number of questions/);
     expect(describeAskError(err('read_only'))).toMatch(/discarded/);
     expect(describeAskError(err('agent_error', 'quota exceeded'))).toBe('The agent could not answer. quota exceeded');
@@ -28,5 +29,15 @@ describe('asking the agent at an approval (B-102)', () => {
   });
   it('the button counts the questions asked', () => {
     expect([askButtonLabel(0), askButtonLabel(2)]).toEqual(['Ask the agent', 'Ask the agent · 2']);
+  });
+  it('an ended session can be asked about when it failed or stopped, is not a coordinator and has a worktree', () => {
+    expect(canAskEnded({ state: 'FAILED', worktreePath: '/w' })).toBe(true);
+    expect(canAskEnded({ state: 'STOPPED', kind: 'session', worktreePath: '/w' })).toBe(true);
+    expect(canAskEnded({ state: 'FAILED', worktreePath: null })).toBe(false);
+    expect(canAskEnded({ state: 'FAILED', kind: 'coordinator', worktreePath: '/w' })).toBe(false);
+    expect(canAskEnded({ state: 'PR_CREATED', worktreePath: '/w' })).toBe(false);
+    expect(askPlaceholder('ended')).toContain('why it ended');
+    expect(askHint('ended')).toContain('stays ended');
+    expect(askHint('plan')).toContain('approval stays open');
   });
 });

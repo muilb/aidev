@@ -18,6 +18,7 @@ import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlo
 import {
   AskError,
   TaskRunner,
+  endedAskCount,
   baseSyncRecovery,
   errorMessage,
   lastReviewerProvider,
@@ -33,7 +34,7 @@ import {
 } from './taskRunner.js';
 
 // Declared in taskRunner.ts since B-024; still part of this module's public API.
-export { agentActor, AskError, MAX_QUESTIONS_PER_APPROVAL } from './taskRunner.js';
+export { agentActor, AskError, endedAskCount, MAX_QUESTIONS_PER_APPROVAL } from './taskRunner.js';
 export type { ApprovalDecision, ApprovalKind, ResumeOptions } from './taskRunner.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6); see TaskRunnerDeps. */
@@ -88,7 +89,7 @@ export const MAX_RESUME_NOTE_CHARS = 4000;
 /** Thrown by Orchestrator.resume when the task cannot be resumed; `code` is machine-readable (API 409/400). */
 export class ResumeError extends Error {
   constructor(
-    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations' | 'invalid_budget_cap' | 'budget_exhausted',
+    readonly code: ResumeBlocker | 'not_found' | 'unsupported' | 'invalid_reviewer' | 'invalid_note' | 'invalid_max_iterations' | 'invalid_budget_cap' | 'budget_exhausted' | 'ask_in_progress',
     message: string,
   ) {
     super(message);
@@ -265,6 +266,8 @@ export class Orchestrator {
   private readonly agentSlots: KeyedSemaphores;
   private readonly slotListeners = new Set<SlotsListener>();
   private lastSlots?: SlotsView;
+  /** B-102: ended (FAILED / STOPPED) tasks whose agent is answering a question right now; no resume meanwhile. */
+  private readonly endedAsks = new Map<string, TaskRunner>();
   /** Queued resumes (B-019): the task stays FAILED/STOPPED in the DB until its run starts. */
   private readonly resumes = new Map<string, ResumeOptions>();
   /** Tasks whose resume() is checking the worktree (async), not yet queued. */
@@ -1149,6 +1152,8 @@ export class Orchestrator {
     if (opts.maxIterations !== undefined && (!Number.isInteger(opts.maxIterations) || opts.maxIterations <= task.iteration)) {
       throw new ResumeError('invalid_max_iterations', `maxIterations must be an integer above the ${task.iteration} iteration(s) already used`);
     }
+    // B-102: the answering turn reads the worktree the resume would reset.
+    if (this.endedAsks.has(taskId)) throw new ResumeError('ask_in_progress', `task ${taskId} cannot be resumed while the agent answers a question`);
     const blocker = this.resumeCheck(taskId, opts.from);
     if (blocker) throw new ResumeError(blocker, `task ${taskId} cannot be resumed into ${opts.from}: ${blocker}`);
     await this.checkResumeBudget(task, opts.budgetCap);
@@ -1255,8 +1260,27 @@ export class Orchestrator {
    */
   ask(taskId: string, question: string): Promise<{ askId: number; answer: string }> {
     const runner = this.runners.get(taskId);
-    if (!runner) return Promise.reject(new AskError('not_waiting', `task ${taskId} is not waiting for an approval`));
-    return runner.ask(question);
+    if (runner) return runner.ask(question);
+    return this.askEnded(taskId, question);
+  }
+
+  /**
+   * B-102 (D-173): a question about a session that ended FAILED / STOPPED. It is not a run: it takes no `maxParallel` slot
+   * (only a turn slot of the provider), changes no state, and a resume is refused while the agent answers.
+   */
+  private async askEnded(taskId: string, question: string): Promise<{ askId: number; answer: string }> {
+    const task = this.deps.tasks.get(taskId);
+    if (this.shuttingDown || !task || (task.state !== 'FAILED' && task.state !== 'STOPPED') || this.resumes.has(taskId) || this.resuming.has(taskId)) {
+      throw new AskError('not_waiting', `task ${taskId} is not waiting for an approval and has not ended FAILED / STOPPED`);
+    }
+    if (this.endedAsks.has(taskId)) throw new AskError('ask_in_progress', 'the agent is still answering the previous question');
+    const runner = new TaskRunner(this.host, taskId);
+    this.endedAsks.set(taskId, runner);
+    try {
+      return await runner.askEnded(question, endedAskCount(this.deps.audit.list({ taskId })));
+    } finally {
+      this.endedAsks.delete(taskId);
+    }
   }
 
   /** The first approval a running task is waiting for, if any (see pendingApprovals for all of them). */
@@ -1299,6 +1323,7 @@ export class Orchestrator {
    */
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    for (const r of this.endedAsks.values()) r.abort(new Error('orchestrator shutdown'));
     await Promise.all([...this.runners.values()].map((r) => this.shutdownRunner(r)));
     this.kick();
   }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { AskError, MAX_QUESTIONS_PER_APPROVAL, parsePhaseMarker, reviewJson, type FakeTurn } from '../src/index.js';
+import { rmSync } from 'node:fs';
+import { AskError, endedAskCount, MAX_QUESTIONS_PER_APPROVAL, ResumeError, parsePhaseMarker, reviewJson, type FakeTurn } from '../src/index.js';
 import { createHarness, type Harness } from './helpers.js';
 
 let h: Harness;
@@ -126,5 +127,79 @@ describe('B-102: asking the agent at an approval', () => {
     const task = await h.run();
     expect(await code(h.orchestrator.ask(task.id, 'late'))).toBe('not_waiting');
     expect(await code(h.orchestrator.ask('nope', 'x'))).toBe('not_waiting');
+  });
+});
+
+const FAIL: FakeTurn = { finalText: reviewJson('fail', [{ severity: 'major', message: 'wrong' }]) };
+const types = (id: string) => h.audit.list({ taskId: id }).map((e) => e.type);
+
+describe('B-102: asking the agent after the session ended (D-173)', () => {
+  it('answers about a FAILED session: state and audit end stay, the prompt says how it ended, the stored session continues', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: FAIL, ask: { finalText: 'The review kept failing.', usage: { inputTokens: 4, outputTokens: 2 } } } } });
+    const task = await h.run({ maxIterations: 1 });
+    expect(task).toMatchObject({ state: 'FAILED', endReason: 'max_iterations' });
+    const session = task.implementerSessionId;
+    const r = await h.orchestrator.ask(task.id, 'Why did it fail?');
+    expect(r).toEqual({ askId: 1, answer: 'The review kept failing.' });
+    expect((await h.orchestrator.ask(task.id, 'And now?')).askId).toBe(2);
+    expect(h.tasks.get(task.id)).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: task.iteration });
+    const after = types(task.id).slice(types(task.id).lastIndexOf('task_finished') + 1).filter((t) => !t.startsWith('agent_event') && t !== 'agent_prompt');
+    expect(after).toEqual(['agent_question', 'agent_answer', 'agent_question', 'agent_answer']);
+    expect(h.audit.list({ taskId: task.id }).find((e) => e.type === 'agent_question')!.payload).toMatchObject({ kind: 'ended', askId: 1 });
+    const call = h.implementer.calls.find((c) => parsePhaseMarker(c.prompt)?.phase === 'ask')!;
+    expect(call.prompt).toContain('## How the session ended\nFAILED · max_iterations');
+    expect(call.prompt).toContain('## Question\nWhy did it fail?');
+    expect(call).toMatchObject({ sessionId: session, writeScopes: [[]], bash: false });
+  });
+
+  it('one question at a time, and no resume while the agent answers', async () => {
+    h = createHarness({ provider: { delayMs: 15, phases: { plan: PLAN, implement: IMPL, review: FAIL } } });
+    const task = await h.run({ maxIterations: 1 });
+    const first = h.orchestrator.ask(task.id, 'one');
+    expect(await code(h.orchestrator.ask(task.id, 'two'))).toBe('ask_in_progress');
+    const resume = await h.orchestrator.resume(task.id, { from: 'IMPLEMENTING', maxIterations: 3 }).then(
+      () => 'ok',
+      (e: unknown) => (e instanceof ResumeError ? e.code : String(e)),
+    );
+    expect(resume).toBe('ask_in_progress');
+    await first;
+    expect(h.tasks.get(task.id)!.state).toBe('FAILED');
+  });
+
+  it('a turn that changes files gives no answer and the changes are discarded', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: FAIL, ask: { files: { 'sneaky.txt': 'x\n' }, finalText: 'fixed' } } } });
+    const task = await h.run({ maxIterations: 1 });
+    expect(await code(h.orchestrator.ask(task.id, 'Just fix it'))).toBe('read_only');
+    expect(h.audit.list({ taskId: task.id }).find((e) => e.type === 'agent_answer_failed')!.payload).toMatchObject({ kind: 'ended', reason: 'read_only' });
+    expect(h.tasks.get(task.id)!.state).toBe('FAILED');
+  });
+
+  it('a stored agent session that is gone: asks once more in a new session', async () => {
+    let n = 0;
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: FAIL, ask: (c) => (n++ === 0 && c.sessionId ? { error: 'no such session' } : { finalText: 'fresh' }) } } });
+    const task = await h.run({ maxIterations: 1 });
+    expect((await h.orchestrator.ask(task.id, 'Why?')).answer).toBe('fresh');
+    const asks = h.implementer.calls.filter((c) => parsePhaseMarker(c.prompt)?.phase === 'ask');
+    expect(asks.map((c) => c.sessionId !== undefined)).toEqual([true, false]);
+  });
+
+  it('refuses: token budget used up, worktree gone, a session that created its PR', async () => {
+    h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: PASS } } });
+    const stopped = await h.run({ budgetCap: 1 });
+    expect(stopped).toMatchObject({ state: 'STOPPED', endReason: 'budget' });
+    expect(await code(h.orchestrator.ask(stopped.id, 'Why?'))).toBe('budget');
+    h.tasks.update(stopped.id, { budgetCap: 1_000_000 });
+    expect(await code(h.orchestrator.ask(stopped.id, 'Why?'))).toBe('ok');
+    rmSync(stopped.worktreePath!, { recursive: true, force: true });
+    expect(await code(h.orchestrator.ask(stopped.id, 'Why?'))).toBe('no_worktree');
+    const done = await h.run();
+    expect(done.state).toBe('PR_CREATED');
+    expect(await code(h.orchestrator.ask(done.id, 'late'))).toBe('not_waiting');
+  });
+
+  it('counts questions since the session last ended', () => {
+    const ev = (...t: string[]) => t.map((type) => ({ type }));
+    expect(endedAskCount(ev('agent_question', 'task_finished', 'agent_question', 'agent_question'))).toBe(2);
+    expect(endedAskCount(ev('task_finished', 'agent_question', 'task_resumed', 'task_finished'))).toBe(0);
   });
 });

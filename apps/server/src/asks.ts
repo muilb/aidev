@@ -1,10 +1,11 @@
 /* B-102 (D-172): the question-and-answer thread of a task at an approval, read from the audit log. */
 
-export const ASK_TYPES = ['awaiting_approval', 'agent_question', 'agent_answer', 'agent_answer_failed'] as const;
+export const ASK_TYPES = ['awaiting_approval', 'task_finished', 'task_resumed', 'agent_question', 'agent_answer', 'agent_answer_failed'] as const;
 
 export interface AskEntry {
   askId: number;
-  kind: 'plan' | 'pr';
+  /** Where it was asked: at a plan / PR approval, or after the session ended FAILED / STOPPED. */
+  kind: 'plan' | 'pr' | 'ended';
   question: string;
   askedAt: string;
   /** Absent while the agent is answering. */
@@ -15,15 +16,16 @@ export interface AskEntry {
 }
 
 /**
- * The questions of the latest approval wait, oldest first: every `awaiting_approval` starts a new thread (a rejected plan
- * is planned again, and the questions about the old plan no longer apply).
+ * The questions of the latest stop point, oldest first. A new thread starts with every `awaiting_approval` (a rejected plan
+ * is planned again, and the questions about the old plan no longer apply), when the session ends (`task_finished`: what
+ * follows is about the ended session) and when it is resumed.
  */
 export function askThread(events: readonly { type: string; ts: string; payload: unknown }[]): AskEntry[] {
   let thread: AskEntry[] = [];
   for (const e of events) {
-    const p = (e.payload ?? {}) as { kind?: 'plan' | 'pr'; askId?: number; question?: string; answer?: string; reason?: string; detail?: string };
-    if (e.type === 'awaiting_approval') thread = [];
-    else if (e.type === 'agent_question' && typeof p.askId === 'number') thread.push({ askId: p.askId, kind: p.kind === 'pr' ? 'pr' : 'plan', question: String(p.question ?? ''), askedAt: e.ts });
+    const p = (e.payload ?? {}) as { kind?: 'plan' | 'pr' | 'ended'; askId?: number; question?: string; answer?: string; reason?: string; detail?: string };
+    if (e.type === 'awaiting_approval' || e.type === 'task_finished' || e.type === 'task_resumed') thread = [];
+    else if (e.type === 'agent_question' && typeof p.askId === 'number') thread.push({ askId: p.askId, kind: p.kind === 'pr' || p.kind === 'ended' ? p.kind : 'plan', question: String(p.question ?? ''), askedAt: e.ts });
     else if (e.type === 'agent_answer' || e.type === 'agent_answer_failed') {
       const q = thread.find((x) => x.askId === p.askId);
       if (!q) continue;

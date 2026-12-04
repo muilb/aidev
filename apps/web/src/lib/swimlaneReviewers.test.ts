@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSwimlane, cellText, defaultRowKey, votesText, type SwimEvent, type SwimStep } from './swimlane';
+import { buildSwimlane, cellLabel, defaultRowKey, votesText, type SwimEvent, type SwimStep } from './swimlane';
 
 const STEPS: SwimStep[] = [
   { id: 'implement', kind: 'implement' },
@@ -53,7 +53,7 @@ describe('swimlane with several reviewers (B-070)', () => {
     ]);
     expect(cell(lane, 'reviewers', 'review')).toMatchObject({ status: 'fail', loops: 0 });
     expect(cell(lane, 'orchestrator', 'verdict')).toMatchObject({ status: 'fail', loops: 1 });
-    expect(cellText(cell(lane, 'orchestrator', 'verdict'))).toBe('✕ ↺1');
+    expect(cellLabel(cell(lane, 'orchestrator', 'verdict'))).toBe('FAIL ↺1');
   });
 
   it('without a verdict gate the failed merge itself loops back; reviewer errors show as `!`', () => {

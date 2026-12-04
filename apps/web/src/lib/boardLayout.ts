@@ -70,7 +70,7 @@ export function sessionAgents(s: Pick<BoardSession, 'agents' | 'flowSteps'>): Se
   }
   for (const st of steps) {
     const key = defaultRowKey(st);
-    if (key === 'orchestrator') continue;
+    if (key === 'orchestrator' || key === 'you') continue;
     if (key === 'reviewers') for (const a of st.agents ?? []) add(a, `@${a}`);
     else if (key === 'implementer' || key === 'reviewer') role(key);
     else add(key, `@${key}`);
@@ -255,9 +255,9 @@ export interface SessionGroup<T> {
 
 /**
  * Sessions grouped under their epic (a coordinator's `children`, else the session's own `epic` from the server), epics in
- * #seq order, then "Other sessions". Inside a group the order of `sortSessions`. Empty groups are dropped.
+ * #seq order, then "Other sessions". Inside a group by #seq (B-103: a card keeps its place whatever its state). Empty groups are dropped.
  */
-export function groupSessionsByEpic<T extends Pick<BoardSession, 'taskId' | 'seq' | 'pendingApproval' | 'queued' | 'waitingOn' | 'epic'>>(
+export function groupSessionsByEpic<T extends Pick<BoardSession, 'taskId' | 'seq' | 'epic'>>(
   sessions: readonly T[],
   coordinators: readonly Pick<BoardCoordinator, 'taskId' | 'seq' | 'description' | 'children'>[] = [],
 ): SessionGroup<T>[] {

@@ -141,6 +141,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-100 | Live board: bố cục theo thiết kế (cột coordinator, sơ đồ luồng, thẻ session gọn, swimlane rộng) | M10 | M | B-084…B-090 | done |
 | B-101 | Live board: đường nối SVG đo theo vị trí thẻ, hiệu ứng chuyển động, agent trong thẻ | M10 | M | B-100 | done |
 | B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent) | chưa xếp | L | B-021, B-064a | todo |
+| B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
 
 ## 4. Chi tiết từng item
 
@@ -797,6 +798,17 @@ Nguồn: rà soát Live board với người dùng. Ở khối "Needs you" ngư�
 - **Phạm vi gợi ý:** core (lượt hỏi–đáp theo task, nối tiếp phiên của agent vừa chạy bước đó nếu provider cho phép, nếu không thì dựng lại ngữ cảnh từ plan / diff / finding), server (API gửi câu hỏi + event audit cho câu hỏi và câu trả lời), web (ô hỏi–đáp trong "Needs you" và trên trang session). Không gồm: chat khi agent đang chạy, agent nhắn cho nhau (xem "Architect + peers" ở mục 7).
 - **Câu hỏi mở:** (1) lượt hỏi–đáp có giữ slot `maxParallel` không, và xếp hàng thế nào khi hết slot; (2) token của hỏi–đáp tính vào ngân sách của task hay tách riêng; (3) giới hạn số lượt hỏi cho mỗi điểm dừng; (4) câu trả lời có được đưa vào prompt của bước kế tiếp không (ví dụ khi duyệt plan sau khi hỏi); (5) từ chối PR hiện là dừng hẳn — có cần thêm "yêu cầu sửa rồi chạy tiếp" (quay lại implement với nhận xét) như một item riêng không.
 - **Nghiệm thu (dự kiến):** hỏi một câu khi đang chờ duyệt plan → có câu trả lời, state vẫn AWAITING_PLAN_APPROVAL, không file nào đổi (snapshot trước / sau như D-154), câu hỏi và câu trả lời có trong audit; duyệt plan sau đó chạy như bình thường.
+
+### B-103 — Live board đợt 1: dễ nhìn, dễ thao tác (2026-12-04)
+
+Chỉ đổi web (`apps/web`), không đổi server / core. Đợt 2 (giữ session đã xong trên bảng, hàng chờ "Needs you" có nút duyệt, thẻ tóm tắt epic) và đợt 3 (cột Harness, phím tắt) chưa làm.
+
+- **Thẻ giữ chỗ:** thẻ session xếp theo `#seq`, không nhảy khi đổi trạng thái (`sortSessions` chỉ còn so `seq`). Trạng thái đọc từ chấm màu và dòng trạng thái.
+- **Một bộ từ trạng thái:** thẻ session, thẻ coordinator và swimlane dùng chung: `running · <bước>`, `needs you · approve the plan|PR`, `waiting for #3, #5`, `queued · no free slot`, `PR created`, `failed`, `stopped`. Ô swimlane ghi chữ `TO DO / NEXT / RUNNING / DONE / FAIL / NEEDS YOU / SKIPPED` (kèm `↺n` khi lặp) thay cho ký hiệu.
+- **Bỏ trùng lặp:** thẻ session chỉ còn tiêu đề, flow, thanh bước, một dòng trạng thái, phụ thuộc (bỏ danh sách agent, hàng "now", huy hiệu). Thẻ coordinator gộp danh sách split và danh sách session con thành một (`epicSessionRows`). Khối swimlane bỏ hàng chip bước và cột "Running now" (đầu cột đang chạy được tô, đầu hàng có chấm).
+- **Swimlane:** bảng chiếm hết chiều rộng, cột chia đều; mỗi ô có dòng thứ hai (`cellNote`): tên gate, provider của agent, việc cần duyệt / kết quả duyệt. Thêm hàng `you` cho các bước duyệt (trước nằm ở hàng orchestrator). Ô Jev phân biệt `ANSWERED / FALLBACK / ERROR`.
+- **URL:** session đang chọn nằm ở `/board?s=<seq>` (tải lại / gửi link giữ nguyên lựa chọn; session rời bảng thì bỏ tham số).
+- **Kiểm chứng:** `tsc --noEmit`, vitest web 349 test, `vite build`. Chưa chạy app thật để xem bằng mắt.
 
 ## 5. Làm tiếp theo
 

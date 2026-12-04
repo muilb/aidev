@@ -16,7 +16,7 @@ import {
   sessionDeps,
   sessionNow,
 } from './boardLayout';
-import { buildSwimlane, rowNowText, type SwimStep } from './swimlane';
+import { buildSwimlane, type SwimStep } from './swimlane';
 
 const agents = { implementer: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'codex', model: null } };
 
@@ -169,19 +169,10 @@ describe('sessionNow / sessionDeps (B-085)', () => {
   });
 });
 
-describe('rowNowText (B-085 Running now column)', () => {
-  it('lists what the row runs or waits on now', () => {
-    const lane = { runningNow: [{ stepId: 'a', label: 'Review', row: 'reviewer', status: 'running' as const }, { stepId: 'b', label: 'Approve PR', row: 'orchestrator', status: 'needs-you' as const }] };
-    expect(rowNowText(lane, 'reviewer')).toBe('● Review');
-    expect(rowNowText(lane, 'orchestrator')).toBe('◔ needs you: Approve PR');
-    expect(rowNowText(lane, 'implementer')).toBe('');
-  });
-});
-
 describe('groupSessionsByEpic (B-085)', () => {
-  it('no epic: one group without a heading, sorted', () => {
-    const g = groupSessionsByEpic([session({ seq: 2, taskId: 't2' }), session({ seq: 1, taskId: 't1', pendingApproval: 'plan' })]);
-    expect(g.map((x) => [x.title, x.sessions.map((s) => s.seq)])).toEqual([[null, [1, 2]]]);
+  it('no epic: one group without a heading, by #seq whatever the state (B-103)', () => {
+    const g = groupSessionsByEpic([session({ seq: 3, taskId: 't3', pendingApproval: 'plan' }), session({ seq: 2, taskId: 't2' }), session({ seq: 1, taskId: 't1', queued: true })]);
+    expect(g.map((x) => [x.title, x.sessions.map((s) => s.seq)])).toEqual([[null, [1, 2, 3]]]);
     expect(groupSessionsByEpic([])).toEqual([]);
   });
   it('children under "Epic #n: …" (coordinator children, else the session epic), then Other sessions', () => {

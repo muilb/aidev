@@ -1,6 +1,6 @@
 /* B-071: pure model of the swimlane (component: Swimlane.tsx). Flow steps + the audit events of one task -> a grid.
-   rows = agents (implementer, reviewer, or the agent named by the step / the agent_prompt payload), then `orchestrator`
-   (gate, approval, pr steps) and `jev` (the Decider); columns = the steps of the flow (D-135: the full list, not the six display keys).
+   rows = `you` (approval steps, B-103), agents (implementer, reviewer, or the agent named by the step / the agent_prompt
+   payload), then `orchestrator` (gate, pr steps) and `jev` (the Decider); columns = the steps of the flow (D-135: the full list, not the six display keys).
    Events carry no step id, so the walk below follows the flow: every state/gate/review/approval event moves a cursor to the
    next matching step at or after it, and a failed gate/review sends it back to the step named by `on_fail` (the loop, "↺"). */
 
@@ -50,6 +50,8 @@ export interface SwimCell {
    */
   votes?: SwimVote[];
   merge?: string;
+  /** Jev row: at least one call of this cell was answered by the fallback rule, not by Jev (B-103: not shown as a plain "done"). */
+  fallback?: boolean;
 }
 
 export interface SwimVote {
@@ -59,7 +61,7 @@ export interface SwimVote {
 
 export interface SwimRow {
   key: string;
-  kind: 'agent' | 'orchestrator' | 'jev';
+  kind: 'you' | 'agent' | 'orchestrator' | 'jev';
   label: string;
   /** One cell per column. */
   cells: SwimCell[];
@@ -110,7 +112,8 @@ export function swimGateStage(step: Pick<SwimStep, 'kind' | 'stage' | 'gates'>):
 
 /** The row a step belongs to by default: its named agent, else the role of its kind. */
 export function defaultRowKey(step: Pick<SwimStep, 'kind' | 'agent'> & { agents?: string[] }): string {
-  if (step.kind === 'gate' || step.kind === 'approval' || step.kind === 'pr') return 'orchestrator';
+  if (step.kind === 'approval') return 'you';
+  if (step.kind === 'gate' || step.kind === 'pr') return 'orchestrator';
   if (step.kind === 'review' && step.agents && step.agents.length > 0) return 'reviewers';
   if (step.agent) return step.agent;
   return step.kind === 'review' ? 'reviewer' : 'implementer';
@@ -372,25 +375,17 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
 
   const columns: SwimColumn[] = steps.map((s) => ({ id: s.id, kind: s.kind, label: s.title ?? s.id }));
   const rowKeys: string[] = [];
-  for (const w of work) if (w.row !== 'orchestrator' && !rowKeys.includes(w.row)) rowKeys.push(w.row);
-  const rows: SwimRow[] = rowKeys.map((key) => ({
+  for (const w of work) if (w.row !== 'orchestrator' && w.row !== 'you' && !rowKeys.includes(w.row)) rowKeys.push(w.row);
+  const rowOf = (key: string, kind: SwimRow['kind']): SwimRow => ({
     key,
-    kind: 'agent' as const,
+    kind,
     label: key,
-    cells: steps.map((s, i) => {
-      const w = work[i]!;
-      if (w.row !== key) return { stepId: s.id, status: 'none' as const, loops: 0, runs: 0, next: false };
-      return cell(s, w, nextOf(i));
-    }),
-  }));
-  if (work.some((w) => w.row === 'orchestrator')) {
-    rows.push({
-      key: 'orchestrator',
-      kind: 'orchestrator',
-      label: 'orchestrator',
-      cells: steps.map((s, i) => (work[i]!.row === 'orchestrator' ? cell(s, work[i]!, nextOf(i)) : { stepId: s.id, status: 'none' as const, loops: 0, runs: 0, next: false })),
-    });
-  }
+    cells: steps.map((s, i) => (work[i]!.row === key ? cell(s, work[i]!, nextOf(i)) : { stepId: s.id, status: 'none' as const, loops: 0, runs: 0, next: false })),
+  });
+  // B-103: the user's approvals are a row of their own, first, so "where does it wait for me" reads at a glance.
+  const rows: SwimRow[] = work.some((w) => w.row === 'you') ? [rowOf('you', 'you')] : [];
+  for (const key of rowKeys) rows.push(rowOf(key, 'agent'));
+  if (work.some((w) => w.row === 'orchestrator')) rows.push(rowOf('orchestrator', 'orchestrator'));
   rows.push({
     key: 'jev',
     kind: 'jev',
@@ -398,7 +393,7 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
     cells: steps.map((s, i) => {
       const j = jevAt.get(i);
       if (!j) return { stepId: s.id, status: 'none' as const, loops: 0, runs: 0, next: false };
-      return { stepId: s.id, status: j.error ? ('fail' as const) : ('done' as const), loops: 0, runs: j.calls, next: false, detail: `${j.calls} call${j.calls === 1 ? '' : 's'}${j.fallbacks > 0 ? `, ${j.fallbacks} fallback` : ''}` };
+      return { stepId: s.id, status: j.error ? ('fail' as const) : ('done' as const), loops: 0, runs: j.calls, next: false, detail: `${j.calls} call${j.calls === 1 ? '' : 's'}${j.fallbacks > 0 ? `, ${j.fallbacks} fallback` : ''}`, ...(j.fallbacks > 0 ? { fallback: true } : {}) };
     }),
   });
 
@@ -427,39 +422,40 @@ export function votesText(votes: readonly SwimVote[] | undefined): string {
   return (votes ?? []).map((v) => `${v.agent} ${v.verdict === 'pass' ? '✓' : v.verdict === 'fail' ? '✕' : '!'}`).join(' · ');
 }
 
-/** Short text of one cell: "●", "✓", "✕ ↺2", "✓ ↺1" (passed after looping), "◔ needs you", "next", "–". */
-export function cellText(c: Pick<SwimCell, 'status' | 'loops'>): string {
-  const loop = c.loops > 0 ? ` ↺${c.loops}` : '';
-  switch (c.status) {
-    case 'running':
-      return `● running${loop}`;
-    case 'done':
-      return `✓${loop}`;
-    case 'fail':
-      return `✕${loop}`;
-    case 'needs-you':
-      return '◔ needs you';
-    case 'next':
-      return 'next';
-    case 'skipped':
-      return '–';
-    case 'pending':
-      return `○${loop}`;
-    default:
-      return '';
+const CELL_LABELS: Record<CellStatus, string> = { none: '', pending: 'TO DO', next: 'NEXT', running: 'RUNNING', done: 'DONE', fail: 'FAIL', 'needs-you': 'NEEDS YOU', skipped: 'SKIPPED' };
+
+/** B-103: the state of one cell in words (a Jev cell: "ANSWERED", "FALLBACK", "ERROR"): "RUNNING", "DONE", "FAIL ↺2", "DONE ↺1" (passed after looping), "NEEDS YOU", "NEXT", "TO DO", "SKIPPED". */
+export function cellLabel(c: Pick<SwimCell, 'status' | 'loops' | 'fallback'>, rowKind?: SwimRow['kind']): string {
+  if (rowKind === 'jev') return c.status === 'none' ? '' : c.status === 'fail' ? 'ERROR' : c.fallback ? 'FALLBACK' : 'ANSWERED';
+  const label = CELL_LABELS[c.status];
+  return label && c.loops > 0 && c.status !== 'needs-you' && c.status !== 'skipped' ? `${label} ↺${c.loops}` : label;
+}
+
+/**
+ * B-103: the second line of a cell, from what the board knows about the step (no transcript): a gate step names its gates
+ * ("quick, integrity"), an approval says what is asked or how it ended, the PR step "open the PR", an agent step the
+ * provider that ran it (else the step kind), a Jev cell its calls. '' for an empty cell.
+ */
+export function cellNote(step: Pick<SwimStep, 'kind' | 'gates' | 'point' | 'stage'> | undefined, c: Pick<SwimCell, 'status' | 'detail'>): string {
+  if (c.status === 'none') return '';
+  if (!step) return c.detail ?? '';
+  if (step.kind === 'gate') {
+    const names = (step.gates ?? []).map((g) => (typeof g === 'string' ? g : g.name));
+    return names.length > 0 ? names.join(', ') : (step.stage ?? 'gate');
   }
+  if (step.kind === 'approval') {
+    const what = step.point === 'pr' ? 'PR' : 'plan';
+    if (c.status === 'done') return `${what} approved`;
+    if (c.status === 'fail') return `${what} rejected`;
+    if (c.status === 'skipped') return 'auto-approved';
+    return `approve the ${what}`;
+  }
+  if (step.kind === 'pr') return c.status === 'done' ? 'PR opened' : 'open the PR';
+  return c.detail ?? step.kind;
 }
 
 export const jevText = (j: JevStats): string =>
   `${j.calls} call${j.calls === 1 ? '' : 's'} · ${j.fallbacks} fallback${j.fallbacks === 1 ? '' : 's'} · confidence ${j.lastConfidence === null ? 'n/a' : `${j.lastConfidence.toFixed(2)} ${j.belowThreshold ? '<' : '>='} ${j.threshold}`}`;
-
-/** B-085: the "Running now" cell of one row: "● Implement", "◔ needs you: Approve PR", "● Review, ● G1"; '' when the row is idle. */
-export function rowNowText(lane: Pick<Swimlane, 'runningNow'>, rowKey: string): string {
-  return lane.runningNow
-    .filter((x) => x.row === rowKey)
-    .map((x) => (x.status === 'needs-you' ? `◔ needs you: ${x.label}` : `● ${x.label}`))
-    .join(', ');
-}
 
 /** Newest handoff cross-event (kind `handoff`, B-060) that involves the task, as one line; null when there is none. */
 export function latestHandoff(events: readonly { kind: string; taskIds: string[]; payload: unknown; createdAt?: string }[], taskId: string): string | null {

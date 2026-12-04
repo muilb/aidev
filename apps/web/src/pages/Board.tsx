@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ErrorNote, Page } from '../components';
 import { useBoardEvents, useLoad } from '../hooks';
 import { api } from '../lib/api';
 import { lockText } from '../lib/board';
-import { orderedSessions, resolveSelectedId } from '../lib/boardFlow';
+import { orderedSessions, pickedSeqOf, resolveSelectedId } from '../lib/boardFlow';
 import { boardEpics, groupSessionsByEpic } from '../lib/boardLayout';
 import { CoordinatorStrip } from '../CoordinatorStrip';
 import { BoardHeader } from '../board/BoardHeader';
@@ -25,19 +26,37 @@ export function BoardPage() {
     const t = setInterval(reload, POLL_MS);
     return () => clearInterval(t);
   }, [reload]);
-  // The card the user clicked; falls back to the default (needs you, else running, else first) once it leaves the board.
-  const [picked, setPicked] = useState<string | null>(null);
+  // B-103: the card the user clicked is in the URL (?s=<seq>): it survives a reload and can be shared. Without it, or once
+  // that session left the board, the default applies (needs you, else running, else first).
+  const [params, setParams] = useSearchParams();
+  const pickedSeq = pickedSeqOf(params.get('s'));
   const b = board.data;
   const coordinators = b?.coordinators ?? [];
   const groups = b ? groupSessionsByEpic(b.sessions, coordinators) : [];
   const ordered = orderedSessions(groups);
+  const picked = pickedSeq === null ? null : (ordered.find((s) => s.seq === pickedSeq)?.taskId ?? null);
   const selectedId = resolveSelectedId(ordered, picked);
+  const setPicked = useCallback(
+    (taskId: string | null) => {
+      const seq = taskId === null ? null : ordered.find((s) => s.taskId === taskId)?.seq;
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (seq == null) next.delete('s');
+          else next.set('s', String(seq));
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [ordered, setParams],
+  );
   const selected = ordered.find((s) => s.taskId === selectedId);
   // Forget a pick once its session left the board, so it does not take over again if that session comes back.
-  const pickedGone = picked !== null && b !== undefined && !ordered.some((s) => s.taskId === picked);
+  const pickedGone = pickedSeq !== null && b !== undefined && picked === null;
   useEffect(() => {
     if (pickedGone) setPicked(null);
-  }, [pickedGone]);
+  }, [pickedGone, setPicked]);
   return (
     <Page title="Live board">
       <ErrorNote error={board.error} />

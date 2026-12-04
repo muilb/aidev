@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardCoordinator, BoardSession } from './board';
 import {
-  cardAgents,
   coordinatorKnown,
   defaultSelectedId,
   dispatchText,
@@ -10,6 +9,7 @@ import {
   latestProposal,
   needsYou,
   orderedSessions,
+  pickedSeqOf,
   resolveSelectedId,
   sessionStatus,
   signoffLines,
@@ -60,7 +60,7 @@ describe('selected session (B-100)', () => {
     expect(needsYou(session({ pendingApproval: 'pr' }))).toBe(true);
     expect(needsYou(session())).toBe(false);
     expect(defaultSelectedId([session({ seq: 2 }), s])).toBe('t7');
-    expect(sessionStatus(s)).toEqual({ key: 'needs', text: 'needs you', tone: 'wait' });
+    expect(sessionStatus(s)).toEqual({ key: 'needs', text: 'needs you · approve-plan', tone: 'wait' });
   });
   it('keeps the clicked session while it is on the board, else falls back to the default', () => {
     const list = [session({ seq: 1, pendingApproval: 'plan' }), session({ seq: 2 })];
@@ -83,12 +83,15 @@ describe('selected session (B-100)', () => {
 });
 
 describe('compact card status / dispatch strip (B-100)', () => {
-  it('one status badge per card', () => {
-    expect(sessionStatus(session({ pendingApproval: 'plan' }))).toEqual({ key: 'needs', text: 'needs you · plan', tone: 'wait' });
-    expect(sessionStatus(session({ pendingApproval: 'pr' })).text).toBe('needs you · PR');
-    expect(sessionStatus(session({ queued: true, waitingOn: after3 }))).toEqual({ key: 'queued', text: 'queued', tone: 'idle' });
-    expect(sessionStatus(session({ waitingOn: after3 }))).toEqual({ key: 'paused', text: 'paused', tone: 'wait' });
-    expect(sessionStatus(session())).toEqual({ key: 'running', text: 'running', tone: 'run' });
+  it('one status line per card, in the words of the coordinator card (B-103)', () => {
+    expect(sessionStatus(session({ pendingApproval: 'plan' }))).toEqual({ key: 'needs', text: 'needs you · approve the plan', tone: 'wait' });
+    expect(sessionStatus(session({ pendingApproval: 'pr' })).text).toBe('needs you · approve the PR');
+    expect(sessionStatus(session({ queued: true, waitingOn: after3 }))).toEqual({ key: 'queued', text: 'waiting for #3', tone: 'wait' });
+    expect(sessionStatus(session({ waitingOn: after3 }))).toEqual({ key: 'paused', text: 'waiting for #3', tone: 'wait' });
+    expect(sessionStatus(session({ queued: true }))).toEqual({ key: 'queued', text: 'queued · no free slot', tone: 'idle' });
+    expect(sessionStatus(session())).toEqual({ key: 'running', text: 'running · Implement', tone: 'run' });
+    const audit = [{ id: 1, type: 'task_state', data: { to: 'IMPLEMENTING', iteration: 1 } }];
+    expect(sessionStatus(session({ flowSteps: [{ id: 'implement', kind: 'implement', title: 'Implement' }], audit })).text).toBe('running · Implement · implementer');
   });
   it('dispatch strip counts started and queued sessions', () => {
     const list = [session(), session({ seq: 2, pendingApproval: 'plan' }), session({ seq: 3, queued: true })];
@@ -134,83 +137,29 @@ describe('coordinator boxes of the diagram (B-100)', () => {
   });
 });
 
-describe('agents of a card (B-101)', () => {
+describe('motion of a card (B-101)', () => {
+  const ev = (type: string, data: object) => ({ id: 0, type, data });
   const STANDARD: SwimStep[] = [
     { id: 'plan', kind: 'plan' },
     { id: 'approve-plan', kind: 'approval', point: 'plan' },
     { id: 'implement', kind: 'implement' },
-    { id: 'g1', kind: 'gate', stage: 'g1' },
-    { id: 'review', kind: 'review' },
-    { id: 'pr', kind: 'pr' },
   ];
-  const BUGFIX: SwimStep[] = [
-    { id: 'repro', kind: 'repro', agent: 'tester' },
-    { id: 'fix', kind: 'fix', agent: 'builder' },
-    { id: 'review', kind: 'review', agents: ['security', 'perf'], merge: 'all-pass' },
-    { id: 'pr', kind: 'pr' },
-  ];
-  const states = (s: BoardSession) => cardAgents(s).map((a) => [a.name, a.sub ?? '', a.state]);
-  const ev = (type: string, data: object) => ({ id: 0, type, data });
-  const implementing = [ev('task_created', { approvePlan: false }), ev('task_state', { to: 'PLANNING' }), ev('task_state', { to: 'IMPLEMENTING' })];
-
-  it('roles with their provider: the one at work runs, the next one waits; the orchestrator only while it holds a step', () => {
+  it('the dot runs while an agent works and pulses while the session works or needs you; queued and paused cards do not move', () => {
+    const implementing = [ev('task_created', { approvePlan: false }), ev('task_state', { to: 'PLANNING' }), ev('task_state', { to: 'IMPLEMENTING' })];
     const s = session({ flowSteps: STANDARD, audit: implementing });
-    expect(states(s)).toEqual([
-      ['implementer', 'claude', 'running'],
-      ['reviewer', 'codex', 'waiting'],
-    ]);
     expect(isWorking(s) && isLive(s)).toBe(true);
     const awaiting = [ev('task_created', { approvePlan: true }), ev('task_state', { to: 'PLANNING' }), ev('task_state', { to: 'AWAITING_PLAN_APPROVAL' }), ev('awaiting_approval', { kind: 'plan' })];
     const w = session({ flowSteps: STANDARD, audit: awaiting });
-    expect(states(w)).toEqual([
-      ['implementer', 'claude', 'waiting'],
-      ['reviewer', 'codex', 'waiting'],
-      ['orchestrator', '', 'needs-you'],
-    ]);
-    expect(cardAgents(w).map((a) => a.text)).toEqual(['waiting', 'waiting', 'needs you']);
     expect([isWorking(w), isLive(w)]).toEqual([false, true]);
-  });
-
-  it('flow agents and the reviewers of a merged review (done once voted); Jev while the session is alive and Jev answered', () => {
-    const audit = [
-      ev('skill_selected', { auto: true, choice: { source: 'jev', confidence: 0.9 } }),
-      ev('agent_prompt', { phase: 'implement', providerId: 'claude' }),
-      ev('agent_prompt', { phase: 'implement', providerId: 'claude' }),
-      ev('task_state', { to: 'REVIEWING' }),
-      ev('review', { vote: true, agent: 'security', verdict: 'pass', iteration: 1 }),
-    ];
-    const s = session({ flow: 'bugfix', flowSteps: BUGFIX, audit });
-    expect(states(s)).toEqual([
-      ['@tester', '', 'done'],
-      ['@builder', '', 'done'],
-      ['@security', '', 'done'],
-      ['@perf', '', 'running'],
-      ['jev', '1 answer', 'done'],
-    ]);
-    const fallbackOnly = audit.map((e) => (e.type === 'skill_selected' ? ev('skill_selected', { auto: true, choice: { source: 'fallback' } }) : e));
-    expect(states(session({ flow: 'bugfix', flowSteps: BUGFIX, audit: fallbackOnly })).map((x) => x[0])).not.toContain('jev');
-    expect(cardAgents(s).find((a) => a.key === 'tester')?.tone).toBe('claude');
-    const ended = session({ flow: 'bugfix', flowSteps: BUGFIX, audit: [...audit, ev('task_state', { to: 'PR_CREATED' })] });
-    expect(states(ended).map((x) => x[0])).not.toContain('jev');
-    expect(states(ended).every((x) => x[2] === 'done')).toBe(true);
-  });
-
-  it('a failed gate sends the flow back: the agents wait again while the session lives, failed once it ended', () => {
-    const audit = [...implementing, ev('task_state', { to: 'G1' }), ev('gate_results', { stage: 'g1', status: 'fail', iteration: 1, attempt: 1 })];
-    const flow: SwimStep[] = [{ id: 'implement', kind: 'implement' }, { id: 'review', kind: 'review', on_fail: 'implement' }];
-    const reviewFail = [ev('task_state', { to: 'IMPLEMENTING' }), ev('task_state', { to: 'REVIEWING' }), ev('review', { verdict: 'fail', iteration: 1 })];
-    expect(states(session({ flowSteps: STANDARD, audit }))[0]).toEqual(['implementer', 'claude', 'done']);
-    expect(states(session({ flowSteps: flow, audit: reviewFail }))[1]).toEqual(['reviewer', 'codex', 'waiting']);
-    expect(states(session({ flowSteps: flow, audit: [...reviewFail, ev('task_state', { to: 'FAILED' })] }))[1]).toEqual(['reviewer', 'codex', 'failed']);
-  });
-
-  it('without flow steps (older server): implementer and reviewer, idle; queued and paused cards do not move', () => {
-    expect(states(session())).toEqual([
-      ['implementer', 'claude', 'idle'],
-      ['reviewer', 'codex', 'idle'],
-    ]);
     expect(isWorking(session({ queued: true }))).toBe(false);
     expect(isLive(session({ waitingOn: after3 }))).toBe(false);
     expect(isWorking(session())).toBe(true);
+  });
+});
+
+describe('pickedSeqOf (B-103: the selected session is in the URL)', () => {
+  it('reads ?s=<seq>; anything else is no pick', () => {
+    expect(pickedSeqOf('17')).toBe(17);
+    expect([null, undefined, '', '0', '-3', '1.5', 'abc', '17x'].map(pickedSeqOf)).toEqual([null, null, null, null, null, null, null, null]);
   });
 });

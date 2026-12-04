@@ -23,8 +23,11 @@ export interface BoardSession {
   /** B-071: full step list of the flow and the reduced audit of the task (swimlane). */
   flowSteps?: SwimStep[];
   audit?: SwimEvent[];
-  /** B-085: the epic (coordinator) this session was split from, when it has one (absent from an older server). */
-  epic?: { taskId: string; seq: number; description: string };
+  /**
+   * B-085: the epic (coordinator) this session was split from, when it has one (absent from an older server). B-098: `ended`
+   * once the coordinator ended (`signed_off` after an Epic sign-off, else `ended`); absent while it runs.
+   */
+  epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
 }
 
 export interface BoardEvent {

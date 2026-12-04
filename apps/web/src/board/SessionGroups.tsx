@@ -1,12 +1,16 @@
-import { Empty } from '../components';
-import type { BoardCoordinator, BoardEvent, BoardSession } from '../lib/board';
-import { groupSessionsByEpic } from '../lib/boardLayout';
+import type { BoardSession } from '../lib/board';
+import type { SessionGroup } from '../lib/boardLayout';
 import { SessionCard } from './SessionCard';
 
-/* B-085: dispatch cards grouped under their epic ("Epic #n: …"), then "Other sessions"; no headings without an epic. */
-export function SessionGroups({ sessions, coordinators, events }: { sessions: BoardSession[]; coordinators: BoardCoordinator[]; events: BoardEvent[] }) {
-  if (sessions.length === 0) return <Empty>No session is running, waiting or queued.</Empty>;
-  const groups = groupSessionsByEpic(sessions, coordinators);
+/* B-085 / B-100: compact dispatch cards laid out side by side (wrapping), grouped under their epic ("Epic #n: …"), then
+   "Other sessions"; no headings without an epic. `groups` from groupSessionsByEpic. */
+export function SessionGroups({ groups, selectedId, onSelect }: { groups: SessionGroup<BoardSession>[]; selectedId: string | null; onSelect: (taskId: string) => void }) {
+  if (groups.length === 0)
+    return (
+      <p className="board-none muted small" data-testid="board-sessions-empty">
+        No session is running, waiting or queued.
+      </p>
+    );
   return (
     <div className="board-groups" data-testid="board-sessions">
       {groups.map((g) => (
@@ -17,9 +21,9 @@ export function SessionGroups({ sessions, coordinators, events }: { sessions: Bo
               <span className="muted small"> · {g.sessions.length} on the board</span>
             </h3>
           )}
-          <ul className="board-rows">
+          <ul className="board-cards">
             {g.sessions.map((s) => (
-              <SessionCard key={s.taskId} s={s} events={events} />
+              <SessionCard key={s.taskId} s={s} selected={s.taskId === selectedId} onSelect={onSelect} />
             ))}
           </ul>
         </div>

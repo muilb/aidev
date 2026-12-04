@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef } from 'react';
-import { Empty } from '../components';
 import { logLine, type BoardCoordinator, type BoardLogEntry, type BoardSession } from '../lib/board';
 import { groupLog, isAtBottom, logActor, logTime, type LogGroup } from '../lib/boardLayout';
 import { formatDateTime } from '../lib/format';
@@ -55,7 +54,7 @@ function LogBox({ g }: { g: LogGroup }) {
 }
 
 export function EpicLog({ entries, coordinators, sessions }: { entries: BoardLogEntry[]; coordinators: BoardCoordinator[]; sessions: BoardSession[] }) {
-  if (entries.length === 0) return <Empty>Nothing logged yet.</Empty>;
+  if (entries.length === 0) return <p className="board-none muted small">Nothing logged yet.</p>;
   const groups = groupLog(entries, coordinators, sessions);
   return (
     <div className="epic-logs" data-testid="board-log-groups">

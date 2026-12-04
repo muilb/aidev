@@ -85,23 +85,65 @@ export interface SummaryPart {
   text: string;
 }
 
+/** How an epic whose coordinator left the board ended (B-098): Epic sign-off, or anything else (stopped, failed). */
+export type EpicEnd = 'signed_off' | 'ended';
+
+/** An epic on the board: a running coordinator, or (B-098) an ended one whose child sessions are still on the board. */
+export interface BoardEpic {
+  taskId: string;
+  seq: number;
+  description: string;
+  /** null while the coordinator runs; set once it left the board while some of its child sessions remain. */
+  ended: EpicEnd | null;
+  /** Child sessions: all of a running coordinator's children; of an ended epic, those still on the board. */
+  children: number;
+}
+
+export const EPIC_END_LABEL: Record<EpicEnd, string> = { signed_off: 'signed off', ended: 'ended' };
+
+/**
+ * B-098: the epics of the board, by #seq. A running coordinator is one; a coordinator that ended (Epic sign-off) leaves
+ * `coordinators`, but its children still on the board carry `epic` from the server (with `ended`), so the epic stays,
+ * marked "signed off" (or "ended" when it was stopped or failed; also when an older server sent no `ended`).
+ */
+export function boardEpics(b: {
+  sessions: readonly Pick<BoardSession, 'taskId' | 'epic'>[];
+  coordinators?: readonly Pick<BoardCoordinator, 'taskId' | 'seq' | 'description' | 'children'>[];
+}): BoardEpic[] {
+  const out: BoardEpic[] = (b.coordinators ?? []).map((c) => ({ taskId: c.taskId, seq: c.seq, description: c.description, ended: null, children: c.children.length }));
+  for (const s of b.sessions) {
+    const epic = s.epic;
+    if (!epic) continue;
+    const e = out.find((x) => x.taskId === epic.taskId);
+    // A child of a running coordinator is already counted in its `children`.
+    if (e && !e.ended) continue;
+    if (e) e.children++;
+    else out.push({ taskId: epic.taskId, seq: epic.seq, description: epic.description, ended: epic.ended ?? 'ended', children: 1 });
+  }
+  return out.sort((a, z) => a.seq - z.seq);
+}
+
+const epicRef = (e: Pick<BoardEpic, 'seq' | 'ended'>) => `#${e.seq}${e.ended ? ` (${EPIC_END_LABEL[e.ended]})` : ''}`;
+
 /**
  * "project aidev · epic #20 · 5 child sessions · slots 4/4". Projects are the ones on the board (sessions and coordinators),
- * named from `projectNames` when known; epics are the coordinators; child sessions are the coordinators' children (all of
- * them, not only those still on the board), and without an epic the number of sessions on the board.
+ * named from `projectNames` when known; epics are `boardEpics` (B-098: a signed-off epic stays while its children are on the
+ * board: "epic #20 (signed off)"); child sessions are the epics' children (all of a running coordinator's, not only those
+ * still on the board), and without an epic the number of sessions on the board.
  */
 export function boardSummary(
-  b: { sessions: readonly Pick<BoardSession, 'projectId'>[]; coordinators?: readonly Pick<BoardCoordinator, 'projectId' | 'seq' | 'children'>[]; slots: Slots },
+  b: { sessions: readonly Pick<BoardSession, 'projectId' | 'taskId' | 'epic'>[]; coordinators?: readonly Pick<BoardCoordinator, 'projectId' | 'taskId' | 'seq' | 'description' | 'children'>[]; slots: Slots },
   projectNames: Readonly<Record<string, string>> = {},
 ): SummaryPart[] {
   const coords = b.coordinators ?? [];
+  const epics = boardEpics(b);
   const projects = [...new Set([...coords.map((c) => c.projectId), ...b.sessions.map((s) => s.projectId)])];
   const parts: SummaryPart[] = [];
   if (projects.length === 1) parts.push({ key: 'project', text: `project ${projectNames[projects[0]!] ?? projects[0]!.slice(0, 8)}` });
   else if (projects.length > 1) parts.push({ key: 'project', text: `${projects.length} projects` });
-  if (coords.length > 0) {
-    parts.push({ key: 'epic', text: `${coords.length === 1 ? 'epic' : 'epics'} ${coords.map((c) => `#${c.seq}`).join(', ')}` });
-    const n = coords.reduce((sum, c) => sum + c.children.length, 0);
+  if (epics.length > 0) {
+    parts.push({ key: 'epic', text: `${epics.length === 1 ? 'epic' : 'epics'} ${epics.map(epicRef).join(', ')}` });
+    const n = epics.reduce((sum, e) => sum + e.children, 0);
     parts.push({ key: 'children', text: `${n} child session${n === 1 ? '' : 's'}` });
   } else {
     const n = b.sessions.length;
@@ -113,9 +155,30 @@ export function boardSummary(
 
 export const BANNER_TEXT = 'COORDINATOR PROPOSES · HARNESS ENFORCES · YOU APPROVE';
 
+export interface BannerPart {
+  text: string;
+  /** Role colour (`agent-<tone>`); null = plain text. */
+  tone: AgentTone | null;
+}
+
+/**
+ * B-100: the rule banner in parts, each phrase in its role colour (coordinator, harness, you), prefixed by "EPIC #20" when
+ * exactly one epic is on the board ("EPIC #20 (SIGNED OFF)" once signed off, B-098).
+ */
+export function bannerParts(epics: readonly Pick<BoardEpic, 'seq' | 'ended'>[] = []): BannerPart[] {
+  const rule: BannerPart[] = [
+    { text: 'COORDINATOR PROPOSES', tone: 'coord' },
+    { text: 'HARNESS ENFORCES', tone: 'harness' },
+    { text: 'YOU APPROVE', tone: 'you' },
+  ];
+  return epics.length === 1 ? [{ text: `EPIC ${epicRef(epics[0]!).toUpperCase()}`, tone: null }, ...rule] : rule;
+}
+
 /** "EPIC #20 · COORDINATOR PROPOSES · …" with one epic on the board, the bare rule otherwise. */
-export function bannerText(coordinators: readonly Pick<BoardCoordinator, 'seq'>[] = []): string {
-  return coordinators.length === 1 ? `EPIC #${coordinators[0]!.seq} · ${BANNER_TEXT}` : BANNER_TEXT;
+export function bannerText(epics: readonly Pick<BoardEpic, 'seq' | 'ended'>[] = []): string {
+  return bannerParts(epics)
+    .map((p) => p.text)
+    .join(' · ');
 }
 
 export interface LegendItem {
@@ -126,7 +189,7 @@ export interface LegendItem {
 }
 
 /**
- * Colour legend of the agents present on the board: the coordinator (when an epic runs), the orchestrator and jev rows of
+ * Colour legend of the agents present on the board: the coordinator (when an epic is on the board, B-098: signed off too), the orchestrator and jev rows of
  * every swimlane, each agent of the sessions (same colour as in their swimlane), and you (approvals). One item per agent
  * and colour: two sessions reviewing with different providers give two "reviewer" items.
  */
@@ -182,14 +245,6 @@ export function sessionDeps(s: Pick<BoardSession, 'waitingOn'>): string {
   return childDepLabel({ waitingOn: s.waitingOn ?? [] });
 }
 
-/**
- * B-085: the swimlane is open on the card while the session runs, is paused or needs you. A queued session has run nothing
- * (every cell is "next"), so its swimlane stays folded to keep the list short; it opens by itself once the session starts.
- */
-export function swimlaneOpenByDefault(s: Pick<BoardSession, 'queued'>): boolean {
-  return !s.queued;
-}
-
 export interface SessionGroup<T> {
   key: string;
   /** "Epic #20: model selection" or "Other sessions"; null when no epic has sessions on the board (no headings then). */
@@ -206,13 +261,13 @@ export function groupSessionsByEpic<T extends Pick<BoardSession, 'taskId' | 'seq
   sessions: readonly T[],
   coordinators: readonly Pick<BoardCoordinator, 'taskId' | 'seq' | 'description' | 'children'>[] = [],
 ): SessionGroup<T>[] {
-  const epics = new Map<string, { seq: number; description: string }>();
-  for (const c of coordinators) epics.set(c.taskId, { seq: c.seq, description: c.description });
+  const epics = new Map<string, { seq: number; description: string; ended: EpicEnd | null }>();
+  for (const c of coordinators) epics.set(c.taskId, { seq: c.seq, description: c.description, ended: null });
   const epicOf = (s: T): string | null => {
     const c = coordinators.find((x) => x.children.some((ch) => ch.taskId === s.taskId));
     if (c) return c.taskId;
     if (s.epic) {
-      if (!epics.has(s.epic.taskId)) epics.set(s.epic.taskId, { seq: s.epic.seq, description: s.epic.description });
+      if (!epics.has(s.epic.taskId)) epics.set(s.epic.taskId, { seq: s.epic.seq, description: s.epic.description, ended: s.epic.ended ?? 'ended' });
       return s.epic.taskId;
     }
     return null;
@@ -226,7 +281,8 @@ export function groupSessionsByEpic<T extends Pick<BoardSession, 'taskId' | 'seq
   if (epicIds.length === 0) return sessions.length === 0 ? [] : [{ key: 'all', title: null, epicTaskId: null, sessions: by.get(null) ?? [] }];
   const groups: SessionGroup<T>[] = epicIds.map((id) => {
     const e = epics.get(id)!;
-    return { key: id, title: `Epic #${e.seq}: ${sessionTitle(e, 60)}`, epicTaskId: id, sessions: by.get(id)! };
+    // B-098: an epic whose coordinator left the board keeps its heading, marked "signed off" / "ended".
+    return { key: id, title: `Epic #${e.seq}${e.ended ? ` (${EPIC_END_LABEL[e.ended]})` : ''}: ${sessionTitle(e, 60)}`, epicTaskId: id, sessions: by.get(id)! };
   });
   const rest = by.get(null);
   if (rest?.length) groups.push({ key: 'other', title: 'Other sessions', epicTaskId: null, sessions: rest });

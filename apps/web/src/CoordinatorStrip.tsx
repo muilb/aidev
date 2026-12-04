@@ -17,11 +17,13 @@ import {
   type BoardCoordinator,
   type BoardProposal,
 } from './lib/board';
+import { coordinatorKnown } from './lib/boardFlow';
 import { coordinatorNow } from './lib/coordinator';
 import { formatTokens, plural } from './lib/format';
 import { sessionTitle } from './lib/sessions';
 
-/* B-064b / B-086: the coordinator card at the top of the Live board. Logic lives in lib/board.ts and lib/coordinator.ts. */
+/* B-064b / B-086 / B-100: the coordinator card, in the left column of the Live board (one block per epic, stacked).
+   Logic lives in lib/board.ts, lib/boardFlow.ts and lib/coordinator.ts. */
 
 function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; onDecided: () => void }) {
   const [busy, setBusy] = useState(false);
@@ -149,8 +151,7 @@ function EpicSignoff({ c, onDone }: { c: BoardCoordinator; onDone: () => void })
 }
 
 function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: () => void }) {
-  const known = c.children.flatMap((k) => [{ taskId: k.taskId, seq: k.seq }, ...k.waitingOn.map((w) => ({ taskId: w.taskId, seq: w.seq }))]);
-  known.push({ taskId: c.taskId, seq: c.seq });
+  const known = coordinatorKnown(c);
   const counts = childCounts(c.children);
   const split = splitLines(c.split ?? []);
   const needsYou = c.openProposals.length;
@@ -161,16 +162,17 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
           <span className="coord-kicker">#{c.seq} coordinator</span>
           <span>{sessionTitle(c, 80)}</span>
         </Link>
-        <span className="badge tone-idle" data-testid="coordinator-turn">
-          {turnText(c)}
-        </span>
-        <span className={`badge ${needsYou > 0 ? 'tone-wait' : 'tone-idle'}`} data-testid="coordinator-status">
-          {coordinatorStatus(c)}
+        <span className="coord-badges">
+          <span className="badge tone-idle" data-testid="coordinator-turn">
+            {turnText(c)}
+          </span>
+          <span className={`badge ${needsYou > 0 ? 'tone-wait' : 'tone-idle'}`} data-testid="coordinator-status">
+            {coordinatorStatus(c)}
+          </span>
         </span>
       </div>
 
       <div className="coord-body">
-        <div className="coord-col">
           <div className="coord-section" data-testid="coordinator-split">
             <span className="coord-heading">◇ Split &amp; order</span>
             {split.length === 0 ? (
@@ -235,8 +237,7 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
               })}
             </ul>
           )}
-        </div>
-        <div className="coord-col">
+
           {needsYou > 0 && (
             <div className="coord-section coord-needs" data-testid="coordinator-needs-you">
               <span className="coord-heading coord-heading-wait">◇ Needs you · {needsYou}</span>
@@ -249,7 +250,6 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
           )}
 
           <EpicSignoff c={c} onDone={onDecided} />
-        </div>
       </div>
     </li>
   );
@@ -258,14 +258,13 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
 export function CoordinatorStrip({ coordinators, onDecided }: { coordinators: BoardCoordinator[]; onDecided: () => void }) {
   if (coordinators.length === 0) return null;
   return (
-    <section aria-label="Coordinators" data-testid="coordinator-strip">
-      <h2 className="section-title">Coordinators</h2>
+    <aside className="board-coord-col" aria-label="Coordinators" data-testid="coordinator-strip">
       <ul className="coord-cards">
         {coordinators.map((c) => (
           <CoordinatorBlock key={c.taskId} c={c} onDecided={onDecided} />
         ))}
       </ul>
-    </section>
+    </aside>
   );
 }
 

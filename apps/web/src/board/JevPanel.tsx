@@ -4,10 +4,11 @@ import { confidenceText, hasJevCalls, windowText, type BoardStats } from '../lib
 export function JevPanel({ stats }: { stats: BoardStats | undefined }) {
   const j = stats?.jev;
   return (
-    <section aria-label="Jev" data-testid="jev-panel">
+    <section aria-label="Jev" className="flow-box box-jev" data-testid="jev-panel">
       <h2 className="section-title">
-        Jev {stats && <span className="muted small">{windowText(stats.windowHours)}</span>}
+        Jev · decider {stats && <span className="muted small">{windowText(stats.windowHours)}</span>}
       </h2>
+      <p className="flow-box-sub muted small">typed yes/no &amp; choice · below the threshold → fallback rule or ask you</p>
       {!j || !hasJevCalls(j) ? (
         <p className="muted small" data-testid="jev-empty">
           no decider calls yet

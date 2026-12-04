@@ -28,8 +28,11 @@ export interface BoardSession {
   audit: BoardAuditEvent[];
   /** Present when the task view carries dependencies (B-058). */
   waitingOn?: unknown;
-  /** B-085: the coordinator (epic) this task was split from (`parentTaskId`), when it still exists. */
-  epic?: { taskId: string; seq: number; description: string };
+  /**
+   * B-085: the coordinator (epic) this task was split from (`parentTaskId`), when it still exists. B-098: `ended` once the
+   * coordinator has ended (it left `coordinators`): `signed_off` after an Epic sign-off (`epic_signed_off` audited), else `ended`.
+   */
+  epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
 }
 
 export interface BoardFlowStep {
@@ -247,6 +250,16 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     .filter((t) => active.has(t.id) && t.kind !== 'coordinator')
     .sort((a, b) => a.seq - b.seq);
   const sessions: BoardSession[] = [];
+  // B-098: how an ended epic ended, once per epic (one bounded audit read).
+  const ends = new Map<string, 'signed_off' | 'ended'>();
+  const epicEnd = (id: string): 'signed_off' | 'ended' => {
+    let e = ends.get(id);
+    if (!e) {
+      e = ctx.audit.list({ taskId: id, types: ['epic_signed_off'], limit: 1 }).length > 0 ? 'signed_off' : 'ended';
+      ends.set(id, e);
+    }
+    return e;
+  };
   const flowCache = new Map<string, Promise<BoardFlowStep[]>>();
   for (const t of rows) {
     const v = await toView(t);
@@ -277,7 +290,10 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     if (w !== undefined) s.waitingOn = w;
     const epicId = epicTaskIdOf(t, (id) => tasks.get(id));
     const epic = epicId ? tasks.get(epicId) : undefined;
-    if (epic) s.epic = { taskId: epic.id, seq: epic.seq, description: epic.description };
+    if (epic) {
+      s.epic = { taskId: epic.id, seq: epic.seq, description: epic.description };
+      if (isTerminalState(epic.state)) s.epic.ended = epicEnd(epic.id);
+    }
     sessions.push(s);
   }
 

@@ -100,11 +100,11 @@ Fake mode (`AIDEV_FAKE=pass`, `AIDEV_FAKE_DELAY_MS=2500`, `AIDEV_COORDINATOR_DEB
 
 | Ảnh | Nội dung |
 |---|---|
-| [V1](V1-board-epic.png) | Toàn trang 1280 px: header "project · epic · n child sessions · slots", banner, chú thích agent; card coordinator; card session nhóm theo epic / "Other sessions" với flow · agents · now · phụ thuộc; swimlane mở sẵn (hàng agent + orchestrator + jev, cột Running now), session queued gập; Decision inbox, Orchestrator, Jev, Handoff outbox; Epic log theo epic |
-| [V2](V2-board-coordinator-card.png) | Card coordinator: Split & order, now, children/running/other/tokens, Needs you (Approve/Reject tại chỗ), Epic sign-off |
-| [V3](V3-board-signoff-confirm.png) | Xác nhận Epic sign-off ngay trong card |
-| [V4](V4-board-after-signoff.png) | Sau sign-off: coordinator rời board, đề xuất mở bị từ chối, session con vẫn chạy và vẫn nằm dưới nhóm Epic #1; gọi sign-off lần hai → 409 `terminal` |
-| [U1](U1-mobile-live-board.png), [U5](U5-dark-live-board.png) | Chụp lại: Live board mới ở 390 px và dark mode |
+| [V1](V1-board-epic.png) | Chụp lại theo B-101 (D-168; bố cục B-100, D-167), toàn trang 1280 px, ảnh tĩnh (`animations: 'disabled'`): header "project · epic · n child sessions · slots", banner canh giữa (mỗi cụm một màu vai trò), chú thích agent; **cột trái** coordinator; **sơ đồ luồng** bên phải: `@coordinator · proposal` + Decision inbox, Orchestrator ⇄ Jev ("asks / answers"), dải "dispatch to child sessions · 4 running · 1 queued", card session gọn xếp ngang nhóm theo epic / "Other sessions" (flow, agent kèm trạng thái running / waiting / needs you, thanh bước, now, phụ thuộc, trạng thái); đường nối SVG đo theo vị trí thẻ: dispatch → từng thẻ của cả hai nhóm (làn trái), đáy thẻ → ô sign-off (làn phải), "back to @coordinator · epic sign-off" + Handoff outbox; dưới sơ đồ swimlane rộng của session được chọn mặc định (#2, cần duyệt plan): "#2 … · inside the session", chú thích next/running/done/fail/needs you; Gate locks; Epic log theo epic |
+| [V2](V2-board-coordinator-card.png) | Cột coordinator (ảnh phần tử): #1 COORDINATOR, Split & order, now, children/running/other/tokens, Needs you (Approve/Reject tại chỗ), Epic sign-off |
+| [V3](V3-board-signoff-confirm.png) | Xác nhận Epic sign-off ngay trong cột coordinator (ảnh phần tử) |
+| [V4](V4-board-after-signoff.png) | Chụp lại theo B-101. Sau sign-off (B-098): coordinator rời board (không còn cột trái, ô proposal), đề xuất mở bị từ chối; header "epic #1 (signed off) · 2 child sessions", banner "EPIC #1 (SIGNED OFF) · …", chú thích giữ `@coordinator`, nhóm "Epic #1 (signed off): …", ô sign-off "#1 signed off · 2 child sessions still on the board"; session con vẫn chạy; gọi sign-off lần hai → 409 `terminal` |
+| [U1](U1-mobile-live-board.png), [U5](U5-dark-live-board.png) | Chụp lại theo bố cục B-100: Live board ở 390 px (xếp dọc, `scrollWidth = clientWidth = 390`) và dark mode |
 
 ## Không chụp được hoặc chưa chụp
 

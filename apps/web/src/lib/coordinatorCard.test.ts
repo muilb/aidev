@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { childCounts, describeSignoffError, isChildRunning, signoffConfirmText, signoffStage, splitLines, type BoardCoordinator, type BoardCoordinatorChild } from './board';
+import { childCounts, childStatus, depNote, describeSignoffError, epicSessionRows, isChildRunning, signoffConfirmText, signoffStage, splitLines, type BoardCoordinator, type BoardCoordinatorChild } from './board';
 import { coordinatorNow } from './coordinator';
 
 const child = (seq: number, state: string): BoardCoordinatorChild => ({ taskId: `t${seq}`, seq, state, waitingOn: [] });
@@ -50,6 +50,42 @@ describe('coordinator card (B-086)', () => {
         { proposalId: 3, key: 'x', description: 'x', taskId: 'e', seq: 30, after: ['ui'], stackOn: null },
       ]),
     ).toEqual(['#12 api', '#14 ui · after #12', '#20 api', '#21 docs · on top of #20', '#30 x · after ui']);
+  });
+
+  it('names a child status in the board vocabulary (B-103)', () => {
+    const w = [{ taskId: 'x', seq: 3, state: 'IMPLEMENTING', kind: 'stack' }, { taskId: 'y', seq: 5, state: 'CREATED', kind: 'after' }];
+    const of = (state: string, waitingOn: BoardCoordinatorChild['waitingOn'] = []) => childStatus({ state, waitingOn });
+    expect(of('PR_CREATED')).toEqual({ text: 'PR created', tone: 'ok' });
+    expect(of('FAILED')).toEqual({ text: 'failed', tone: 'bad' });
+    expect(of('STOPPED')).toEqual({ text: 'stopped', tone: 'idle' });
+    expect(of('AWAITING_PR_APPROVAL').text).toBe('needs you');
+    expect(of('CREATED', w)).toEqual({ text: 'waiting for #3, #5', tone: 'wait' });
+    expect(of('IMPLEMENTING', w).text).toBe('waiting for #3, #5');
+    expect(of('CREATED')).toEqual({ text: 'queued', tone: 'idle' });
+    expect(of('REVIEWING')).toEqual({ text: 'running', tone: 'run' });
+  });
+
+  it('lists the sessions of an epic once: children by #seq with their split name, status and dependency, then parts without a session (B-103)', () => {
+    const split = [
+      { key: 'api', description: 'API', taskId: 't12', seq: 12, after: [], stackOn: null },
+      { key: 'ui', description: 'UI', taskId: 't14', seq: 14, after: [], stackOn: 'api' },
+      { key: 'gone', description: '', taskId: null, seq: null, after: ['ui'], stackOn: null },
+    ];
+    const children = [
+      { ...child(14, 'CREATED'), waitingOn: [{ taskId: 't12', seq: 12, state: 'IMPLEMENTING', kind: 'stack' }] },
+      child(12, 'PR_CREATED'),
+      { ...child(15, 'CREATED'), waitingOn: [{ taskId: 't14', seq: 14, state: 'CREATED', kind: 'after' }] },
+    ];
+    expect(epicSessionRows({ children, split }).map((r) => [r.seq, r.name, r.status, r.dep])).toEqual([
+      [12, 'api', 'PR created', ''],
+      [14, 'ui', 'waiting for #12', 'on top of #12'],
+      [15, '', 'waiting for #14', ''],
+      [null, 'gone', 'no session', 'after #14'],
+    ]);
+    expect(epicSessionRows({ children: [] })).toEqual([]);
+    expect(depNote('waiting for #3, #5', 'after #3, after #5')).toBe('');
+    expect(depNote('waiting for #3', 'stacked on #3')).toBe('stacked on #3');
+    expect(depNote('running', 'after #3')).toBe('after #3');
   });
 
   it('hides the sign-off button once a sign-off succeeded (D-163)', () => {

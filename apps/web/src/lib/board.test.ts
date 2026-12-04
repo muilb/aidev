@@ -25,11 +25,11 @@ import {
 const sess = (seq: number, over: Record<string, unknown> = {}) => ({ taskId: `t${seq}`, seq, queued: false, ...over }) as Parameters<typeof sortSessions>[0][number] & { taskId: string };
 
 describe('sortSessions / sessionGroup', () => {
-  it('needs-you, running, paused, queued; by seq within a group; input untouched', () => {
+  it('by #seq whatever the state (B-103: a card keeps its place); input untouched', () => {
     const w = [{ taskId: 'x', seq: 9, state: 'IMPLEMENTING', kind: 'after' as const }];
-    const input = [sess(1, { queued: true }), sess(2, { waitingOn: w }), sess(3), sess(4, { pendingApproval: 'pr' }), sess(5)];
-    expect(sortSessions(input).map((s) => s.seq)).toEqual([4, 3, 5, 2, 1]);
-    expect(input.map((s) => s.seq)).toEqual([1, 2, 3, 4, 5]);
+    const input = [sess(5), sess(4, { pendingApproval: 'pr' }), sess(1, { queued: true }), sess(3), sess(2, { waitingOn: w })];
+    expect(sortSessions(input).map((s) => s.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(input.map((s) => s.seq)).toEqual([5, 4, 1, 3, 2]);
     expect(sessionGroup(sess(2, { waitingOn: w }))).toBe('paused');
     expect(sessionGroup(sess(1, { queued: true, waitingOn: w }))).toBe('queued');
   });

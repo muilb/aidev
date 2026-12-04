@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSwimlane, cellText, jevText, latestHandoff, stepsFromFlowDef, swimGateStage, type SwimEvent, type SwimStep } from './swimlane';
+import { buildSwimlane, cellLabel, cellNote, jevText, latestHandoff, stepsFromFlowDef, swimGateStage, type SwimEvent, type SwimStep } from './swimlane';
 
 const STANDARD: SwimStep[] = [
   { id: 'plan', kind: 'plan' },
@@ -51,11 +51,11 @@ const passRound = (): SwimEvent[] => [
 ];
 
 describe('buildSwimlane: one pass', () => {
-  it('lays out one column per step and the rows implementer, reviewer, orchestrator, jev', () => {
+  it('lays out one column per step and the rows you, implementer, reviewer, orchestrator, jev', () => {
     id = 0;
     const lane = buildSwimlane(STANDARD, []);
     expect(lane.columns.map((c) => c.id)).toEqual(STANDARD.map((s) => s.id));
-    expect(lane.rows.map((r) => r.key)).toEqual(['implementer', 'reviewer', 'orchestrator', 'jev']);
+    expect(lane.rows.map((r) => r.key)).toEqual(['you', 'implementer', 'reviewer', 'orchestrator', 'jev']);
     expect(cellOf(lane, 'implementer', 'plan').status).toBe('next');
     expect(cellOf(lane, 'reviewer', 'review').status).toBe('pending');
     expect(cellOf(lane, 'orchestrator', 'g1').status).toBe('pending');
@@ -77,7 +77,8 @@ describe('buildSwimlane: one pass', () => {
     ];
     const lane = buildSwimlane(STANDARD, events);
     expect(statuses(lane, 'implementer').filter((s) => s !== 'none')).toEqual(['done', 'done']);
-    expect(statuses(lane, 'orchestrator').filter((s) => s !== 'none')).toEqual(['done', 'skipped', 'done', 'done', 'done', 'done', 'skipped', 'done']);
+    expect(statuses(lane, 'orchestrator').filter((s) => s !== 'none')).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
+    expect(statuses(lane, 'you').filter((s) => s !== 'none')).toEqual(['skipped', 'skipped']);
     expect(cellOf(lane, 'reviewer', 'review')).toMatchObject({ status: 'done', loops: 0, detail: 'fake' });
     expect(lane.active).toBe(false);
     expect(lane.runningNow).toEqual([]);
@@ -101,13 +102,13 @@ describe('buildSwimlane: failures loop back (↺)', () => {
     const failed = [state('IMPLEMENTING', 1), prompt('implement', 1), state('G1', 1), gate('g1', 'fail', 1)];
     const afterFail = buildSwimlane(STANDARD, failed);
     expect(cellOf(afterFail, 'orchestrator', 'g1')).toMatchObject({ status: 'fail', loops: 1 });
-    expect(cellText(cellOf(afterFail, 'orchestrator', 'g1'))).toBe('✕ ↺1');
+    expect(cellLabel(cellOf(afterFail, 'orchestrator', 'g1'))).toBe('FAIL ↺1');
     // the flow goes back to implement: that is the next step
     expect(cellOf(afterFail, 'implementer', 'implement')).toMatchObject({ next: true });
 
     const second = buildSwimlane(STANDARD, [...failed, state('IMPLEMENTING', 2), prompt('implement', 2), state('G1', 2), gate('g1', 'pass', 2)]);
     expect(cellOf(second, 'orchestrator', 'g1')).toMatchObject({ status: 'done', loops: 1 });
-    expect(cellText(cellOf(second, 'orchestrator', 'g1'))).toBe('✓ ↺1');
+    expect(cellLabel(cellOf(second, 'orchestrator', 'g1'))).toBe('DONE ↺1');
     expect(cellOf(second, 'implementer', 'implement')).toMatchObject({ runs: 2, loops: 0 });
   });
 
@@ -173,19 +174,53 @@ describe('buildSwimlane: needs you', () => {
   it('waits on the plan approval, then on the PR approval', () => {
     id = 0;
     const plan = buildSwimlane(STANDARD, [ev('task_created', { approvePlan: true, approvePR: true }), state('PLANNING'), prompt('plan'), state('G_PLAN'), gate('plan', 'pass', 0), state('AWAITING_PLAN_APPROVAL'), ev('awaiting_approval', { kind: 'plan' })]);
-    expect(cellOf(plan, 'orchestrator', 'approve-plan').status).toBe('needs-you');
-    expect(plan.runningNow).toEqual([{ stepId: 'approve-plan', label: 'approve-plan', row: 'orchestrator', status: 'needs-you' }]);
-    expect(cellText(cellOf(plan, 'orchestrator', 'approve-plan'))).toBe('◔ needs you');
+    expect(cellOf(plan, 'you', 'approve-plan').status).toBe('needs-you');
+    expect(plan.runningNow).toEqual([{ stepId: 'approve-plan', label: 'approve-plan', row: 'you', status: 'needs-you' }]);
+    expect(cellLabel(cellOf(plan, 'you', 'approve-plan'))).toBe('NEEDS YOU');
 
     const approved = buildSwimlane(STANDARD, [...[state('PLANNING'), prompt('plan'), ev('awaiting_approval', { kind: 'plan' }), ev('approval', { kind: 'plan', approved: true })], ...passRound(), state('AWAITING_PR_APPROVAL', 1), ev('awaiting_approval', { kind: 'pr' })]);
-    expect(cellOf(approved, 'orchestrator', 'approve-plan').status).toBe('done');
-    expect(cellOf(approved, 'orchestrator', 'approve-pr').status).toBe('needs-you');
+    expect(cellOf(approved, 'you', 'approve-plan').status).toBe('done');
+    expect(cellOf(approved, 'you', 'approve-pr').status).toBe('needs-you');
   });
 
   it('a rejected plan approval fails that cell', () => {
     id = 0;
     const lane = buildSwimlane(STANDARD, [ev('awaiting_approval', { kind: 'plan' }), ev('approval', { kind: 'plan', approved: false })]);
-    expect(cellOf(lane, 'orchestrator', 'approve-plan').status).toBe('fail');
+    expect(cellOf(lane, 'you', 'approve-plan').status).toBe('fail');
+  });
+});
+
+describe('cellLabel / cellNote (B-103: a cell in words)', () => {
+  const step = (id: string) => STANDARD.find((s) => s.id === id)!;
+  it('names every state, with the loop count where the step looped', () => {
+    expect(['pending', 'next', 'running', 'done', 'fail', 'needs-you', 'skipped', 'none'].map((status) => cellLabel({ status: status as never, loops: 0 }))).toEqual(['TO DO', 'NEXT', 'RUNNING', 'DONE', 'FAIL', 'NEEDS YOU', 'SKIPPED', '']);
+    expect(cellLabel({ status: 'running', loops: 2 })).toBe('RUNNING ↺2');
+    expect(cellLabel({ status: 'skipped', loops: 1 })).toBe('SKIPPED');
+  });
+  it('a Jev cell says whether Jev answered, the fallback rule did, or the call failed', () => {
+    expect(cellLabel({ status: 'done', loops: 0 }, 'jev')).toBe('ANSWERED');
+    expect(cellLabel({ status: 'done', loops: 0, fallback: true }, 'jev')).toBe('FALLBACK');
+    expect(cellLabel({ status: 'fail', loops: 0, fallback: true }, 'jev')).toBe('ERROR');
+    id = 0;
+    const fallback = buildSwimlane(STANDARD, [ev('flow_selected', { choice: { source: 'fallback' } })]);
+    expect(cellOf(fallback, 'jev', 'plan')).toMatchObject({ status: 'done', fallback: true, detail: '1 call, 1 fallback' });
+    const answered = buildSwimlane(STANDARD, [ev('flow_selected', { choice: { source: 'jev', confidence: 0.9 } })]);
+    expect(cellOf(answered, 'jev', 'plan').fallback).toBeUndefined();
+  });
+  it('second line: gates of a gate step, what an approval asks or how it ended, the provider of an agent step', () => {
+    expect(cellNote(step('g1'), { status: 'pending' })).toBe('quick, integrity');
+    expect(cellNote({ kind: 'gate', stage: 'g1' }, { status: 'done' })).toBe('');
+    expect(cellNote({ id: 'verdict', kind: 'gate', gates: ['verdict'] }, { status: 'pending' })).toBe('');
+    expect(cellNote(step('approve-plan'), { status: 'needs-you' })).toBe('approve the plan');
+    expect(cellNote(step('approve-pr'), { status: 'pending' })).toBe('approve the PR');
+    expect(cellNote(step('approve-pr'), { status: 'done' })).toBe('PR approved');
+    expect(cellNote(step('approve-plan'), { status: 'fail' })).toBe('plan rejected');
+    expect(cellNote(step('approve-plan'), { status: 'skipped' })).toBe('auto-approved');
+    expect(cellNote(step('pr'), { status: 'pending' })).toBe('open the PR');
+    expect(cellNote(step('pr'), { status: 'done' })).toBe('PR opened');
+    expect(cellNote(step('implement'), { status: 'running', detail: 'claude' })).toBe('claude');
+    expect(cellNote(step('implement'), { status: 'pending' })).toBe('');
+    expect(cellNote(step('implement'), { status: 'none' })).toBe('');
   });
 });
 

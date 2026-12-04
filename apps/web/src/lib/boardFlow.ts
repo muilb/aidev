@@ -1,8 +1,8 @@
 import { childCounts, proposalSummary, proposalTitle, sessionGroup, type BoardCoordinator, type BoardSession } from './board';
-import { EPIC_END_LABEL, agentTone, sessionAgents, sessionNow, type AgentTone, type BoardEpic, type SessionGroup } from './boardLayout';
+import { EPIC_END_LABEL, sessionNow, type BoardEpic, type SessionGroup } from './boardLayout';
 import { plural } from './format';
 import { sessionTitle } from './sessions';
-import { buildSwimlane, type CellStatus } from './swimlane';
+import { buildSwimlane } from './swimlane';
 
 /* B-100: pure helpers of the Live board flow diagram (docs/design/CrossSession.dc.html): the selected session, the dispatch
    strip, the compact card status, the "@coordinator · proposal" and "back to @coordinator · epic sign-off" boxes.
@@ -32,6 +32,13 @@ export function resolveSelectedId(ordered: readonly Selectable[], selected: stri
   return defaultSelectedId(ordered);
 }
 
+/** B-103: the session picked in the URL (`?s=17`) as a #seq; null when absent or not a positive integer. */
+export function pickedSeqOf(param: string | null | undefined): number | null {
+  if (!param || !/^\d+$/.test(param)) return null;
+  const n = Number(param);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 /** Heading of the swimlane block: "#17 Model picker end-to-end · inside the session". */
 export const swimlaneTitle = (s: Pick<BoardSession, 'seq' | 'description'>): string => `#${s.seq} ${sessionTitle(s, 80)} · inside the session`;
 
@@ -50,87 +57,35 @@ export interface SessionStatus {
   tone: 'wait' | 'run' | 'idle';
 }
 
-/** One status badge per card: needs you (what to approve), running, paused (waiting on a dependency), queued. */
-export function sessionStatus(s: Selectable): SessionStatus {
-  const g = sessionGroup(s);
-  if (g === 'needs') return { key: 'needs', text: `needs you · ${s.pendingApproval === 'pr' ? 'PR' : 'plan'}`, tone: 'wait' };
-  if (g === 'queued') return { key: 'queued', text: 'queued', tone: 'idle' };
-  if (g === 'paused') return { key: 'paused', text: 'paused', tone: 'wait' };
-  if (sessionNow(s).kind === 'needs-you') return { key: 'needs', text: 'needs you', tone: 'wait' };
-  return { key: 'running', text: 'running', tone: 'run' };
+/**
+ * B-103: the one status line of a card, in the same words as the coordinator card (lib/board.ts `childStatus`):
+ * "needs you · approve the plan", "waiting for #3, #5" (held by a dependency, started or not), "queued · no free slot",
+ * "running · Implement · implementer" (the step and who works on it), "starting".
+ */
+/** "implement · implementer" says the same thing twice: the agent is dropped when its name starts with the step's. */
+function shortNow(part: string): string {
+  const [label, row] = part.split(' · ');
+  return row && label && row.toLowerCase().startsWith(label.toLowerCase()) ? label : part;
 }
 
-/* ---- B-101: motion and agents of a card ---- */
+export function sessionStatus(s: Selectable): SessionStatus {
+  const g = sessionGroup(s);
+  if (g === 'needs') return { key: 'needs', text: `needs you · approve the ${s.pendingApproval === 'pr' ? 'PR' : 'plan'}`, tone: 'wait' };
+  const w = s.waitingOn ?? [];
+  if (w.length > 0) return { key: g === 'queued' ? 'queued' : 'paused', text: `waiting for ${w.map((x) => `#${x.seq}`).join(', ')}`, tone: 'wait' };
+  if (g === 'queued') return { key: 'queued', text: 'queued · no free slot', tone: 'idle' };
+  const now = sessionNow(s);
+  if (now.kind === 'needs-you') return { key: 'needs', text: now.text.replace(/^needs you: /, 'needs you · '), tone: 'wait' };
+  return { key: 'running', text: now.kind === 'idle' ? now.text : `running · ${now.text.split(', ').map(shortNow).join(', ')}`, tone: 'run' };
+}
+
+/* ---- B-101: motion of a card ---- */
 
 /** An agent of the session is at work right now (not queued, paused or waiting for you): the dispatch dot runs to its card. */
 export const isWorking = (s: Selectable): boolean => sessionGroup(s) === 'running' && sessionNow(s).kind === 'running';
 
 /** The card's status dot pulses: an agent works, or the session waits for you. */
 export const isLive = (s: Selectable): boolean => isWorking(s) || needsYou(s);
-
-export type CardAgentState = 'running' | 'needs-you' | 'done' | 'waiting' | 'failed' | 'idle';
-
-export interface CardAgent {
-  /** Swimlane row key (implementer, reviewer, tester, orchestrator, jev) or, for a merged review, the reviewer's name. */
-  key: string;
-  /** "implementer", "@tester", "orchestrator". */
-  name: string;
-  /** Provider of a role ("claude"), or what Jev did ("2 answers"). */
-  sub?: string;
-  tone: AgentTone;
-  state: CardAgentState;
-  /** "running", "needs you", "done", "waiting", "failed", "idle". */
-  text: string;
-}
-
-const STATE_TEXT: Record<CardAgentState, string> = { running: 'running', 'needs-you': 'needs you', done: 'done', waiting: 'waiting', failed: 'failed', idle: 'idle' };
-
-/** State of one swimlane row from its cells: running, needs you, all done, still to run (task alive), failed, else idle. */
-function rowState(cells: readonly CellStatus[], active: boolean): CardAgentState {
-  const own = cells.filter((c) => c !== 'none');
-  if (own.includes('running')) return 'running';
-  if (own.includes('needs-you')) return 'needs-you';
-  if (own.length > 0 && own.every((c) => c === 'done' || c === 'skipped')) return own.includes('done') ? 'done' : 'idle';
-  if (active && own.some((c) => c === 'pending' || c === 'next' || c === 'fail')) return 'waiting';
-  if (own.includes('fail')) return 'failed';
-  return 'idle';
-}
-
-/**
- * The agents listed on a card, from the session's swimlane (the same `buildSwimlane` as the wide block): every agent row in
- * flow order (implementer / reviewer with their provider, `@tester`, `@builder`, …; a merged review gives one entry per
- * reviewer, done once it voted), then the orchestrator only while one of its steps runs or waits for you, and Jev only while
- * the session is alive and Jev itself answered for it (calls answered by the fallback rule do not count). Without flow steps (older server): implementer and reviewer, idle.
- */
-export function cardAgents(s: Pick<BoardSession, 'agents' | 'flowSteps' | 'audit'>): CardAgent[] {
-  const steps = s.flowSteps ?? [];
-  const role = (key: string) => (key === 'implementer' || key === 'reviewer' ? s.agents[key].provider : undefined);
-  if (steps.length === 0)
-    return sessionAgents(s).map((a) => ({ key: a.key, name: a.key, sub: role(a.key), tone: a.tone, state: 'idle', text: STATE_TEXT.idle }));
-  const lane = buildSwimlane(steps, s.audit ?? []);
-  const out: CardAgent[] = [];
-  const push = (key: string, name: string, state: CardAgentState, sub?: string, tone = agentTone(key, s)) =>
-    out.push({ key, name, ...(sub ? { sub } : {}), tone, state, text: STATE_TEXT[state] });
-  for (const row of lane.rows) {
-    const state = rowState(
-      row.cells.map((c) => c.status),
-      lane.active,
-    );
-    if (row.kind === 'agent') {
-      if (row.key === 'reviewers') {
-        const cell = row.cells.find((c) => c.status !== 'none');
-        const names = steps.find((st) => st.id === cell?.stepId)?.agents ?? [];
-        for (const a of names) push(a, `@${a}`, state === 'running' && cell?.votes?.some((v) => v.agent === a) ? 'done' : state, undefined, agentTone(a, s));
-      } else push(row.key, row.key === 'implementer' || row.key === 'reviewer' ? row.key : `@${row.key}`, state, role(row.key));
-    } else if (row.kind === 'orchestrator') {
-      if (state === 'running' || state === 'needs-you') push('orchestrator', 'orchestrator', state);
-    } else if (lane.active && lane.jev.calls > lane.jev.fallbacks) {
-      const n = lane.jev.calls - lane.jev.fallbacks;
-      push('jev', 'jev', 'done', `${n} answer${n === 1 ? '' : 's'}`);
-    }
-  }
-  return out;
-}
 
 /* ---- dispatch strip ---- */
 

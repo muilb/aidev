@@ -4,11 +4,14 @@
  * - `n`: new session
  * - `j` / `k`: next / previous session in the recent list (wraps around)
  * - `a`: approve the plan or the PR when the open session is waiting for approval
+ * - `o`: open the selected session (Live board only, B-105)
+ *
+ * On the Live board `j` / `k` / `a` act on the selected card instead (pages/Board.tsx); App.tsx leaves them alone there.
  *
  * Keys are ignored while the user types (input, textarea, select, contentEditable) and when Ctrl, Meta or Alt is held.
  */
 
-export type ShortcutAction = 'new-session' | 'next-session' | 'prev-session' | 'approve';
+export type ShortcutAction = 'new-session' | 'next-session' | 'prev-session' | 'approve' | 'open';
 
 /** The parts of a KeyboardEvent the rules look at. */
 export interface KeyEventLike {
@@ -33,7 +36,11 @@ const KEY_ACTIONS: Record<string, ShortcutAction> = {
   j: 'next-session',
   k: 'prev-session',
   a: 'approve',
+  o: 'open',
 };
+
+/** B-105: on the Live board every action but `new-session` belongs to the board (the selected card), not to the app shell. */
+export const isBoardAction = (a: ShortcutAction): boolean => a !== 'new-session';
 
 /** The action a key press triggers, or null when it should be left alone. */
 export function shortcutFor(ev: KeyEventLike): ShortcutAction | null {
@@ -56,4 +63,4 @@ export function nextSessionId(ids: readonly string[], current: string | undefine
 }
 
 /** The one-line hint shown in the sidebar. */
-export const SHORTCUT_HINT = 'Keys: N new · j/k next/prev · a approve';
+export const SHORTCUT_HINT = 'Keys: N new · j/k next/prev · a approve · o open (board)';

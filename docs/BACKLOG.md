@@ -140,6 +140,10 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-099 | Ô slot: tách session chờ phụ thuộc khỏi "queued" (chờ slot) | fix | S | B-091 | todo |
 | B-100 | Live board: bố cục theo thiết kế (cột coordinator, sơ đồ luồng, thẻ session gọn, swimlane rộng) | M10 | M | B-084…B-090 | done |
 | B-101 | Live board: đường nối SVG đo theo vị trí thẻ, hiệu ứng chuyển động, agent trong thẻ | M10 | M | B-100 | done |
+| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent) | chưa xếp | L | B-021, B-064a | todo |
+| B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
+| B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
+| B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
 
 ## 4. Chi tiết từng item
 
@@ -786,6 +790,51 @@ Người dùng không nhận đường nối của B-100 (các vạch CSS chia �
 - **Chuyển động chỉ khi có việc thật**, tắt hết khi `prefers-reduced-motion: reduce`: chấm chạy theo đường đo (CSS `offset-path`) trên proposal → inbox khi có đề xuất mở, dispatch → thẻ cho mỗi thẻ có agent đang làm (màu agent đang chạy), chấm qua lại trên asks / answers khi Jev được gọi trong cửa sổ thống kê (24h); chấm trạng thái của thẻ nhấp nháy khi đang chạy hoặc cần bạn; sọc chạy trên ô bước đang chạy của thẻ và ô swimlane đang chạy; khối swimlane mờ dần vào (~150 ms) khi đổi session được chọn, viền chọn thẻ chuyển 150 ms.
 - **Agent trong thẻ:** mỗi agent của session một dòng với trạng thái running (chấm nhấp nháy) / needs you / done / waiting / failed / idle, suy từ cùng `buildSwimlane` của khối swimlane (`cardAgents` trong `web/lib/boardFlow.ts`): implementer / reviewer kèm provider, `@tester`, `@builder`…, review nhiều reviewer tách từng người (done khi đã vote); orchestrator chỉ hiện khi bước của nó đang chạy / chờ bạn; Jev chỉ khi session còn sống và chính Jev đã trả lời (không tính fallback).
 - Test: `web/lib/boardWires.test.ts` (một hàng, nhiều hàng, hai nhóm, không thẻ, không coordinator, xếp chồng, điện thoại), `web/lib/boardFlow.test.ts` (`cardAgents`, `isWorking`, `isLive`). Ảnh: `docs/evidence/` V1, V4 chụp lại.
+
+### B-102 — Hỏi–đáp với agent tại điểm dừng (2026-12-04)
+
+Nguồn: rà soát Live board với người dùng. Ở khối "Needs you" người dùng muốn **trao đổi** với agent trước khi quyết định, không chỉ duyệt / từ chối. Chưa xếp milestone; cần một D mới trước khi làm.
+
+- **Hiện có (chỉ một chiều, không có câu trả lời):** từ chối plan kèm nhận xét (`POST /api/tasks/:id/plan/reject`, bắt buộc `comment` → agent lập plan lại); từ chối PR kèm nhận xét (`/pr/reject` → session dừng); resume kèm `note` (`/resume`, chỉ cho task FAILED / STOPPED); từ chối đề xuất của coordinator kèm lý do. Không có đường nào để hỏi agent một câu và nhận câu trả lời mà không đổi trạng thái session.
+- **Cần thêm:** tại một điểm dừng (chờ duyệt plan, chờ duyệt PR, session lỗi, đề xuất mở của coordinator) người dùng gửi câu hỏi; agent của bước đó trả lời bằng một lượt **chỉ đọc** (bộ tool như phase plan / `coordinate`, không ghi file, không chạy gate), câu trả lời hiện ngay dưới mục đang chờ; trạng thái session, plan, diff và approval giữ nguyên. Sau đó người dùng vẫn duyệt / từ chối như cũ.
+- **Phạm vi gợi ý:** core (lượt hỏi–đáp theo task, nối tiếp phiên của agent vừa chạy bước đó nếu provider cho phép, nếu không thì dựng lại ngữ cảnh từ plan / diff / finding), server (API gửi câu hỏi + event audit cho câu hỏi và câu trả lời), web (ô hỏi–đáp trong "Needs you" và trên trang session). Không gồm: chat khi agent đang chạy, agent nhắn cho nhau (xem "Architect + peers" ở mục 7).
+- **Câu hỏi mở:** (1) lượt hỏi–đáp có giữ slot `maxParallel` không, và xếp hàng thế nào khi hết slot; (2) token của hỏi–đáp tính vào ngân sách của task hay tách riêng; (3) giới hạn số lượt hỏi cho mỗi điểm dừng; (4) câu trả lời có được đưa vào prompt của bước kế tiếp không (ví dụ khi duyệt plan sau khi hỏi); (5) từ chối PR hiện là dừng hẳn — có cần thêm "yêu cầu sửa rồi chạy tiếp" (quay lại implement với nhận xét) như một item riêng không.
+- **Nghiệm thu (dự kiến):** hỏi một câu khi đang chờ duyệt plan → có câu trả lời, state vẫn AWAITING_PLAN_APPROVAL, không file nào đổi (snapshot trước / sau như D-154), câu hỏi và câu trả lời có trong audit; duyệt plan sau đó chạy như bình thường.
+
+### B-103 — Live board đợt 1: dễ nhìn, dễ thao tác (2026-12-04)
+
+Chỉ đổi web (`apps/web`), không đổi server / core. Đợt 2 (giữ session đã xong trên bảng, hàng chờ "Needs you" có nút duyệt, thẻ tóm tắt epic) và đợt 3 (cột Harness, phím tắt) chưa làm.
+
+- **Thẻ giữ chỗ:** thẻ session xếp theo `#seq`, không nhảy khi đổi trạng thái (`sortSessions` chỉ còn so `seq`). Trạng thái đọc từ chấm màu và dòng trạng thái.
+- **Một bộ từ trạng thái:** thẻ session, thẻ coordinator và swimlane dùng chung: `running · <bước>`, `needs you · approve the plan|PR`, `waiting for #3, #5`, `queued · no free slot`, `PR created`, `failed`, `stopped`. Ô swimlane ghi chữ `TO DO / NEXT / RUNNING / DONE / FAIL / NEEDS YOU / SKIPPED` (kèm `↺n` khi lặp) thay cho ký hiệu.
+- **Bỏ trùng lặp:** thẻ session chỉ còn tiêu đề, flow, thanh bước, một dòng trạng thái, phụ thuộc (bỏ danh sách agent, hàng "now", huy hiệu). Thẻ coordinator gộp danh sách split và danh sách session con thành một (`epicSessionRows`). Khối swimlane bỏ hàng chip bước và cột "Running now" (đầu cột đang chạy được tô, đầu hàng có chấm).
+- **Swimlane:** bảng chiếm hết chiều rộng, cột chia đều; mỗi ô có dòng thứ hai (`cellNote`): tên gate, provider của agent, việc cần duyệt / kết quả duyệt. Thêm hàng `you` cho các bước duyệt (trước nằm ở hàng orchestrator). Ô Jev phân biệt `ANSWERED / FALLBACK / ERROR`.
+- **URL:** session đang chọn nằm ở `/board?s=<seq>` (tải lại / gửi link giữ nguyên lựa chọn; session rời bảng thì bỏ tham số).
+- **Soát bằng mắt (fake mode, epic 3 session con + 1 session lẻ):** sửa thêm sau khi xem ảnh: cột swimlane hẹp lại để 11 bước vừa bề ngang (cột cuối trước đó bị cắt), tên bước dài xuống dòng thay vì bị cắt; bỏ dòng thứ hai khi nó lặp lại tên cột (ô agent chưa chạy, gate trùng tên bước); `running · implement` thay cho `running · implement · implementer`; bỏ dòng `after #3` khi trạng thái đã ghi `waiting for #3` (`depNote`); trên điện thoại cột agent hẹp lại, bảng cuộn ngang.
+- **Kiểm chứng:** `tsc --noEmit`, vitest web 349 test, `vite build`; ảnh `docs/evidence/` W1 (chờ duyệt), W2 (đang chạy, review fail vòng 1), W3 (swimlane trên điện thoại). Ảnh V1–V4 là giao diện trước B-103.
+
+### B-104 — Live board đợt 2: quyết định tại chỗ, thấy đủ tiến độ (2026-12-04)
+
+Đổi server (`/api/board`) và web. D-170. Đợt 3 (cột Harness, chuyển sơ đồ luồng sang trang Harness, phím tắt) chưa làm; hỏi–đáp với agent là B-102.
+
+- **Session đã xong ở lại bảng (server):** `/api/board` thêm `finished` (PR_CREATED / FAILED / STOPPED, không có step / audit). Quy tắc `keepsFinished`: con của epic đang chạy thì ở lại; epic đã sign-off thì rời bảng ngay; còn lại (không epic, hoặc epic kết thúc mà không sign-off) ở lại 24 giờ kể từ lúc kết thúc. Tối đa 40 session (mới nhất). Session được resume thì quay lại `sessions`.
+- **Hàng chờ "Needs you" (web, `board/NeedsQueue.tsx`):** một khối ở đầu trang gom mọi thứ chờ quyết định: duyệt plan, duyệt PR, đề xuất của coordinator, harness event (overlap, handoff). Duyệt plan / PR ngay tại chỗ: nút chính ghi rõ việc ("Approve plan", "Approve PR"), "View plan" mở plan ra xem (không quyết định gì), "Reject…" mở ô nhận xét (plan: bắt buộc, agent lập plan lại; PR: tùy chọn, session dừng). Bấm tiêu đề thì chọn session đó trên bảng. Hiện 4 mục, còn lại sau "Show n more". `/api/board` gửi kèm `plan` cho session đang chờ duyệt plan.
+- **Mỗi quyết định chỉ có một chỗ:** thẻ coordinator và Decision inbox không còn nút duyệt, chỉ còn một dòng đếm trỏ về "Needs you" (trang session của coordinator vẫn có nút như cũ).
+- **Tóm tắt epic:** tiêu đề mỗi nhóm có dòng tiến độ, ví dụ `1 / 3 PRs created · 1 running · 1 needs you · 1 failed` (`groupSummary`). Session đã xong hiện thành dòng gọn dưới các thẻ (link sang session, link PR); quá 3 dòng và nhóm còn thẻ đang chạy thì gập lại ("n finished").
+- **Chọn epic:** khi có từ hai nhóm, hàng chip `Show: Epic #3 · Other` cho chọn nhóm muốn xem; không chọn = hiện tất cả; lựa chọn nằm trên URL (`?e=3,other`), link cũ không khớp nhóm nào thì hiện tất cả. Thẻ coordinator lọc theo; "Needs you" không bao giờ bị lọc. Chọn một session từ "Needs you" thuộc nhóm đang ẩn thì bỏ lọc.
+- **Giới hạn đã biết:** epic chưa có session nào trên bảng thì chưa có chip (chỉ có thẻ coordinator); xem diff của PR vẫn phải mở trang session.
+- **Kiểm chứng:** `pnpm test` (web 361, core 846, server 261), build; chạy fake mode với 2 epic + 2 session lẻ, bấm thật View plan / Reject… / chip / Approve PR. Ảnh `docs/evidence/` X1, X2.
+
+### B-105 — Live board đợt 3: bảng chỉ còn việc đang chạy, harness gọn một cột (2026-12-04)
+
+Chỉ đổi web. D-171.
+
+- **Bố cục:** dưới "Needs you" là ba cột: coordinator (trái), thẻ session (giữa), **Harness** (phải). Màn hình hẹp hơn 1180px thì cột Harness xuống dưới; hẹp hơn 960px thì xếp một cột.
+- **Cột Harness (`board/HarnessColumn.tsx`, `lib/boardHarness.ts`):** slots (`3 / 4 busy`, vạch từng slot, số đang xếp hàng, coordinator giữa hai lượt), gate locks (chỉ lock đang giữ / có người chờ), Jev, gate runs 24h, PRs created 24h, handoffs, auto-rules. Một dòng chỉ chuyển thành cảnh báo khi người dùng có việc phải làm: Jev không trả lời lần nào (`Jev never answers · n / n fallback`, kèm link Settings), có lỗi decider, gate không chạy được (`env_error`). Mục "Gate locks" riêng ở cuối trang được gộp vào đây.
+- **Sơ đồ luồng chuyển sang trang Harness:** mục "How it works" (`/harness#how-it-works`), vẫn là sơ đồ sống của B-100 / B-101 (đường nối đo thật, chấm chạy). Bấm một thẻ ở đó thì về `/board?s=<seq>`. Cột Harness có link "How it works ›".
+- **Phím tắt trên bảng:** `j` / `k` chọn thẻ kế / trước theo thứ tự đang hiện (vòng lại ở hai đầu), `a` duyệt plan / PR của session đang chọn (có hộp xác nhận), `o` mở session đó; `n` vẫn là tạo session. Không nhận phím khi đang gõ trong ô nhập. Ở các trang khác `j` / `k` / `a` giữ nghĩa cũ (B-073).
+- **Sửa kèm:** cột swimlane rộng lại 88px (80px làm gãy chữ "implement" khi bảng phải cuộn); harness event nhắc tới session đã xong hiện `#seq` thay cho id.
+- **Kiểm chứng:** `pnpm test` (web 367, core 846, server 261), build; chạy fake mode, bấm thật `j` / `k` / `a` / `o`, gõ trong ô nhận xét không kích hoạt phím, link "How it works" và bấm thẻ quay về bảng; xem ảnh 1440 / 1100 / 390px. Ảnh `docs/evidence/` Y1, Y2.
 
 ## 5. Làm tiếp theo
 

@@ -12,12 +12,11 @@ import {
   rejectBody,
   signoffConfirmText,
   signoffStage,
-  splitLines,
+  epicSessionRows,
   turnText,
   type BoardCoordinator,
   type BoardProposal,
 } from './lib/board';
-import { coordinatorKnown } from './lib/boardFlow';
 import { coordinatorNow } from './lib/coordinator';
 import { formatTokens, plural } from './lib/format';
 import { sessionTitle } from './lib/sessions';
@@ -25,7 +24,7 @@ import { sessionTitle } from './lib/sessions';
 /* B-064b / B-086 / B-100: the coordinator card, in the left column of the Live board (one block per epic, stacked).
    Logic lives in lib/board.ts, lib/boardFlow.ts and lib/coordinator.ts. */
 
-function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; onDecided: () => void }) {
+export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; onDecided: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
@@ -151,9 +150,8 @@ function EpicSignoff({ c, onDone }: { c: BoardCoordinator; onDone: () => void })
 }
 
 function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: () => void }) {
-  const known = coordinatorKnown(c);
   const counts = childCounts(c.children);
-  const split = splitLines(c.split ?? []);
+  const rows = epicSessionRows(c);
   const needsYou = c.openProposals.length;
   return (
     <li className="coord-card" data-testid="coordinator" data-task-id={c.taskId} data-seq={c.seq}>
@@ -175,13 +173,30 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
       <div className="coord-body">
           <div className="coord-section" data-testid="coordinator-split">
             <span className="coord-heading">◇ Split &amp; order</span>
-            {split.length === 0 ? (
-              <span className="muted small">No split approved yet.</span>
+            {rows.length === 0 ? (
+              <span className="muted small" data-testid="coordinator-no-children">
+                No session yet.
+              </span>
             ) : (
-              <ol className="coord-split mono small">
-                {split.map((l, i) => (
-                  <li key={i} data-testid="coordinator-split-part">
-                    {l}
+              <ol className="coord-rows small" data-testid="coordinator-children">
+                {rows.map((r) => (
+                  <li key={r.key} className="coord-row" data-testid="coordinator-child" data-task-id={r.taskId ?? ''} data-state={r.state}>
+                    <span className="coord-row-main">
+                      {r.taskId && r.seq !== null ? (
+                        <Link to={`/tasks/${r.taskId}`} className="mono">
+                          #{r.seq}
+                        </Link>
+                      ) : null}
+                      {r.name && <span className="mono coord-row-name">{r.name}</span>}
+                      <span className={`coord-row-status tone-${r.tone}`} data-testid="coordinator-child-status">
+                        {r.status}
+                      </span>
+                    </span>
+                    {r.dep && (
+                      <span className="coord-row-dep mono muted" data-testid="coordinator-child-dep">
+                        {r.dep}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ol>
@@ -196,16 +211,16 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
           </div>
 
           <dl className="coord-stats small" data-testid="coordinator-stats">
-            <dt>children</dt>
+            <dt>PRs created</dt>
             <dd data-testid="coordinator-children-done">
-              {counts.done} / {counts.total} done
+              {counts.done} / {counts.total}
             </dd>
             <dt>running</dt>
             <dd data-testid="coordinator-children-running">{plural(counts.running, 'session')}</dd>
             {counts.waiting + counts.ended > 0 && (
               <>
                 <dt>other</dt>
-                <dd>{[counts.waiting > 0 ? `${counts.waiting} not started` : '', counts.ended > 0 ? `${counts.ended} ended without PR` : ''].filter(Boolean).join(', ')}</dd>
+                <dd>{[counts.waiting > 0 ? `${counts.waiting} waiting to start` : '', counts.ended > 0 ? `${counts.ended} ended without PR` : ''].filter(Boolean).join(', ')}</dd>
               </>
             )}
             {c.tokensUsed !== undefined && (
@@ -216,36 +231,12 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
             )}
           </dl>
 
-          {c.children.length === 0 ? (
-            <p className="muted small" data-testid="coordinator-no-children">
-              No session yet.
-            </p>
-          ) : (
-            <ul className="coord-children small" data-testid="coordinator-children">
-              {c.children.map((k) => {
-                const dep = childDepLabel(k);
-                return (
-                  <li key={k.taskId} data-testid="coordinator-child" data-task-id={k.taskId} data-state={k.state}>
-                    <Link to={`/tasks/${k.taskId}`}>#{k.seq}</Link> <span className="muted">{k.state.toLowerCase().replace(/_/g, ' ')}</span>
-                    {dep && (
-                      <span className="badge tone-wait" data-testid="coordinator-child-dep">
-                        {dep}
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
           {needsYou > 0 && (
             <div className="coord-section coord-needs" data-testid="coordinator-needs-you">
-              <span className="coord-heading coord-heading-wait">◇ Needs you · {needsYou}</span>
-              <ul className="coord-proposals" data-testid="coordinator-proposals">
-                {c.openProposals.map((p) => (
-                  <ProposalCard key={p.id} p={p} known={known} onDecided={onDecided} />
-                ))}
-              </ul>
+              {/* B-104: the proposals are decided in the "Needs you" queue at the top of the board, not here as well. */}
+              <span className="coord-heading coord-heading-wait">
+                ◇ {plural(needsYou, 'proposal')} {needsYou === 1 ? 'waits' : 'wait'} in Needs you ↑
+              </span>
             </div>
           )}
 

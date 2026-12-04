@@ -28,6 +28,23 @@ export interface BoardSession {
    * once the coordinator ended (`signed_off` after an Epic sign-off, else `ended`); absent while it runs.
    */
   epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
+  /** B-104: the plan text while the session waits for its plan approval (absent from an older server). */
+  plan?: string;
+}
+
+/** B-104: a session that ended and is still shown (server `keepsFinished`): a compact card, no steps. */
+export interface BoardFinished {
+  finished: true;
+  taskId: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  state: string;
+  endReason: string | null;
+  flow: string;
+  prUrl: string | null;
+  endedAt: string;
+  epic?: BoardSession['epic'];
 }
 
 export interface BoardEvent {
@@ -61,6 +78,8 @@ export interface BoardLogEntry {
 export interface BoardData {
   slots: Slots;
   sessions: BoardSession[];
+  /** B-104: ended sessions still on the board, by #seq (absent from an older server). */
+  finished?: BoardFinished[];
   events: BoardEvent[];
   locks: BoardLock[];
   harnessLog: BoardLogEntry[];
@@ -90,11 +109,9 @@ export function sessionGroup(s: Pick<BoardSession, 'pendingApproval' | 'queued' 
   return 'running';
 }
 
-const GROUP_ORDER: BoardGroup[] = ['needs', 'running', 'paused', 'queued'];
-
-/** Needs-you first, then running, paused, queued; by #seq inside a group. Input untouched. */
-export function sortSessions<T extends Pick<BoardSession, 'seq' | 'pendingApproval' | 'queued' | 'waitingOn'>>(sessions: readonly T[]): T[] {
-  return [...sessions].sort((a, b) => GROUP_ORDER.indexOf(sessionGroup(a)) - GROUP_ORDER.indexOf(sessionGroup(b)) || a.seq - b.seq);
+/** B-103: sessions by #seq (creation = split order), whatever their state: a card keeps its place while the session runs. Input untouched. */
+export function sortSessions<T extends Pick<BoardSession, 'seq'>>(sessions: readonly T[]): T[] {
+  return [...sessions].sort((a, b) => a.seq - b.seq);
 }
 
 export interface SessionLabel {
@@ -367,6 +384,12 @@ export function childCounts(children: readonly Pick<BoardCoordinatorChild, 'stat
  * "#17 pow · on top of #12". A part without a session (gone) shows its key only; dependencies name sessions when known.
  */
 export function splitLines(parts: readonly BoardSplitPart[]): string[] {
+  const notes = splitNotes(parts);
+  return parts.map((p, i) => `${p.seq !== null ? `#${p.seq} ` : ''}${p.key}${notes[i] ? ` · ${notes[i]}` : ''}`);
+}
+
+/** The dependencies of each split part as approved, one string per part: "on top of #12 · after #14", '' when none. */
+export function splitNotes(parts: readonly BoardSplitPart[]): string[] {
   // D-163: two splits may both have a part `api`; a reference resolves within its own proposal only.
   const id = (proposalId: number | undefined, key: string) => `${proposalId ?? ''}\u0000${key}`;
   const seqOf = new Map(parts.filter((p) => p.seq !== null).map((p) => [id(p.proposalId, p.key), p.seq as number]));
@@ -375,8 +398,7 @@ export function splitLines(parts: readonly BoardSplitPart[]): string[] {
       const seq = seqOf.get(id(p.proposalId, key));
       return seq !== undefined ? `#${seq}` : key;
     };
-    const notes = [...(p.stackOn ? [`on top of ${ref(p.stackOn)}`] : []), ...(p.after.length ? [`after ${p.after.map(ref).join(', ')}`] : [])];
-    return `${p.seq !== null ? `#${p.seq} ` : ''}${p.key}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
+    return [...(p.stackOn ? [`on top of ${ref(p.stackOn)}`] : []), ...(p.after.length ? [`after ${p.after.map(ref).join(', ')}`] : [])].join(' · ');
   });
 }
 
@@ -437,6 +459,72 @@ export function coordinatorAtCap(c: Pick<BoardCoordinator, 'state'> & Partial<Pi
 /** Dependency label of a child session: "after #3", "stacked on #3, after #5" or ''. */
 export function childDepLabel(c: Pick<BoardCoordinatorChild, 'waitingOn'>): string {
   return c.waitingOn.map((w) => (w.kind === 'stack' ? `stacked on #${w.seq}` : `after #${w.seq}`)).join(', ');
+}
+
+/* ---- B-103: one status vocabulary for a session, wherever the board names it ---- */
+
+export type StatusTone = 'ok' | 'run' | 'wait' | 'bad' | 'idle';
+
+/**
+ * The status of a child session in the board's words (the same words as the session cards, lib/boardFlow.ts `sessionStatus`):
+ * "PR created", "failed", "stopped", "needs you", "waiting for #3, #5" (not started, held by a dependency), "queued"
+ * (not started, waits for a slot), else "running".
+ */
+export function childStatus(k: Pick<BoardCoordinatorChild, 'state' | 'waitingOn'>): { text: string; tone: StatusTone } {
+  if (k.state === 'PR_CREATED') return { text: 'PR created', tone: 'ok' };
+  if (k.state === 'FAILED') return { text: 'failed', tone: 'bad' };
+  if (k.state === 'STOPPED') return { text: 'stopped', tone: 'idle' };
+  if (k.state === 'AWAITING_PLAN_APPROVAL' || k.state === 'AWAITING_PR_APPROVAL') return { text: 'needs you', tone: 'wait' };
+  if (k.waitingOn.length > 0) return { text: `waiting for ${k.waitingOn.map((w) => `#${w.seq}`).join(', ')}`, tone: 'wait' };
+  if (k.state === 'CREATED') return { text: 'queued', tone: 'idle' };
+  return { text: 'running', tone: 'run' };
+}
+
+export interface EpicSessionRow {
+  key: string;
+  taskId: string | null;
+  seq: number | null;
+  /** Key of the split part the session came from ("cart"); '' for a session added outside a split. */
+  name: string;
+  status: string;
+  tone: StatusTone;
+  /** Raw task state ('' for a part without a session). */
+  state: string;
+  /** Dependencies as approved in the split ("on top of #12"), else the live ones ("stacked on #12"). */
+  dep: string;
+}
+
+/**
+ * B-103: the sessions of an epic as ONE list for the coordinator card (it replaces the split list and the child list, which
+ * said the same thing twice): the children by #seq with the name of their split part, their status and their dependency,
+ * then the split parts that have no session.
+ */
+/**
+ * B-103: the dependency line under a status. Dropped when the status already says it ("waiting for #3" over "after #3");
+ * kept when it adds something ("on top of #3", or the session no longer waits).
+ */
+export function depNote(status: string, dep: string): string {
+  if (!status.startsWith('waiting for ')) return dep;
+  const refs = dep.split(', ').map((d) => (d.startsWith('after ') ? d.slice('after '.length) : null));
+  return refs.every((r) => r !== null) && refs.join(', ') === status.slice('waiting for '.length) ? '' : dep;
+}
+
+export function epicSessionRows(c: Pick<BoardCoordinator, 'children'> & { split?: readonly BoardSplitPart[] }): EpicSessionRow[] {
+  const parts = c.split ?? [];
+  const notes = splitNotes(parts);
+  const used = new Set<number>();
+  const rows: EpicSessionRow[] = [...c.children]
+    .sort((a, b) => a.seq - b.seq)
+    .map((k) => {
+      const i = parts.findIndex((p) => p.taskId === k.taskId);
+      if (i >= 0) used.add(i);
+      const st = childStatus(k);
+      return { key: k.taskId, taskId: k.taskId, seq: k.seq, name: i >= 0 ? parts[i]!.key : '', status: st.text, tone: st.tone, state: k.state, dep: depNote(st.text, (i >= 0 ? notes[i] : '') || childDepLabel(k)) };
+    });
+  parts.forEach((p, i) => {
+    if (!used.has(i)) rows.push({ key: `part:${p.proposalId ?? ''}:${p.key}`, taskId: null, seq: p.seq, name: p.key, status: 'no session', tone: 'idle', state: '', dep: notes[i]! });
+  });
+  return rows;
 }
 
 const PROPOSAL_TITLES: Record<string, string> = { split: 'Split into sessions', depends_on: 'Add dependency', stack: 'Stack sessions', brief: 'Brief', handoff: 'Handoff' };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
+import { answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
 
 describe('asking the agent at an approval (B-102)', () => {
   it('explains a refused or failed question by its code', () => {
@@ -48,5 +48,18 @@ describe('asking the agent at an approval (B-102)', () => {
     expect(askHint('proposal')).toContain('proposal stays open');
     expect(askPlaceholder('proposal')).toContain('coordinator answers');
     expect(describeAskError(new ApiError('x', 409, { error: 'x', code: 'coordinator_busy' }))).toMatch(/middle of a turn/);
+  });
+  it('an answer shows **bold** and `code`; anything else stays as written', () => {
+    expect(answerParts('- **API:** split `store` and `route`.')).toEqual([
+      { text: '- ' },
+      { text: 'API:', style: 'bold' },
+      { text: ' split ' },
+      { text: 'store', style: 'code' },
+      { text: ' and ' },
+      { text: 'route', style: 'code' },
+      { text: '.' },
+    ]);
+    expect(answerParts('2 ** 3 and an open ` mark')).toEqual([{ text: '2 ** 3 and an open ` mark' }]);
+    expect(answerParts('')).toEqual([]);
   });
 });

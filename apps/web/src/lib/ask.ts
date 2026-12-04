@@ -71,3 +71,23 @@ export const askHint = (kind: AskKind): string =>
 export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
 /** "Ask the coordinator" / "Ask the coordinator · 2". */
 export const askCoordinatorLabel = (count: number): string => (count > 0 ? `Ask the coordinator · ${count}` : 'Ask the coordinator');
+
+/** A piece of an answer: plain text, `**bold**` or `` `code` `` (agents answer in light Markdown; the rest is shown as written). */
+export interface AnswerPart {
+  text: string;
+  style?: 'bold' | 'code';
+}
+
+/** Split an answer into plain, bold and code pieces. Unclosed markers stay as plain text. */
+export function answerParts(text: string): AnswerPart[] {
+  const out: AnswerPart[] = [];
+  const re = /`([^`\n]+)`|\*\*([^*\n]+?)\*\*/g;
+  let last = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index > last) out.push({ text: text.slice(last, m.index) });
+    out.push(m[1] !== undefined ? { text: m[1], style: 'code' } : { text: m[2]!, style: 'bold' });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}

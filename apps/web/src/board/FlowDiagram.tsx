@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { BoardData, BoardSession } from '../lib/board';
 import { dispatchText, isWorking, latestProposal, signoffLines } from '../lib/boardFlow';
-import { sessionNow, type BoardEpic, type SessionGroup } from '../lib/boardLayout';
+import { sessionNow, type BoardEpic } from '../lib/boardLayout';
+import type { BoardGroup } from '../lib/boardNeeds';
 import { hasJevCalls, type BoardPanelsData } from '../lib/boardPanels';
 import { flowWires, travelSeconds, type Box, type FlowWires, type MotionPath } from '../lib/boardWires';
 import { DecisionInbox } from './DecisionInbox';
@@ -117,14 +118,12 @@ export function FlowDiagram({
   groups,
   selectedId,
   onSelect,
-  onDecided,
 }: {
   b: BoardData & BoardPanelsData;
   epics: BoardEpic[];
-  groups: SessionGroup<BoardSession>[];
+  groups: BoardGroup[];
   selectedId: string | null;
   onSelect: (taskId: string) => void;
-  onDecided: () => void;
 }) {
   const coordinators = b.coordinators ?? [];
   const proposal = latestProposal(coordinators);
@@ -153,7 +152,7 @@ export function FlowDiagram({
             <p className="flow-box-sub muted small">from: session state summaries (no transcripts)</p>
           </section>
         )}
-        <DecisionInbox events={b.events} sessions={b.sessions} coordinators={coordinators} locks={b.locks} onDecided={onDecided} />
+        <DecisionInbox events={b.events} coordinators={coordinators} locks={b.locks} />
       </div>
       <div className="flow-row flow-pair">
         <OrchestratorPanel stats={b.stats} />

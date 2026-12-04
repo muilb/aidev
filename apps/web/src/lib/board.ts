@@ -28,6 +28,23 @@ export interface BoardSession {
    * once the coordinator ended (`signed_off` after an Epic sign-off, else `ended`); absent while it runs.
    */
   epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
+  /** B-104: the plan text while the session waits for its plan approval (absent from an older server). */
+  plan?: string;
+}
+
+/** B-104: a session that ended and is still shown (server `keepsFinished`): a compact card, no steps. */
+export interface BoardFinished {
+  finished: true;
+  taskId: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  state: string;
+  endReason: string | null;
+  flow: string;
+  prUrl: string | null;
+  endedAt: string;
+  epic?: BoardSession['epic'];
 }
 
 export interface BoardEvent {
@@ -61,6 +78,8 @@ export interface BoardLogEntry {
 export interface BoardData {
   slots: Slots;
   sessions: BoardSession[];
+  /** B-104: ended sessions still on the board, by #seq (absent from an older server). */
+  finished?: BoardFinished[];
   events: BoardEvent[];
   locks: BoardLock[];
   harnessLog: BoardLogEntry[];

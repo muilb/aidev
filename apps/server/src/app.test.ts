@@ -1050,6 +1050,10 @@ describe('server (fake mode)', () => {
     expect(board.sessions).toHaveLength(2);
     expect(board.sessions.map((s: { taskId: string }) => s.taskId)).toEqual(ids);
     expect(board.sessions[0]).toMatchObject({ projectId, description: 'first', flow: 'standard', currentStep: 'approval', pendingApproval: 'plan', queued: false });
+    // B-104: the plan waiting for approval comes with the session; nothing has ended yet
+    expect(typeof board.sessions[0].plan).toBe('string');
+    expect(board.sessions[0].plan.length).toBeGreaterThan(0);
+    expect(board.finished).toEqual([]);
     expect(board.sessions[0].steps.map((s: { key: string }) => s.key)).toEqual(['plan', 'approval', 'implement', 'gates', 'review', 'pr']);
     expect(board.sessions[0].agents).toMatchObject({ implementer: { provider: 'claude' }, reviewer: { provider: expect.any(String) } });
     expect(board.locks).toEqual([]);
@@ -1068,6 +1072,11 @@ describe('server (fake mode)', () => {
 
     for (const id of ids) await post(`/api/tasks/${id}/stop`);
     await until(async () => (await getJson(`/api/board?projectId=${projectId}`)).sessions.length === 0);
+    // B-104: the stopped sessions stay on the board as finished ones (no epic: for 24 hours), by #seq
+    const after = await getJson(`/api/board?projectId=${projectId}`);
+    expect(after.finished.map((f: { taskId: string }) => f.taskId)).toEqual(ids);
+    expect(after.finished[0]).toMatchObject({ finished: true, projectId, description: 'first', state: 'STOPPED', flow: 'standard', prUrl: null });
+    expect(after.finished[0].epic).toBeUndefined();
   });
 
   describe('B-033: skills CRUD', () => {

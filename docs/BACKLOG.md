@@ -142,6 +142,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-101 | Live board: đường nối SVG đo theo vị trí thẻ, hiệu ứng chuyển động, agent trong thẻ | M10 | M | B-100 | done |
 | B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent) | chưa xếp | L | B-021, B-064a | todo |
 | B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
+| B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
 
 ## 4. Chi tiết từng item
 
@@ -810,6 +811,18 @@ Chỉ đổi web (`apps/web`), không đổi server / core. Đợt 2 (giữ sess
 - **URL:** session đang chọn nằm ở `/board?s=<seq>` (tải lại / gửi link giữ nguyên lựa chọn; session rời bảng thì bỏ tham số).
 - **Soát bằng mắt (fake mode, epic 3 session con + 1 session lẻ):** sửa thêm sau khi xem ảnh: cột swimlane hẹp lại để 11 bước vừa bề ngang (cột cuối trước đó bị cắt), tên bước dài xuống dòng thay vì bị cắt; bỏ dòng thứ hai khi nó lặp lại tên cột (ô agent chưa chạy, gate trùng tên bước); `running · implement` thay cho `running · implement · implementer`; bỏ dòng `after #3` khi trạng thái đã ghi `waiting for #3` (`depNote`); trên điện thoại cột agent hẹp lại, bảng cuộn ngang.
 - **Kiểm chứng:** `tsc --noEmit`, vitest web 349 test, `vite build`; ảnh `docs/evidence/` W1 (chờ duyệt), W2 (đang chạy, review fail vòng 1), W3 (swimlane trên điện thoại). Ảnh V1–V4 là giao diện trước B-103.
+
+### B-104 — Live board đợt 2: quyết định tại chỗ, thấy đủ tiến độ (2026-12-04)
+
+Đổi server (`/api/board`) và web. D-170. Đợt 3 (cột Harness, chuyển sơ đồ luồng sang trang Harness, phím tắt) chưa làm; hỏi–đáp với agent là B-102.
+
+- **Session đã xong ở lại bảng (server):** `/api/board` thêm `finished` (PR_CREATED / FAILED / STOPPED, không có step / audit). Quy tắc `keepsFinished`: con của epic đang chạy thì ở lại; epic đã sign-off thì rời bảng ngay; còn lại (không epic, hoặc epic kết thúc mà không sign-off) ở lại 24 giờ kể từ lúc kết thúc. Tối đa 40 session (mới nhất). Session được resume thì quay lại `sessions`.
+- **Hàng chờ "Needs you" (web, `board/NeedsQueue.tsx`):** một khối ở đầu trang gom mọi thứ chờ quyết định: duyệt plan, duyệt PR, đề xuất của coordinator, harness event (overlap, handoff). Duyệt plan / PR ngay tại chỗ: nút chính ghi rõ việc ("Approve plan", "Approve PR"), "View plan" mở plan ra xem (không quyết định gì), "Reject…" mở ô nhận xét (plan: bắt buộc, agent lập plan lại; PR: tùy chọn, session dừng). Bấm tiêu đề thì chọn session đó trên bảng. Hiện 4 mục, còn lại sau "Show n more". `/api/board` gửi kèm `plan` cho session đang chờ duyệt plan.
+- **Mỗi quyết định chỉ có một chỗ:** thẻ coordinator và Decision inbox không còn nút duyệt, chỉ còn một dòng đếm trỏ về "Needs you" (trang session của coordinator vẫn có nút như cũ).
+- **Tóm tắt epic:** tiêu đề mỗi nhóm có dòng tiến độ, ví dụ `1 / 3 PRs created · 1 running · 1 needs you · 1 failed` (`groupSummary`). Session đã xong hiện thành dòng gọn dưới các thẻ (link sang session, link PR); quá 3 dòng và nhóm còn thẻ đang chạy thì gập lại ("n finished").
+- **Chọn epic:** khi có từ hai nhóm, hàng chip `Show: Epic #3 · Other` cho chọn nhóm muốn xem; không chọn = hiện tất cả; lựa chọn nằm trên URL (`?e=3,other`), link cũ không khớp nhóm nào thì hiện tất cả. Thẻ coordinator lọc theo; "Needs you" không bao giờ bị lọc. Chọn một session từ "Needs you" thuộc nhóm đang ẩn thì bỏ lọc.
+- **Giới hạn đã biết:** epic chưa có session nào trên bảng thì chưa có chip (chỉ có thẻ coordinator); xem diff của PR vẫn phải mở trang session.
+- **Kiểm chứng:** `pnpm test` (web 361, core 846, server 261), build; chạy fake mode với 2 epic + 2 session lẻ, bấm thật View plan / Reject… / chip / Approve PR. Ảnh `docs/evidence/` X1, X2.
 
 ## 5. Làm tiếp theo
 

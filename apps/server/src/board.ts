@@ -33,6 +33,41 @@ export interface BoardSession {
    * coordinator has ended (it left `coordinators`): `signed_off` after an Epic sign-off (`epic_signed_off` audited), else `ended`.
    */
   epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
+  /** B-104: the plan text while the session waits for its plan approval (shown in "Needs you" without opening the session). */
+  plan?: string;
+}
+
+/** B-104 (D-170): a session that ended and is still shown on the board (`finishedOnBoard`). No steps, no audit: a compact card. */
+export interface BoardFinishedSession {
+  finished: true;
+  taskId: string;
+  seq: number;
+  projectId: string;
+  description: string;
+  /** PR_CREATED, FAILED or STOPPED. */
+  state: string;
+  endReason: string | null;
+  flow: string;
+  prUrl: string | null;
+  /** When it reached that state (`updatedAt`). */
+  endedAt: string;
+  epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
+}
+
+/** B-104: a finished session of no running epic stays this long; at most `FINISHED_LIMIT` are sent (newest first). */
+export const FINISHED_KEEP_HOURS = 24;
+export const FINISHED_LIMIT = 40;
+
+/**
+ * B-104 (D-170): does an ended session stay on the board? While its epic runs: yes, so the epic shows its whole progress.
+ * Once the epic was signed off: no (the user said the epic is done). Otherwise (no epic, or an epic that ended without a
+ * sign-off): for `FINISHED_KEEP_HOURS` after it ended.
+ */
+export function keepsFinished(endedAt: string, epic: { running: boolean; signedOff: boolean } | null, now: Date): boolean {
+  if (epic?.running) return true;
+  if (epic?.signedOff) return false;
+  const t = Date.parse(endedAt);
+  return Number.isFinite(t) && now.getTime() - t <= FINISHED_KEEP_HOURS * 3_600_000;
 }
 
 export interface BoardFlowStep {
@@ -206,6 +241,8 @@ export function splitPartsOf(proposals: readonly Pick<Proposal, 'id' | 'kind' | 
 export interface Board {
   slots: ReturnType<AppContext['orchestrator']['slots']>;
   sessions: BoardSession[];
+  /** B-104: ended sessions still worth showing (`keepsFinished`), by #seq. */
+  finished: BoardFinishedSession[];
   events: BoardEvent[];
   locks: BoardLock[];
   harnessLog: BoardLogEntry[];
@@ -242,11 +279,11 @@ async function flowStepsOf(ctx: AppContext, t: Task, cache: Map<string, Promise<
 
 const agentOf = (a: EffectiveAgent) => ({ provider: a.provider, model: a.model });
 
-export async function buildBoard(ctx: AppContext, projectId: string | undefined, toView: (t: Task) => Promise<TaskView>): Promise<Board> {
+export async function buildBoard(ctx: AppContext, projectId: string | undefined, toView: (t: Task) => Promise<TaskView>, now: Date = new Date()): Promise<Board> {
   const { orchestrator, tasks } = ctx;
   const active = new Set([...orchestrator.runningTaskIds(), ...orchestrator.pendingApprovals().map((a) => a.taskId), ...orchestrator.queuedTaskIds()]);
-  const rows = tasks
-    .list({ projectId })
+  const all = tasks.list({ projectId });
+  const rows = all
     .filter((t) => active.has(t.id) && t.kind !== 'coordinator')
     .sort((a, b) => a.seq - b.seq);
   const sessions: BoardSession[] = [];
@@ -286,6 +323,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
         .slice(-SWIM_EVENT_LIMIT),
     };
     if (v.pendingApproval) s.pendingApproval = v.pendingApproval;
+    if (v.pendingApproval === 'plan' && v.plan) s.plan = v.plan;
     const w = (v as unknown as { waitingOn?: unknown }).waitingOn;
     if (w !== undefined) s.waitingOn = w;
     const epicId = epicTaskIdOf(t, (id) => tasks.get(id));
@@ -296,6 +334,23 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
     }
     sessions.push(s);
   }
+
+  // B-104: ended sessions that stay on the board (not the ones still active: a resumed task is active again).
+  const finished: BoardFinishedSession[] = all
+    .filter((t) => t.kind !== 'coordinator' && isTerminalState(t.state) && !active.has(t.id))
+    .flatMap((t) => {
+      const epicId = epicTaskIdOf(t, (id) => tasks.get(id));
+      const epic = epicId ? tasks.get(epicId) : undefined;
+      const running = epic ? !isTerminalState(epic.state) : false;
+      const ended = epic && !running ? epicEnd(epic.id) : undefined;
+      if (!keepsFinished(t.updatedAt, epic ? { running, signedOff: ended === 'signed_off' } : null, now)) return [];
+      const f: BoardFinishedSession = { finished: true, taskId: t.id, seq: t.seq, projectId: t.projectId, description: t.description, state: t.state, endReason: t.endReason ?? null, flow: t.flowDef ? 'override' : (t.flow ?? 'standard'), prUrl: t.prUrl ?? null, endedAt: t.updatedAt };
+      if (epic) f.epic = { taskId: epic.id, seq: epic.seq, description: epic.description, ...(ended ? { ended } : {}) };
+      return [f];
+    })
+    .sort((a, b) => (a.endedAt < b.endedAt ? 1 : a.endedAt > b.endedAt ? -1 : b.seq - a.seq))
+    .slice(0, FINISHED_LIMIT)
+    .sort((a, b) => a.seq - b.seq);
 
   const events: BoardEvent[] = (ctx.deps.crossEvents?.list({ status: 'open' }) ?? [])
     .filter((e) => !projectId || tasks.get(e.taskIds[0] ?? '')?.projectId === projectId)
@@ -308,7 +363,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
 
   const harnessLog = buildHarnessLog(ctx, projectId);
 
-  return { slots: orchestrator.slots(), sessions, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId), stats: buildBoardStats(ctx, projectId), handoffs: buildHandoffs(ctx, projectId) };
+  return { slots: orchestrator.slots(), sessions, finished, events, locks, harnessLog, coordinators: buildCoordinators(ctx, projectId), stats: buildBoardStats(ctx, projectId), handoffs: buildHandoffs(ctx, projectId) };
 }
 
 type LogRow = { id: number; task_id: string | null; ts: string; actor: string; type: string; payload: string };

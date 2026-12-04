@@ -19,7 +19,7 @@ import {
   type DecideAction,
   type DecideFailure,
 } from '../lib/board';
-import { autoRulesText, pendingCount, proposalCount, proposalsLine } from '../lib/boardPanels';
+import { autoRulesText, eventsLine, pendingCount, proposalCount, proposalsLine } from '../lib/boardPanels';
 
 export function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions: BoardSession[]; onDecided: () => void }) {
   const [first, setFirst] = useState('');
@@ -94,8 +94,8 @@ export function EventCard({ e, sessions, onDecided }: { e: BoardEvent; sessions:
   );
 }
 
-/** B-087: the right-hand Decision inbox: pending count, open cross events (HARNESS DETECTED), the coordinator proposals count (COORDINATOR) and the auto-rules line (HARNESS RULE). */
-export function DecisionInbox({ events, sessions, coordinators, locks, onDecided }: { events: BoardEvent[]; sessions: BoardSession[]; coordinators: BoardCoordinator[]; locks: BoardLock[]; onDecided: () => void }) {
+/** B-087: the right-hand Decision inbox: pending count, the open cross events count (HARNESS DETECTED), the coordinator proposals count (COORDINATOR) and the auto-rules line (HARNESS RULE). B-104: counts only; the decisions are taken in board/NeedsQueue.tsx. */
+export function DecisionInbox({ events, coordinators, locks }: { events: BoardEvent[]; coordinators: BoardCoordinator[]; locks: BoardLock[] }) {
   const proposals = proposalCount(coordinators);
   const pending = pendingCount(events, coordinators);
   return (
@@ -109,11 +109,10 @@ export function DecisionInbox({ events, sessions, coordinators, locks, onDecided
           No harness event needs a decision.
         </p>
       ) : (
-        <ul className="board-events" data-testid="board-events">
-          {events.map((e) => (
-            <EventCard key={e.id} e={e} sessions={sessions} onDecided={onDecided} />
-          ))}
-        </ul>
+        // B-104: the events are decided in the "Needs you" queue at the top of the board.
+        <p className="inbox-line" data-testid="inbox-events">
+          <span className="chip">{sourceLabel('harness_detected')}</span> {eventsLine(events.length)}
+        </p>
       )}
       {proposals > 0 && (
         <p className="inbox-line" data-testid="inbox-proposals">

@@ -36,7 +36,10 @@ export const proposalCount = (coordinators: readonly { openProposals: readonly u
 /** "pending n" of the inbox header: open cross events plus open coordinator proposals. */
 export const pendingCount = (events: readonly unknown[], coordinators: readonly { openProposals: readonly unknown[] }[] | undefined): number => events.length + proposalCount(coordinators);
 
-export const proposalsLine = (n: number): string => `${n} coordinator proposal${n === 1 ? '' : 's'} — see epic card`;
+export const proposalsLine = (n: number): string => `${n} coordinator proposal${n === 1 ? '' : 's'} — decide in Needs you`;
+
+/** B-104: the cross events moved to the "Needs you" queue; the inbox keeps one line. */
+export const eventsLine = (n: number): string => `${n} harness event${n === 1 ? '' : 's'} — decide in Needs you`;
 
 /** Live counters of the gate locks, for the "auto-rules" line. */
 export function lockSummary(locks: readonly { held: boolean; waiting: number }[]): { held: number; waiting: number } {

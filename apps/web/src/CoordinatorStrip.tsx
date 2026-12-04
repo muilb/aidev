@@ -17,7 +17,6 @@ import {
   type BoardCoordinator,
   type BoardProposal,
 } from './lib/board';
-import { coordinatorKnown } from './lib/boardFlow';
 import { coordinatorNow } from './lib/coordinator';
 import { formatTokens, plural } from './lib/format';
 import { sessionTitle } from './lib/sessions';
@@ -25,7 +24,7 @@ import { sessionTitle } from './lib/sessions';
 /* B-064b / B-086 / B-100: the coordinator card, in the left column of the Live board (one block per epic, stacked).
    Logic lives in lib/board.ts, lib/boardFlow.ts and lib/coordinator.ts. */
 
-function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; onDecided: () => void }) {
+export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; onDecided: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
@@ -151,7 +150,6 @@ function EpicSignoff({ c, onDone }: { c: BoardCoordinator; onDone: () => void })
 }
 
 function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: () => void }) {
-  const known = coordinatorKnown(c);
   const counts = childCounts(c.children);
   const rows = epicSessionRows(c);
   const needsYou = c.openProposals.length;
@@ -235,12 +233,10 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
 
           {needsYou > 0 && (
             <div className="coord-section coord-needs" data-testid="coordinator-needs-you">
-              <span className="coord-heading coord-heading-wait">◇ Needs you · {needsYou}</span>
-              <ul className="coord-proposals" data-testid="coordinator-proposals">
-                {c.openProposals.map((p) => (
-                  <ProposalCard key={p.id} p={p} known={known} onDecided={onDecided} />
-                ))}
-              </ul>
+              {/* B-104: the proposals are decided in the "Needs you" queue at the top of the board, not here as well. */}
+              <span className="coord-heading coord-heading-wait">
+                ◇ {plural(needsYou, 'proposal')} {needsYou === 1 ? 'waits' : 'wait'} in Needs you ↑
+              </span>
             </div>
           )}
 

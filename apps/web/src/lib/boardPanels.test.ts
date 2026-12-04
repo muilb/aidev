@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoRulesText, confidenceText, findingsText, handoffRoute, handoffTone, hasJevCalls, lockSummary, pendingCount, proposalCount, proposalsLine } from './boardPanels';
+import { autoRulesText, confidenceText, findingsText, handoffRoute, handoffTone, hasJevCalls, lockSummary, eventsLine, pendingCount, proposalCount, proposalsLine } from './boardPanels';
 
 describe('decision inbox helpers (B-087)', () => {
   const coords = [{ openProposals: [1, 2] }, { openProposals: [3] }];
@@ -10,8 +10,10 @@ describe('decision inbox helpers (B-087)', () => {
     expect(pendingCount([], undefined)).toBe(0);
   });
   it('phrases the coordinator line and auto-rules', () => {
-    expect(proposalsLine(1)).toBe('1 coordinator proposal — see epic card');
-    expect(proposalsLine(3)).toBe('3 coordinator proposals — see epic card');
+    expect(proposalsLine(1)).toBe('1 coordinator proposal — decide in Needs you');
+    expect(proposalsLine(3)).toBe('3 coordinator proposals — decide in Needs you');
+    expect(eventsLine(1)).toBe('1 harness event — decide in Needs you');
+    expect(eventsLine(2)).toBe('2 harness events — decide in Needs you');
     expect(lockSummary([{ held: true, waiting: 2 }, { held: false, waiting: 1 }])).toEqual({ held: 1, waiting: 3 });
     expect(autoRulesText([])).toContain('0 held, 0 waiting');
   });

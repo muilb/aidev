@@ -62,6 +62,12 @@ export interface SessionStatus {
  * "needs you · approve the plan", "waiting for #3, #5" (held by a dependency, started or not), "queued · no free slot",
  * "running · Implement · implementer" (the step and who works on it), "starting".
  */
+/** "implement · implementer" says the same thing twice: the agent is dropped when its name starts with the step's. */
+function shortNow(part: string): string {
+  const [label, row] = part.split(' · ');
+  return row && label && row.toLowerCase().startsWith(label.toLowerCase()) ? label : part;
+}
+
 export function sessionStatus(s: Selectable): SessionStatus {
   const g = sessionGroup(s);
   if (g === 'needs') return { key: 'needs', text: `needs you · approve the ${s.pendingApproval === 'pr' ? 'PR' : 'plan'}`, tone: 'wait' };
@@ -70,7 +76,7 @@ export function sessionStatus(s: Selectable): SessionStatus {
   if (g === 'queued') return { key: 'queued', text: 'queued · no free slot', tone: 'idle' };
   const now = sessionNow(s);
   if (now.kind === 'needs-you') return { key: 'needs', text: now.text.replace(/^needs you: /, 'needs you · '), tone: 'wait' };
-  return { key: 'running', text: now.kind === 'idle' ? now.text : `running · ${now.text}`, tone: 'run' };
+  return { key: 'running', text: now.kind === 'idle' ? now.text : `running · ${now.text.split(', ').map(shortNow).join(', ')}`, tone: 'run' };
 }
 
 /* ---- B-101: motion of a card ---- */

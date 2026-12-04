@@ -209,7 +209,8 @@ describe('cellLabel / cellNote (B-103: a cell in words)', () => {
   });
   it('second line: gates of a gate step, what an approval asks or how it ended, the provider of an agent step', () => {
     expect(cellNote(step('g1'), { status: 'pending' })).toBe('quick, integrity');
-    expect(cellNote({ kind: 'gate', stage: 'g1' }, { status: 'done' })).toBe('g1');
+    expect(cellNote({ kind: 'gate', stage: 'g1' }, { status: 'done' })).toBe('');
+    expect(cellNote({ id: 'verdict', kind: 'gate', gates: ['verdict'] }, { status: 'pending' })).toBe('');
     expect(cellNote(step('approve-plan'), { status: 'needs-you' })).toBe('approve the plan');
     expect(cellNote(step('approve-pr'), { status: 'pending' })).toBe('approve the PR');
     expect(cellNote(step('approve-pr'), { status: 'done' })).toBe('PR approved');
@@ -218,7 +219,7 @@ describe('cellLabel / cellNote (B-103: a cell in words)', () => {
     expect(cellNote(step('pr'), { status: 'pending' })).toBe('open the PR');
     expect(cellNote(step('pr'), { status: 'done' })).toBe('PR opened');
     expect(cellNote(step('implement'), { status: 'running', detail: 'claude' })).toBe('claude');
-    expect(cellNote(step('implement'), { status: 'pending' })).toBe('implement');
+    expect(cellNote(step('implement'), { status: 'pending' })).toBe('');
     expect(cellNote(step('implement'), { status: 'none' })).toBe('');
   });
 });

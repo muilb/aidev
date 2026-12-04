@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { currentStepOf, sessionGroup, stepLabel, type BoardSession } from '../lib/board';
+import { currentStepOf, depNote, sessionGroup, stepLabel, type BoardSession } from '../lib/board';
 import { isLive, sessionStatus } from '../lib/boardFlow';
 import { sessionDeps, sessionNow } from '../lib/boardLayout';
 import { sessionTitle } from '../lib/sessions';
@@ -12,9 +12,9 @@ export function SessionCard({ s, selected, onSelect }: { s: BoardSession; select
   const cur = currentStepOf(s);
   const live = isLive(s);
   const now = sessionNow(s);
-  const deps = sessionDeps(s);
   const group = sessionGroup(s);
   const status = sessionStatus(s);
+  const deps = depNote(status.text, sessionDeps(s));
   const stepsText = s.steps.map((st) => `${stepLabel(st.key)} ${st.status}`).join(', ');
   return (
     <li

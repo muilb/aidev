@@ -91,7 +91,7 @@ describe('compact card status / dispatch strip (B-100)', () => {
     expect(sessionStatus(session({ queued: true }))).toEqual({ key: 'queued', text: 'queued · no free slot', tone: 'idle' });
     expect(sessionStatus(session())).toEqual({ key: 'running', text: 'running · Implement', tone: 'run' });
     const audit = [{ id: 1, type: 'task_state', data: { to: 'IMPLEMENTING', iteration: 1 } }];
-    expect(sessionStatus(session({ flowSteps: [{ id: 'implement', kind: 'implement', title: 'Implement' }], audit })).text).toBe('running · Implement · implementer');
+    expect(sessionStatus(session({ flowSteps: [{ id: 'implement', kind: 'implement', title: 'Implement' }], audit })).text).toBe('running · Implement');
   });
   it('dispatch strip counts started and queued sessions', () => {
     const list = [session(), session({ seq: 2, pendingApproval: 'plan' }), session({ seq: 3, queued: true })];

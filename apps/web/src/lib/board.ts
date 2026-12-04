@@ -480,6 +480,16 @@ export interface EpicSessionRow {
  * said the same thing twice): the children by #seq with the name of their split part, their status and their dependency,
  * then the split parts that have no session.
  */
+/**
+ * B-103: the dependency line under a status. Dropped when the status already says it ("waiting for #3" over "after #3");
+ * kept when it adds something ("on top of #3", or the session no longer waits).
+ */
+export function depNote(status: string, dep: string): string {
+  if (!status.startsWith('waiting for ')) return dep;
+  const refs = dep.split(', ').map((d) => (d.startsWith('after ') ? d.slice('after '.length) : null));
+  return refs.every((r) => r !== null) && refs.join(', ') === status.slice('waiting for '.length) ? '' : dep;
+}
+
 export function epicSessionRows(c: Pick<BoardCoordinator, 'children'> & { split?: readonly BoardSplitPart[] }): EpicSessionRow[] {
   const parts = c.split ?? [];
   const notes = splitNotes(parts);
@@ -490,7 +500,7 @@ export function epicSessionRows(c: Pick<BoardCoordinator, 'children'> & { split?
       const i = parts.findIndex((p) => p.taskId === k.taskId);
       if (i >= 0) used.add(i);
       const st = childStatus(k);
-      return { key: k.taskId, taskId: k.taskId, seq: k.seq, name: i >= 0 ? parts[i]!.key : '', status: st.text, tone: st.tone, state: k.state, dep: (i >= 0 ? notes[i] : '') || childDepLabel(k) };
+      return { key: k.taskId, taskId: k.taskId, seq: k.seq, name: i >= 0 ? parts[i]!.key : '', status: st.text, tone: st.tone, state: k.state, dep: depNote(st.text, (i >= 0 ? notes[i] : '') || childDepLabel(k)) };
     });
   parts.forEach((p, i) => {
     if (!used.has(i)) rows.push({ key: `part:${p.proposalId ?? ''}:${p.key}`, taskId: null, seq: p.seq, name: p.key, status: 'no session', tone: 'idle', state: '', dep: notes[i]! });

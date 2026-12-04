@@ -808,7 +808,8 @@ Chỉ đổi web (`apps/web`), không đổi server / core. Đợt 2 (giữ sess
 - **Bỏ trùng lặp:** thẻ session chỉ còn tiêu đề, flow, thanh bước, một dòng trạng thái, phụ thuộc (bỏ danh sách agent, hàng "now", huy hiệu). Thẻ coordinator gộp danh sách split và danh sách session con thành một (`epicSessionRows`). Khối swimlane bỏ hàng chip bước và cột "Running now" (đầu cột đang chạy được tô, đầu hàng có chấm).
 - **Swimlane:** bảng chiếm hết chiều rộng, cột chia đều; mỗi ô có dòng thứ hai (`cellNote`): tên gate, provider của agent, việc cần duyệt / kết quả duyệt. Thêm hàng `you` cho các bước duyệt (trước nằm ở hàng orchestrator). Ô Jev phân biệt `ANSWERED / FALLBACK / ERROR`.
 - **URL:** session đang chọn nằm ở `/board?s=<seq>` (tải lại / gửi link giữ nguyên lựa chọn; session rời bảng thì bỏ tham số).
-- **Kiểm chứng:** `tsc --noEmit`, vitest web 349 test, `vite build`. Chưa chạy app thật để xem bằng mắt.
+- **Soát bằng mắt (fake mode, epic 3 session con + 1 session lẻ):** sửa thêm sau khi xem ảnh: cột swimlane hẹp lại để 11 bước vừa bề ngang (cột cuối trước đó bị cắt), tên bước dài xuống dòng thay vì bị cắt; bỏ dòng thứ hai khi nó lặp lại tên cột (ô agent chưa chạy, gate trùng tên bước); `running · implement` thay cho `running · implement · implementer`; bỏ dòng `after #3` khi trạng thái đã ghi `waiting for #3` (`depNote`); trên điện thoại cột agent hẹp lại, bảng cuộn ngang.
+- **Kiểm chứng:** `tsc --noEmit`, vitest web 349 test, `vite build`; ảnh `docs/evidence/` W1 (chờ duyệt), W2 (đang chạy, review fail vòng 1), W3 (swimlane trên điện thoại). Ảnh V1–V4 là giao diện trước B-103.
 
 ## 5. Làm tiếp theo
 

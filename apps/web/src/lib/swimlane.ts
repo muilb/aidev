@@ -436,12 +436,13 @@ export function cellLabel(c: Pick<SwimCell, 'status' | 'loops' | 'fallback'>, ro
  * ("quick, integrity"), an approval says what is asked or how it ended, the PR step "open the PR", an agent step the
  * provider that ran it (else the step kind), a Jev cell its calls. '' for an empty cell.
  */
-export function cellNote(step: Pick<SwimStep, 'kind' | 'gates' | 'point' | 'stage'> | undefined, c: Pick<SwimCell, 'status' | 'detail'>): string {
+export function cellNote(step: (Pick<SwimStep, 'kind' | 'gates' | 'point' | 'stage'> & { id?: string }) | undefined, c: Pick<SwimCell, 'status' | 'detail'>): string {
   if (c.status === 'none') return '';
   if (!step) return c.detail ?? '';
   if (step.kind === 'gate') {
     const names = (step.gates ?? []).map((g) => (typeof g === 'string' ? g : g.name));
-    return names.length > 0 ? names.join(', ') : (step.stage ?? 'gate');
+    const text = names.join(', ');
+    return text === step.id ? '' : text; // a gate named like its step: the column head already says it
   }
   if (step.kind === 'approval') {
     const what = step.point === 'pr' ? 'PR' : 'plan';
@@ -451,7 +452,7 @@ export function cellNote(step: Pick<SwimStep, 'kind' | 'gates' | 'point' | 'stag
     return `approve the ${what}`;
   }
   if (step.kind === 'pr') return c.status === 'done' ? 'PR opened' : 'open the PR';
-  return c.detail ?? step.kind;
+  return c.detail ?? '';
 }
 
 export const jevText = (j: JevStats): string =>

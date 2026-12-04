@@ -35,7 +35,7 @@ export function Swimlane({
     <div className="swimlane" data-testid="swimlane" data-task-id={taskId} data-active={String(lane.active)}>
       <div className="swim-scroll">
         {/* fixed layout: every step column gets the same share; below ~92 px a column the block scrolls sideways */}
-        <table className="swim-table" style={{ minWidth: 150 + lane.columns.length * 92 }}>
+        <table className="swim-table" style={{ minWidth: 140 + lane.columns.length * 80 }}>
           <thead>
             <tr>
               <th scope="col" className="swim-corner" />

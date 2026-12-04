@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { childCounts, childStatus, describeSignoffError, epicSessionRows, isChildRunning, signoffConfirmText, signoffStage, splitLines, type BoardCoordinator, type BoardCoordinatorChild } from './board';
+import { childCounts, childStatus, depNote, describeSignoffError, epicSessionRows, isChildRunning, signoffConfirmText, signoffStage, splitLines, type BoardCoordinator, type BoardCoordinatorChild } from './board';
 import { coordinatorNow } from './coordinator';
 
 const child = (seq: number, state: string): BoardCoordinatorChild => ({ taskId: `t${seq}`, seq, state, waitingOn: [] });
@@ -79,10 +79,13 @@ describe('coordinator card (B-086)', () => {
     expect(epicSessionRows({ children, split }).map((r) => [r.seq, r.name, r.status, r.dep])).toEqual([
       [12, 'api', 'PR created', ''],
       [14, 'ui', 'waiting for #12', 'on top of #12'],
-      [15, '', 'waiting for #14', 'after #14'],
+      [15, '', 'waiting for #14', ''],
       [null, 'gone', 'no session', 'after #14'],
     ]);
     expect(epicSessionRows({ children: [] })).toEqual([]);
+    expect(depNote('waiting for #3, #5', 'after #3, after #5')).toBe('');
+    expect(depNote('waiting for #3', 'stacked on #3')).toBe('stacked on #3');
+    expect(depNote('running', 'after #3')).toBe('after #3');
   });
 
   it('hides the sign-off button once a sign-off succeeded (D-163)', () => {

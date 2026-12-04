@@ -83,13 +83,19 @@ export function groupBoard(
   coordinators: readonly Pick<BoardCoordinator, 'taskId' | 'seq' | 'description' | 'children'>[] = [],
 ): BoardGroup[] {
   const all: (BoardSession | BoardFinished)[] = [...sessions, ...finished];
-  return groupSessionsByEpic(all, coordinators).map((g) => {
+  const groups = groupSessionsByEpic(all, coordinators).map((g) => {
     const active = g.sessions.filter((x): x is BoardSession => !('finished' in x));
     const fin = g.sessions.filter((x): x is BoardFinished => 'finished' in x);
     const seq = g.epicTaskId ? (coordinators.find((c) => c.taskId === g.epicTaskId)?.seq ?? g.sessions.find((x) => x.epic?.taskId === g.epicTaskId)?.epic?.seq) : undefined;
     return { ...g, sessions: active, finished: fin, summary: groupSummary(active, fin), pick: seq !== undefined ? String(seq) : 'other', chip: seq !== undefined ? `Epic #${seq}` : 'Other' };
   });
+  // Work that is still going comes first: a group that holds only finished sessions goes below the ones with cards
+  // (stable otherwise: epics by #seq, then "Other sessions").
+  return [...groups.filter((g) => g.sessions.length > 0), ...groups.filter((g) => g.sessions.length === 0)];
 }
+
+/** Finished rows are shown as they are up to this many; more are folded behind "n finished". */
+export const FINISHED_FOLD_OVER = 3;
 
 /* ---- epic picker (?e=20,22,other) ---- */
 

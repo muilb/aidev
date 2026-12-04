@@ -70,6 +70,10 @@ describe('groupBoard (B-104: finished sessions stay under their epic)', () => {
     const g = groupBoard([], [fin({ seq: 21 })], [c]);
     expect(g.map((x) => [x.pick, x.sessions.length, x.finished.length])).toEqual([['20', 0, 1]]);
   });
+  it('groups with running work come first; one that holds only finished sessions goes below', () => {
+    const g = groupBoard([session({ seq: 30 })], [fin({ seq: 21 })], [c]);
+    expect(g.map((x) => x.pick)).toEqual(['other', '20']);
+  });
   it('a finished child of an epic that left the board is grouped by its own epic; no epic at all: one group without a heading', () => {
     const ended = groupBoard([], [fin({ seq: 41, epic: { taskId: 'c40', seq: 40, description: 'Old epic', ended: 'ended' } })]);
     expect(ended.map((x) => [x.title, x.pick])).toEqual([['Epic #40 (ended): Old epic', '40']]);

@@ -73,6 +73,8 @@ const ForkBody = z.object({
 });
 /** ResumeError codes that are the caller's input, not the task's state. */
 const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 'invalid_max_iterations', 'invalid_budget_cap']);
+/** B-102 (D-176): what the agent should change before the pull request. */
+const ChangesBody = z.object({ comment: z.string().trim().min(1, 'say what the agent should change').max(4000) });
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
 /** B-102: one question to the agent at an approval. */
 const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
@@ -381,6 +383,17 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post<{ Params: { id: string } }>('/api/tasks/:id/pr/approve', async (req) => {
     getTask(req.params.id);
     guarded(() => orchestrator.approvePR(req.params.id));
+    return { ok: true };
+  });
+  /**
+   * B-102 (D-176): `POST /api/tasks/:id/pr/request-changes {comment}`: at the PR approval, send the change back to the agent.
+   * One more implement round with `comment`, then gates, review and the PR approval again; the task does not end.
+   * 400 empty / too long comment; 409 when the task is not waiting for the PR approval or the agent is answering a question.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/pr/request-changes', async (req) => {
+    getTask(req.params.id);
+    const { comment } = parseBody(ChangesBody, req.body);
+    guarded(() => orchestrator.requestPRChanges(req.params.id, comment));
     return { ok: true };
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/pr/reject', async (req) => {

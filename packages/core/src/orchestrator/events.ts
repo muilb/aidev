@@ -200,7 +200,7 @@ export type OrchestratorEventBody =
    */
   | { type: 'base_rebase_failed'; taskId: string; from: string; to: string; branch: string; iteration: number; error: string; recovered?: true }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
-  | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
+  | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string; /** D-176: not a rejection: the change goes back to the agent with `comment`. */ changes?: true }
   /** B-102: a question of the user at an approval, and the agent's answer (or why there is none). */
   | { type: 'agent_question'; taskId: string; kind: AskPoint; askId: number; question: string; proposalId?: number }
   | { type: 'agent_answer'; taskId: string; kind: AskPoint; askId: number; answer: string; providerId: string; proposalId?: number }

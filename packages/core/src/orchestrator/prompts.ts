@@ -72,6 +72,8 @@ export function implementPrompt(input: {
   findings: readonly Finding[];
   /** Free-text guidance from the user, given with a resume (B-020); first round after the resume only. */
   note?: string;
+  /** B-102 (D-176): what the user asked to change when they sent the finished change back at the PR approval. */
+  changeRequest?: string;
   /** The flow step's own instructions (`prompt`, B-052). */
   stepPrompt?: string;
   /** `repro` / `fix` step of the `bugfix` flow (B-053); unset = an ordinary `implement` step. */
@@ -93,7 +95,12 @@ export function implementPrompt(input: {
       ? `## Fix these findings (round ${input.iteration})\n${formatFindings(input.findings)}\n\nAddress every finding. Do not weaken, skip or delete tests and do not edit .aidev/**.`
       : stepInstructions
         ? ''
-        : `${hasPlan ? 'Implement the plan' : 'Implement the task'} in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.`,
+        : input.changeRequest
+          ? ''
+          : `${hasPlan ? 'Implement the plan' : 'Implement the task'} in the working directory. Do not weaken, skip or delete tests and do not edit .aidev/**.`,
+    input.changeRequest
+      ? `## Changes the user asked for (round ${input.iteration})\nThe work is implemented and committed in this worktree, and it passed the gates and the review. Before the pull request the user looked at it and asked for the changes below. Make them on top of the existing work and keep everything else as it is. Do not weaken, skip or delete tests and do not edit .aidev/**.\n${input.changeRequest}`
+      : '',
     input.note ? `## User guidance\nThe user added this guidance when resuming the task. Follow it together with the instructions above.\n${input.note}` : '',
     input.skill?.outputFormat ? `## Output format\n${input.skill.outputFormat}` : '',
   ]

@@ -1307,6 +1307,17 @@ export class Orchestrator {
     this.decide(taskId, 'pr', { approved: true });
   }
 
+  /**
+   * B-102 (D-176): send the finished change back to the agent at the PR approval. `comment` says what to change; the last
+   * writing step runs again with it, then gates, review and the PR approval again. The task does not end.
+   */
+  requestPRChanges(taskId: string, comment: string): void {
+    const text = comment.trim();
+    if (!text) throw new Error('say what the agent should change');
+    if (text.length > MAX_RESUME_NOTE_CHARS) throw new Error(`the change request is longer than ${MAX_RESUME_NOTE_CHARS} characters`);
+    this.decide(taskId, 'pr', { approved: false, changes: redactSecrets(text) });
+  }
+
   /** D-04: task → STOPPED, branch/worktree kept. */
   rejectPR(taskId: string, comment?: string): void {
     this.decide(taskId, 'pr', { approved: false, comment });

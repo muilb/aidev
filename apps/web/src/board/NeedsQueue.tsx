@@ -25,6 +25,9 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
   const [asking, setAsking] = useState(false);
   const [answering, setAnswering] = useState(false);
   const [asked, setAsked] = useState(0);
+  // B-102 (D-176), PR only: send the change back to the agent instead of approving or rejecting it.
+  const [changing, setChanging] = useState(false);
+  const [change, setChange] = useState('');
   const isPlan = it.kind === 'plan';
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -63,8 +66,13 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
         <button type="button" className="btn small" aria-expanded={asking} data-testid="needsq-ask" onClick={() => setAsking((v) => !v)}>
           {asking ? 'Hide questions' : askButtonLabel(asked)}
         </button>
+        {!isPlan && !changing && (
+          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-changes" title="The agent makes your changes, then gates and review run again" onClick={() => { setChanging(true); setRejecting(false); }}>
+            Request changes…
+          </button>
+        )}
         {!rejecting && (
-          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-reject" onClick={() => setRejecting(true)}>
+          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-reject" onClick={() => { setRejecting(true); setChanging(false); }}>
             Reject…
           </button>
         )}
@@ -98,6 +106,20 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
             <button type="button" className="btn small" disabled={busy} onClick={() => setRejecting(false)}>
               Cancel
             </button>
+          </div>
+        </div>
+      )}
+      {changing && (
+        <div className="needsq-reject" data-testid="needsq-changes-form">
+          <textarea rows={2} value={change} onChange={(e) => setChange(e.target.value)} placeholder="What should the agent change? It works on top of what is there, then gates and review run again." aria-label="What the agent should change" data-testid="needsq-changes-text" maxLength={4000} autoFocus />
+          <div className="needsq-actions">
+            <button type="button" className="btn primary small" disabled={busy || answering || !change.trim()} data-testid="needsq-changes-confirm" onClick={() => void run(() => api.requestPRChanges(it.taskId, change.trim()))}>
+              Send back to the agent
+            </button>
+            <button type="button" className="btn small" disabled={busy} onClick={() => setChanging(false)}>
+              Cancel
+            </button>
+            <span className="muted small">The session keeps running and comes back here for approval.</span>
           </div>
         </div>
       )}

@@ -312,6 +312,8 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
         const idx = seek((s) => s.kind === 'approval' && s.point === d.kind);
         if (idx < 0) break;
         work[idx]!.status = d.approved ? 'done' : 'fail';
+        // D-176: sent back for changes (the flow goes on), not rejected.
+        work[idx]!.detail = !d.approved && d.changes ? 'changes requested' : undefined;
         cur = idx;
         base = idx;
         break;
@@ -449,7 +451,7 @@ export function cellNote(step: (Pick<SwimStep, 'kind' | 'gates' | 'point' | 'sta
   if (step.kind === 'approval') {
     const what = step.point === 'pr' ? 'PR' : 'plan';
     if (c.status === 'done') return `${what} approved`;
-    if (c.status === 'fail') return `${what} rejected`;
+    if (c.status === 'fail') return c.detail ?? `${what} rejected`;
     if (c.status === 'skipped') return 'auto-approved';
     return `approve the ${what}`;
   }

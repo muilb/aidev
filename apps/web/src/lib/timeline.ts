@@ -70,7 +70,7 @@ export type TimelineItem =
     })
   | (Base & { kind: 'finding_check'; finding: FindingView; resolved: boolean; reason?: string })
   | (Base & { kind: 'approval_wait'; approval: 'plan' | 'pr' })
-  | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string })
+  | (Base & { kind: 'approval'; approval: 'plan' | 'pr'; approved: boolean; comment?: string; /** D-176: sent back for changes, not rejected. */ changes?: boolean })
   | (Base & { kind: 'pr'; prKind: string; url: string; note?: string })
   | (Base & { kind: 'resumed'; from: string; to: string; by: string; iteration: number; note?: string; reviewer?: { provider?: string; model?: string; effort?: string }; maxIterations?: number; previousEnd?: { reason?: string | null; detail?: string | null } })
   | (Base & { kind: 'finished'; state: string; reason?: string; detail?: string; iterations: number; pr?: { kind: string; url: string } });
@@ -277,7 +277,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
     case 'awaiting_approval':
       return addItem(m, it, { ...base, kind: 'approval_wait', approval: d.kind });
     case 'approval':
-      return addItem(m, it, { ...base, kind: 'approval', approval: d.kind, approved: !!d.approved, comment: d.comment });
+      return addItem(m, it, { ...base, kind: 'approval', approval: d.kind, approved: !!d.approved, comment: d.comment, ...(d.changes ? { changes: true } : {}) });
     case 'task_warning':
       return addItem({ ...m, warnings: [...m.warnings, ...((d.warnings ?? []) as string[])] }, 0, { ...base, kind: 'info', title: `Warning: ${(d.warnings ?? []).join('; ')}` });
     case 'pr_created':

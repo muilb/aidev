@@ -1079,6 +1079,23 @@ describe('server (fake mode)', () => {
     expect(after.finished[0].epic).toBeUndefined();
   });
 
+  it('B-102 (D-176): POST /api/tasks/:id/pr/request-changes sends the change back; the task returns to the PR approval', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'change me', approvePR: true })).json().task.id as string;
+    expect((await post(`/api/tasks/${id}/pr/request-changes`, { comment: 'too early' })).statusCode).toBe(409);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'pr');
+    expect((await post(`/api/tasks/${id}/pr/request-changes`, { comment: '  ' })).statusCode).toBe(400);
+    expect((await post(`/api/tasks/${id}/pr/request-changes`, { comment: 'rename the file' })).statusCode).toBe(200);
+    await until(async () => {
+      const t = (await getJson(`/api/tasks/${id}`)).task;
+      return t.pendingApproval === 'pr' && t.iteration === 2;
+    });
+    const approvals = ctx.audit.list({ taskId: id, types: ['approval'] }).map((e) => e.payload);
+    expect(approvals).toMatchObject([{ kind: 'pr', approved: false, changes: true, comment: 'rename the file' }]);
+    expect((await post(`/api/tasks/${id}/pr/approve`)).statusCode).toBe(200);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+  });
+
   it('B-102: POST /api/tasks/:id/ask answers at the plan approval and leaves the task as it was', async () => {
     const projectId = await registerProject();
     const id = (await post('/api/tasks', { projectId, description: 'ask me', approvePlan: true })).json().task.id as string;

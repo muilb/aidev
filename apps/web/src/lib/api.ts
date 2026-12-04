@@ -112,6 +112,8 @@ export const api = {
   proposalAsks: (id: number) => request<{ asks: AskEntry[] }>(`/api/proposals/${id}/asks`).then((r) => r.asks),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),
+  /** B-102 (D-176): send the finished change back to the agent; it makes the changes and comes back to the PR approval. */
+  requestPRChanges: (id: string, comment: string) => post(`/api/tasks/${id}/pr/request-changes`, { comment }),
   rejectPR: (id: string, comment?: string) => post(`/api/tasks/${id}/pr/reject`, { comment }),
   resume: (id: string, body: ResumeBody) => post<{ ok: true; task: Task; discardsUncommitted: boolean; warning: string }>(`/api/tasks/${id}/resume`, body),
   stop: (id: string) => post(`/api/tasks/${id}/stop`),

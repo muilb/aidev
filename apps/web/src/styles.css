@@ -917,3 +917,6 @@ p.board-group-summary { margin: 0; }
 /* B-102 (D-175): send a proposal back with a change */
 .proposal-revise textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.85rem; }
 .needsq-list > li:has(.proposal-revise) { grid-column: 1 / -1; }
+
+/* B-102 (D-176): a card with an open text form (reject, request changes) takes the whole row too */
+.needsq-list > li:has(.needsq-reject) { grid-column: 1 / -1; }

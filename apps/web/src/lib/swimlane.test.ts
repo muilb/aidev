@@ -209,6 +209,9 @@ describe('cellLabel / cellNote (B-103: a cell in words)', () => {
   });
   it('second line: gates of a gate step, what an approval asks or how it ended, the provider of an agent step', () => {
     expect(cellNote(step('g1'), { status: 'pending' })).toBe('quick, integrity');
+    // D-176: a PR sent back for changes is not a rejected PR
+    expect(cellNote({ kind: 'approval', point: 'pr' }, { status: 'fail', detail: 'changes requested' })).toBe('changes requested');
+    expect(cellNote({ kind: 'approval', point: 'pr' }, { status: 'fail' })).toBe('PR rejected');
     expect(cellNote({ kind: 'gate', stage: 'g1' }, { status: 'done' })).toBe('');
     expect(cellNote({ id: 'verdict', kind: 'gate', gates: ['verdict'] }, { status: 'pending' })).toBe('');
     expect(cellNote(step('approve-plan'), { status: 'needs-you' })).toBe('approve the plan');

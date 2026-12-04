@@ -42,4 +42,15 @@ describe('askThread (B-102)', () => {
     expect(askThread(base)).toEqual([{ askId: 1, kind: 'ended', question: 'why?', askedAt: 't1', answer: 'gates', answeredAt: 't2' }]);
     expect(askThread([...base, ev('task_resumed', {})])).toEqual([]);
   });
+  it('questions about a proposal are a thread per proposal and stay out of the task thread', () => {
+    const events = [
+      ev('agent_question', { kind: 'proposal', proposalId: 7, askId: 1, question: 'why split?' }, 't1'),
+      ev('agent_answer', { kind: 'proposal', proposalId: 7, askId: 1, answer: 'smaller PRs' }, 't2'),
+      ev('awaiting_approval', { kind: 'plan' }),
+      ev('agent_question', { kind: 'proposal', proposalId: 8, askId: 1, question: 'other' }, 't3'),
+    ];
+    expect(askThread(events, 7)).toEqual([{ askId: 1, kind: 'proposal', question: 'why split?', askedAt: 't1', answer: 'smaller PRs', answeredAt: 't2' }]);
+    expect(askThread(events, 8)).toHaveLength(1);
+    expect(askThread(events)).toEqual([]);
+  });
 });

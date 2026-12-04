@@ -140,7 +140,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-099 | Ô slot: tách session chờ phụ thuộc khỏi "queued" (chờ slot) | fix | S | B-091 | todo |
 | B-100 | Live board: bố cục theo thiết kế (cột coordinator, sơ đồ luồng, thẻ session gọn, swimlane rộng) | M10 | M | B-084…B-090 | done |
 | B-101 | Live board: đường nối SVG đo theo vị trí thẻ, hiệu ứng chuyển động, agent trong thẻ | M10 | M | B-100 | done |
-| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent): chờ duyệt plan / PR, session FAILED / STOPPED | M10 | L | B-021, B-064a | done (v2) |
+| B-102 | Hỏi–đáp với agent tại điểm dừng (chat với agent): chờ duyệt plan / PR, session FAILED / STOPPED, đề xuất của coordinator | M10 | L | B-021, B-064a | done (v3) |
 | B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
 | B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
 | B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
@@ -809,7 +809,12 @@ Nguồn: rà soát Live board với người dùng. Ở khối "Needs you" ngư�
   - Server: chuỗi hỏi–đáp bắt đầu lại khi session kết thúc (`task_finished`) và khi resume.
   - Web: "Ask the agent" dưới thẻ lỗi trên trang session, và trên dòng session failed / stopped ở Live board.
   - Kiểm chứng: `pnpm test` (web 373, core 858, server 265), build; fake mode: dừng một session, hỏi trên bảng rồi hỏi tiếp trên trang session (chuỗi giữ nguyên, nút Resume vẫn còn). Ảnh `docs/evidence/` Z3, Z4. Chưa thử với provider thật, kể cả trường hợp phiên cũ đã mất.
-- **Chưa làm:** hỏi coordinator về một đề xuất; "yêu cầu sửa" cho PR; hỏi về session đã tạo PR.
+- **Đã làm (v3, D-174): hỏi coordinator về một đề xuất đang mở.**
+  - Core: `Orchestrator.askProposal(id, question)`. Coordinator trả lời bằng một lượt chỉ đọc (phase `ask`, cùng phiên với các lượt `coordinate`); prompt có epic, đề xuất đầy đủ kèm lý do, các session con và các đề xuất khác. Đề xuất giữ nguyên và vẫn mở; câu trả lời không bao giờ tạo đề xuất mới. Chỉ hỏi được giữa các lượt của coordinator: đang trong lượt thì từ chối `coordinator_busy`; lượt kế tiếp của coordinator đợi câu trả lời xong. Trong lúc trả lời, duyệt / từ chối mọi đề xuất của coordinator đó bị từ chối `ask_in_progress` (sign-off và Stop vẫn chạy, lượt hỏi kết thúc `stopped`). Tối đa 10 câu cho mỗi đề xuất; token tính vào ngân sách của coordinator; không lấy slot `maxParallel`. Event mang `kind: 'proposal'` và `proposalId`.
+  - Server: `POST /api/proposals/:id/ask`, `GET /api/proposals/:id/asks` (chuỗi riêng cho từng đề xuất, không lẫn vào chuỗi của task).
+  - Web: nút "Ask the coordinator" trên thẻ đề xuất (ở "Needs you" và trên trang session của coordinator); Approve / Reject bị khóa trong lúc trả lời.
+  - Kiểm chứng: `pnpm test` (web 374, core 861, server 267), build; fake mode: hỏi một đề xuất trong "Needs you", nút Approve khóa khi đang trả lời, sau đó duyệt được. Ảnh `docs/evidence/` Z5. Chưa thử với provider thật. Chưa thử bằng tay trường hợp hỏi đúng lúc coordinator đang trong lượt (có unit test).
+- **Chưa làm:** "yêu cầu sửa" cho PR; hỏi về session đã tạo PR.
 - **Kiểm chứng:** `pnpm test` (web 372, core 852, server 264), build; chạy fake mode: hỏi hai câu trong "Needs you" rồi duyệt plan, hỏi trên trang session bằng Ctrl+Enter. Ảnh `docs/evidence/` Z1, Z2. Chưa thử với provider thật (claude / codex / copilot): phase `ask` chỉ được gắn chế độ chỉ đọc tường minh ở provider claude; các provider khác dựa vào kiểm tra snapshot.
 - **Nghiệm thu (ban đầu):** hỏi một câu khi đang chờ duyệt plan → có câu trả lời, state vẫn AWAITING_PLAN_APPROVAL, không file nào đổi (snapshot trước / sau như D-154), câu hỏi và câu trả lời có trong audit; duyệt plan sau đó chạy như bình thường.
 

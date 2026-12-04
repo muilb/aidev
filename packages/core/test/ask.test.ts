@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { rmSync } from 'node:fs';
-import { AskError, endedAskCount, MAX_QUESTIONS_PER_APPROVAL, ResumeError, parsePhaseMarker, reviewJson, type FakeTurn } from '../src/index.js';
+import { AskError, fakeScenario, ProposalError, endedAskCount, MAX_QUESTIONS_PER_APPROVAL, ResumeError, parsePhaseMarker, reviewJson, type FakeTurn } from '../src/index.js';
 import { createHarness, type Harness } from './helpers.js';
 
 let h: Harness;
@@ -201,5 +201,81 @@ describe('B-102: asking the agent after the session ended (D-173)', () => {
     const ev = (...t: string[]) => t.map((type) => ({ type }));
     expect(endedAskCount(ev('agent_question', 'task_finished', 'agent_question', 'agent_question'))).toBe(2);
     expect(endedAskCount(ev('task_finished', 'agent_question', 'task_resumed', 'task_finished'))).toBe(0);
+  });
+});
+
+async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe('B-102: asking the coordinator about a proposal (D-174)', () => {
+  const epic = (delayMs = 0) => {
+    h = createHarness({ provider: { ...fakeScenario('pass'), delayMs }, config: { maxParallel: 3, maxPerProject: 1, coordinatorDebounceMs: 0 } });
+    return h.orchestrator.createTask({ projectId: h.project.id, description: 'Epic: add a greeting API with a UI and docs', kind: 'coordinator', approvePlan: true });
+  };
+  const waiting = (id: string) => until(() => h.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL');
+
+  it('answers between turns: the proposal stays open and unchanged, the coordinator keeps waiting, the audit has both', async () => {
+    const c = epic();
+    await waiting(c.id);
+    const [p] = h.proposals.list({ coordinatorTaskId: c.id });
+    const r = await h.orchestrator.askProposal(p!.id, 'Why must the UI wait?');
+    expect(r).toMatchObject({ askId: 1, taskId: c.id });
+    expect(r.answer).toContain('Why must the UI wait?');
+    expect((await h.orchestrator.askProposal(p!.id, 'Sure?')).askId).toBe(2);
+    expect(h.proposals.get(p!.id)).toEqual(p);
+    expect(h.tasks.get(c.id)).toMatchObject({ state: 'AWAITING_PLAN_APPROVAL', iteration: 1 });
+    expect(h.proposals.list({ coordinatorTaskId: c.id })).toHaveLength(2); // an answer never stores a proposal
+    const q = h.audit.list({ taskId: c.id }).find((e) => e.type === 'agent_question')!;
+    expect(q.payload).toMatchObject({ kind: 'proposal', proposalId: p!.id, askId: 1 });
+    expect(h.audit.list({ taskId: c.id }).find((e) => e.type === 'agent_answer')!.payload).toMatchObject({ kind: 'proposal', proposalId: p!.id });
+    const call = h.implementer.calls.find((x) => x.phase === 'ask')!;
+    expect(call).toMatchObject({ writeScopes: [[]], bash: false, sessionId: h.implementer.calls[0]!.sessionId ?? expect.any(String) });
+    expect(call.prompt).toContain(`## The proposal being asked about\nproposal ${p!.id} split`);
+    expect(call.prompt).toContain('Your rationale: The UI needs the endpoint first.');
+    expect(call.prompt).toContain('## Question\nWhy must the UI wait?');
+    h.orchestrator.stop(c.id);
+    await h.orchestrator.whenIdle();
+  });
+
+  it('refused during a turn; one question at a time; no decision while it answers; then the decision goes through', async () => {
+    const c = epic(20);
+    await until(() => h.implementer.calls.length > 0);
+    await until(() => h.proposals.list({ coordinatorTaskId: c.id }).length > 0 || h.tasks.get(c.id)!.state !== 'PLANNING');
+    await waiting(c.id);
+    const [p, other] = h.proposals.list({ coordinatorTaskId: c.id });
+    const first = h.orchestrator.askProposal(p!.id, 'one');
+    expect(await code(h.orchestrator.askProposal(other!.id, 'two'))).toBe('ask_in_progress');
+    const decide = (fn: () => unknown) => {
+      try {
+        fn();
+        return 'ok';
+      } catch (e) {
+        return e instanceof ProposalError ? e.code : String(e);
+      }
+    };
+    expect(decide(() => h.orchestrator.approveProposal(p!.id))).toBe('ask_in_progress');
+    expect(decide(() => h.orchestrator.rejectProposal(other!.id, 'no'))).toBe('ask_in_progress');
+    await first;
+    expect(decide(() => h.orchestrator.rejectProposal(other!.id, 'no'))).toBe('ok');
+    expect(await code(h.orchestrator.askProposal(other!.id, 'late'))).toBe('not_waiting');
+    expect(await code(h.orchestrator.askProposal(9999, 'x'))).toBe('not_found');
+    h.orchestrator.stop(c.id);
+    await h.orchestrator.whenIdle();
+    expect(await code(h.orchestrator.askProposal(p!.id, 'ended'))).toBe('not_waiting');
+  });
+
+  it('a question while the coordinator is in a turn is refused coordinator_busy', async () => {
+    const c = epic(30);
+    await until(() => h.tasks.get(c.id)!.state === 'PLANNING' && h.implementer.calls.length > 0);
+    // no proposal exists yet in turn 1, so use the runner check through a stored proposal of this coordinator
+    const p = h.proposals.create({ coordinatorTaskId: c.id, kind: 'split', payload: { parts: [] } });
+    expect(await code(h.orchestrator.askProposal(p.id, 'now?'))).toBe('coordinator_busy');
+    h.orchestrator.stop(c.id);
+    await h.orchestrator.whenIdle();
   });
 });

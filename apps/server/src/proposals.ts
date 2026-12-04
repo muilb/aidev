@@ -1,9 +1,12 @@
-import { DependencyError, EpicSignoffError, ProposalError, type Proposal } from '@aidev/core';
+import { AskError, DependencyError, EpicSignoffError, ProposalError, type Proposal } from '@aidev/core';
+import { ASK_TYPES, askThread } from './asks.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { dependencyHttpError } from './deps.js';
 
+/** B-102 (D-174): one question to the coordinator about a proposal. */
+const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
 const RejectBody = z.object({ reason: z.string().max(2000).optional() }).strict();
 
 function httpError(status: number, message: string, extra?: Record<string, unknown>): Error {
@@ -51,6 +54,31 @@ export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): v
     const created = (p.decision as { createdTaskIds?: string[] } | null)?.createdTaskIds;
     return { proposal: p, ...(p.status === 'approved' && created ? { createdTasks: created } : {}) };
   };
+
+  /**
+   * B-102 (D-174): `POST /api/proposals/:id/ask {question}` → `{ok, askId, answer, asks}`: the coordinator answers in one
+   * read-only turn; the proposal stays open and unchanged. `GET /api/proposals/:id/asks` → `{asks}`. Errors `{error, code}`:
+   * 404 not_found; 409 not_waiting (decided, or the coordinator ended), coordinator_busy (it is in a turn), ask_in_progress,
+   * limit, budget, stopped; 422 agent_error, read_only. While it answers, approve / reject of its proposals → 409 ask_in_progress.
+   */
+  const proposalAsks = (id: number) => {
+    const p = ctx.deps.proposals?.get(id);
+    if (!p) throw httpError(404, 'proposal not found', { code: 'not_found' });
+    return askThread(ctx.audit.list({ taskId: p.coordinatorTaskId, types: [...ASK_TYPES] }), id);
+  };
+  app.post<{ Params: { id: string } }>('/api/proposals/:id/ask', async (req, reply) => {
+    const id = proposalId(req.params.id);
+    const body = AskBody.safeParse(req.body ?? {});
+    if (!body.success) throw httpError(400, body.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    try {
+      const r = await orchestrator.askProposal(id, body.data.question);
+      return { ok: true, askId: r.askId, answer: r.answer, asks: proposalAsks(id) };
+    } catch (e) {
+      if (!(e instanceof AskError)) throw e;
+      return reply.code(e.code === 'not_found' ? 404 : e.code === 'agent_error' || e.code === 'read_only' ? 422 : 409).send({ error: e.message, code: e.code });
+    }
+  });
+  app.get<{ Params: { id: string } }>('/api/proposals/:id/asks', async (req) => ({ asks: proposalAsks(proposalId(req.params.id)) }));
 
   app.get<{ Params: { id: string }; Querystring: { status?: string } }>('/api/tasks/:id/proposals', async (req) => {
     if (!ctx.tasks.get(req.params.id)) throw httpError(404, 'task not found', { code: 'not_found' });

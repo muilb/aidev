@@ -202,9 +202,9 @@ export type OrchestratorEventBody =
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string }
   /** B-102: a question of the user at an approval, and the agent's answer (or why there is none). */
-  | { type: 'agent_question'; taskId: string; kind: AskPoint; askId: number; question: string }
-  | { type: 'agent_answer'; taskId: string; kind: AskPoint; askId: number; answer: string; providerId: string }
-  | { type: 'agent_answer_failed'; taskId: string; kind: AskPoint; askId: number; reason: 'agent_error' | 'read_only' | 'stopped'; detail: string }
+  | { type: 'agent_question'; taskId: string; kind: AskPoint; askId: number; question: string; proposalId?: number }
+  | { type: 'agent_answer'; taskId: string; kind: AskPoint; askId: number; answer: string; providerId: string; proposalId?: number }
+  | { type: 'agent_answer_failed'; taskId: string; kind: AskPoint; askId: number; proposalId?: number; reason: 'agent_error' | 'read_only' | 'stopped'; detail: string }
   | { type: 'pr_created'; taskId: string; pr: PullRequestResult }
   | { type: 'task_finished'; taskId: string; state: TaskState; reason?: EndReason; detail?: string; iterations: number; usage: Record<AgentRole, UsageTotals> };
 
@@ -251,5 +251,8 @@ export interface SlotsChangedEvent extends SlotsView {
 
 export type SlotsListener = (event: SlotsChangedEvent) => void;
 
-/** B-102: where a question is asked: at a plan / PR approval, or after the session ended FAILED / STOPPED (`ended`). */
-export type AskPoint = 'plan' | 'pr' | 'ended';
+/**
+ * B-102: where a question is asked: at a plan / PR approval, after the session ended FAILED / STOPPED (`ended`), or about an
+ * open proposal of a coordinator (`proposal`; the events then carry `proposalId` and `taskId` is the coordinator).
+ */
+export type AskPoint = 'plan' | 'pr' | 'ended' | 'proposal';

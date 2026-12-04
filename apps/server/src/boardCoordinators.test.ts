@@ -66,6 +66,31 @@ describe('GET /api/board coordinators (B-064b)', () => {
     expect((await getJson('/api/board')).coordinators).toEqual([]);
   });
 
+  it('B-102 (D-174): POST /api/proposals/:id/ask: the coordinator answers, the proposal stays open, then it can be decided', async () => {
+    await put('/api/settings', { coordinatorEnabled: true, maxParallel: 3 });
+    const id = (await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true })).json().task.id as string;
+    await until(async () => ((await getJson('/api/board')).coordinators[0]?.openProposals.length ?? 0) === 2);
+    const [p, other] = (await getJson('/api/board')).coordinators[0].openProposals as { id: number }[];
+    expect((await post('/api/proposals/9999/ask', { question: 'x' })).statusCode).toBe(404);
+    expect((await post(`/api/proposals/${p!.id}/ask`, { question: ' ' })).statusCode).toBe(400);
+    expect((await getJson(`/api/proposals/${p!.id}/asks`)).asks).toEqual([]);
+    const res = await post(`/api/proposals/${p!.id}/ask`, { question: 'Why split it this way?' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, askId: 1, asks: [{ askId: 1, kind: 'proposal', question: 'Why split it this way?' }] });
+    expect(res.json().asks[0].answer).toBe(res.json().answer);
+    // per proposal, and not part of the coordinator task's own thread
+    expect((await getJson(`/api/proposals/${other!.id}/asks`)).asks).toEqual([]);
+    expect((await getJson(`/api/tasks/${id}/asks`)).asks).toEqual([]);
+    const c = (await getJson('/api/board')).coordinators[0];
+    expect(c.openProposals).toHaveLength(2);
+    expect(c.turn).toBe(1);
+    expect((await post(`/api/proposals/${p!.id}/reject`, { reason: 'not now' })).statusCode).toBe(200);
+    const late = await post(`/api/proposals/${p!.id}/ask`, { question: 'again?' });
+    expect(late.statusCode).toBe(409);
+    expect(late.json()).toMatchObject({ code: 'not_waiting' });
+    expect((await getJson(`/api/proposals/${p!.id}/asks`)).asks).toHaveLength(1);
+  });
+
   it('lists the coordinator (not as a session) with open proposals + rationale, then its child after approve', async () => {
     await put('/api/settings', { coordinatorEnabled: true, maxParallel: 3 });
     const id = (await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true })).json().task.id as string;

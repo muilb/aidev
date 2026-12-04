@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
+import { askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
 
 describe('asking the agent at an approval (B-102)', () => {
   it('explains a refused or failed question by its code', () => {
@@ -19,7 +19,7 @@ describe('asking the agent at an approval (B-102)', () => {
     expect(askStatus({ answer: '' })).toEqual({ text: '', tone: 'answer' });
     expect(askStatus({ failed: { reason: 'read_only', detail: 'x' } })).toMatchObject({ tone: 'failed' });
     expect(askStatus({ failed: { reason: 'unknown', detail: 'the detail' } })).toEqual({ text: 'the detail', tone: 'failed' });
-    expect(askStatus({})).toEqual({ text: 'The agent is answering…', tone: 'pending' });
+    expect(askStatus({})).toEqual({ text: 'Answering…', tone: 'pending' });
   });
   it('sends only a real question, one at a time', () => {
     expect(canAsk('why?', false)).toBe(true);
@@ -39,5 +39,14 @@ describe('asking the agent at an approval (B-102)', () => {
     expect(askPlaceholder('ended')).toContain('why it ended');
     expect(askHint('ended')).toContain('stays ended');
     expect(askHint('plan')).toContain('approval stays open');
+  });
+  it('a question about a proposal goes to the coordinator (D-174)', () => {
+    expect(askWho('proposal')).toBe('coordinator');
+    expect(askWho('plan')).toBe('agent');
+    expect(askCoordinatorLabel(0)).toBe('Ask the coordinator');
+    expect(askCoordinatorLabel(2)).toBe('Ask the coordinator · 2');
+    expect(askHint('proposal')).toContain('proposal stays open');
+    expect(askPlaceholder('proposal')).toContain('coordinator answers');
+    expect(describeAskError(new ApiError('x', 409, { error: 'x', code: 'coordinator_busy' }))).toMatch(/middle of a turn/);
   });
 });

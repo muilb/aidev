@@ -215,3 +215,22 @@ ${[input.end.state, input.end.reason, input.end.detail ? truncateText(input.end.
     `## Question\n${input.question}`,
   ].join('\n\n');
 }
+
+/**
+ * B-102 (D-174): the user asks the coordinator about one of its open proposals before deciding it. The coordinator answers in
+ * plain text: no JSON, no new proposal, nothing changed.
+ */
+export function askProposalPrompt(input: { turn: number; question: string; epic: string; proposal: string; rationale?: string | null; children: string[]; others: string[] }): string {
+  return [
+    phaseMarker('ask', input.turn),
+    'You are the coordinator of this epic. The user is deciding whether to approve one of your proposals (below) and has a question first. Answer it.',
+    'Rules: this turn is read-only. Do not create, edit or delete any file and do not run commands. You may read files. ' +
+      'Do not output JSON and do not make a new proposal here: only answer. If the proposal should change, say what you would change; the user can reject it with that reason. ' +
+      'Reply in plain text, as short as the question allows, in the language of the question.',
+    `## Epic\n${input.epic}`,
+    `## The proposal being asked about\n${input.proposal}${input.rationale ? `\nYour rationale: ${input.rationale}` : ''}`,
+    ...(input.children.length ? [`## Sessions of the epic\n${input.children.join('\n')}`] : []),
+    ...(input.others.length ? [`## Your other proposals\n${input.others.join('\n')}`] : []),
+    `## Question\n${input.question}`,
+  ].join('\n\n');
+}

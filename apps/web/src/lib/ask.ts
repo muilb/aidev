@@ -10,14 +10,16 @@ export interface AskEntry {
   answeredAt?: string;
 }
 
-/** Where a question is asked: at a plan / PR approval, or after the session ended FAILED / STOPPED (D-173). */
-export type AskKind = 'plan' | 'pr' | 'ended';
+/** Where a question is asked: at a plan / PR approval, after the session ended FAILED / STOPPED (D-173), or about a coordinator's open proposal (D-174). */
+export type AskKind = 'plan' | 'pr' | 'ended' | 'proposal';
 
 export const MAX_QUESTION_LENGTH = 4000;
 
 const ASK_ERRORS: Record<string, string> = {
   not_waiting: 'This session is running again or has finished, so the agent cannot be asked right now.',
   no_worktree: 'This session has no worktree (it ended before one was created, or it was removed), so the agent has nothing to look at.',
+  not_found: 'This proposal no longer exists.',
+  coordinator_busy: 'The coordinator is in the middle of a turn. Ask again in a moment, when it has finished.',
   ask_in_progress: 'The agent is still answering. Wait for the answer, then ask or decide.',
   limit: 'You reached the number of questions for this stop. Decide now (approve, reject with a comment, or resume with a note).',
   budget: 'The token budget of this session is used up, so the agent cannot answer.',
@@ -38,7 +40,7 @@ export function describeAskError(err: unknown): string {
 export function askStatus(a: Pick<AskEntry, 'answer' | 'failed'>): { text: string; tone: 'answer' | 'failed' | 'pending' } {
   if (a.answer !== undefined) return { text: a.answer, tone: 'answer' };
   if (a.failed) return { text: ASK_ERRORS[a.failed.reason] ?? a.failed.detail ?? 'No answer.', tone: 'failed' };
-  return { text: 'The agent is answering…', tone: 'pending' };
+  return { text: 'Answering…', tone: 'pending' };
 }
 
 /** The question can be sent: not empty, not too long, nothing being answered. */
@@ -59,7 +61,13 @@ const ASK_PLACEHOLDER: Record<AskKind, string> = {
   plan: 'Ask about the plan. The agent answers and changes nothing.',
   pr: 'Ask about the change. The agent answers and changes nothing.',
   ended: 'Ask why it ended or what is left to do. The agent answers and changes nothing.',
+  proposal: 'Ask about this proposal. The coordinator answers and changes nothing.',
 };
 export const askPlaceholder = (kind: AskKind): string => ASK_PLACEHOLDER[kind];
 /** The line next to the send button: what stays as it is. */
-export const askHint = (kind: AskKind): string => (kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : 'Ctrl+Enter sends · the approval stays open');
+export const askHint = (kind: AskKind): string =>
+  kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · the proposal stays open' : 'Ctrl+Enter sends · the approval stays open';
+/** Who answers: the coordinator for a proposal, else the session's agent. */
+export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
+/** "Ask the coordinator" / "Ask the coordinator · 2". */
+export const askCoordinatorLabel = (count: number): string => (count > 0 ? `Ask the coordinator · ${count}` : 'Ask the coordinator');

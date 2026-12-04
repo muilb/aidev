@@ -1,3 +1,5 @@
+import { AskAgent } from './board/AskAgent';
+import { askCoordinatorLabel } from './lib/ask';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from './lib/api';
@@ -29,6 +31,10 @@ export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known:
   const [error, setError] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
+  // B-102 (D-174): questions to the coordinator about this proposal; no decision while it answers (the server refuses it).
+  const [asking, setAsking] = useState(false);
+  const [answering, setAnswering] = useState(false);
+  const [asked, setAsked] = useState(0);
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
@@ -65,19 +71,23 @@ export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known:
         </p>
       )}
       <div className="board-event-actions">
-        <button type="button" className="btn primary" data-testid="coordinator-approve" disabled={busy} onClick={() => void run(() => api.approveProposal(p.id))}>
+        <button type="button" className="btn primary" data-testid="coordinator-approve" disabled={busy || answering} onClick={() => void run(() => api.approveProposal(p.id))}>
           Approve
         </button>
         {!rejecting && (
-          <button type="button" className="btn" data-testid="coordinator-reject" disabled={busy} onClick={() => setRejecting(true)}>
+          <button type="button" className="btn" data-testid="coordinator-reject" disabled={busy || answering} onClick={() => setRejecting(true)}>
             Reject
           </button>
         )}
+        <button type="button" className="btn" aria-expanded={asking} data-testid="coordinator-ask" onClick={() => setAsking((v) => !v)}>
+          {asking ? 'Hide questions' : askCoordinatorLabel(asked)}
+        </button>
       </div>
+      {asking && <AskAgent taskId={String(p.id)} proposalId={p.id} kind="proposal" onBusy={setAnswering} onCount={setAsked} />}
       {rejecting && (
         <div className="board-event-actions">
           <input type="text" data-testid="coordinator-reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (optional, the coordinator sees it)" maxLength={2000} aria-label="Reason for rejecting" disabled={busy} />
-          <button type="button" className="btn" data-testid="coordinator-reject-confirm" disabled={busy} onClick={() => void run(() => api.rejectProposal(p.id, rejectBody(reason)))}>
+          <button type="button" className="btn" data-testid="coordinator-reject-confirm" disabled={busy || answering} onClick={() => void run(() => api.rejectProposal(p.id, rejectBody(reason)))}>
             Confirm reject
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => setRejecting(false)}>

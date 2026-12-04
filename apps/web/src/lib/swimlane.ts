@@ -243,6 +243,8 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
         break;
       }
       case 'agent_prompt': {
+        // B-102: a question answered at an approval is not a step of the flow.
+        if (e.data?.phase === 'ask') break;
         const idx = e.data?.phase === 'plan' ? seek((s) => s.kind === 'plan') : e.data?.phase === 'review' ? seek((s) => s.kind === 'review') : -1;
         if (e.data?.phase === 'implement') {
           // Two writing steps in a row (repro -> fix) share one IMPLEMENTING state: a second prompt of the round moves on.

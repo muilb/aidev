@@ -208,7 +208,7 @@ export class ClaudeProvider implements AgentProvider {
     const configured = [...(o.tools ?? CLAUDE_DEFAULT_TOOLS)];
     const noShell = input.bash === false;
     // B-066: nothing writable (`writeScopes` with an empty list) and no shell = a read-only agent: the plan-phase tool set.
-    const readOnly = phase === 'plan' || phase === 'review' || phase === 'coordinate' || (noShell && (input.writeScopes ?? []).some((l) => l.length === 0));
+    const readOnly = phase === 'plan' || phase === 'review' || phase === 'coordinate' || phase === 'ask' || (noShell && (input.writeScopes ?? []).some((l) => l.length === 0));
     const tools = readOnly ? configured.filter((t) => CLAUDE_PLAN_TOOLS.includes(t)) : noShell ? configured.filter((t) => !CLAUDE_SHELL_TOOLS.includes(t)) : configured;
     const disallowed = readOnly ? [...CLAUDE_WRITE_TOOLS, ...CLAUDE_SHELL_TOOLS] : noShell ? [...CLAUDE_SHELL_TOOLS] : undefined;
     const guard = createG0Guard({

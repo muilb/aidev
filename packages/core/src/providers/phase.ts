@@ -5,10 +5,13 @@
  * in the audit log self-describing.
  */
 
-/** `coordinate` (B-064): a coordinator turn; read-only like `plan` (D-89). */
-export type AgentPhase = 'plan' | 'implement' | 'review' | 'coordinate';
+/**
+ * `coordinate` (B-064): a coordinator turn; read-only like `plan` (D-89).
+ * `ask` (B-102): the agent answers a question of the user while the task waits for an approval; read-only as well.
+ */
+export type AgentPhase = 'plan' | 'implement' | 'review' | 'coordinate' | 'ask';
 
-const MARKER_RE = /^<!-- aidev:phase=(plan|implement|review|coordinate) iteration=(\d+) -->/;
+const MARKER_RE = /^<!-- aidev:phase=(plan|implement|review|coordinate|ask) iteration=(\d+) -->/;
 
 export function phaseMarker(phase: AgentPhase, iteration: number): string {
   return `<!-- aidev:phase=${phase} iteration=${iteration} -->`;

@@ -181,3 +181,21 @@ export function withHandoffs(prompt: string, handoffs: readonly HandoffSection[]
   );
   return [prompt, ...sections].join('\n\n');
 }
+
+/**
+ * B-102: the user asks a question while the task waits for an approval. The agent answers in plain text and changes nothing;
+ * the session continues the one that produced what is being approved, so the plan / the change are already in its context
+ * (they are repeated here for providers that start a new session).
+ */
+export function askPrompt(input: { point: 'plan' | 'pr'; iteration: number; question: string; task: string; plan?: string }): string {
+  const subject = input.point === 'plan' ? 'the plan you proposed' : 'the change you made (it is committed in this worktree; the plan is below)';
+  return [
+    phaseMarker('ask', input.iteration),
+    `The user is deciding whether to approve ${subject} and has a question first. Answer it.`,
+    'Rules: this turn is read-only. Do not create, edit or delete any file and do not run commands. You may read files. ' +
+      'Do not change the plan or start the work: only answer. Reply in plain text, as short as the question allows, in the language of the question.',
+    `## Task\n${input.task}`,
+    ...(input.plan ? [`## Plan\n${input.plan}`] : []),
+    `## Question\n${input.question}`,
+  ].join('\n\n');
+}

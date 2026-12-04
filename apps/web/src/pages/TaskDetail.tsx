@@ -10,6 +10,8 @@ import { Inspector } from '../Inspector';
 import { stepsFromFlowDef } from '../lib/swimlane';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
+import { AskAgent } from '../board/AskAgent';
+import { askButtonLabel } from '../lib/ask';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
 import { budgetBar, roleTokens } from '../lib/budget';
 import { buildStepper, totalTokens } from '../lib/stepper';
@@ -23,6 +25,10 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // B-102: a question to the agent before deciding; the decision buttons wait while it answers.
+  const [asking, setAsking] = useState(false);
+  const [answering, setAnswering] = useState(false);
+  const [asked, setAsked] = useState(0);
   const kind = task.pendingApproval;
   if (!kind) return null;
 
@@ -62,21 +68,21 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
       <div className="btn-row">
         <button
           className="btn primary"
-          disabled={busy}
+          disabled={busy || answering}
           data-testid={isPlan ? 'approve-plan-button' : 'approve-pr-button'}
           onClick={() => run(() => (isPlan ? api.approvePlan(task.id) : api.approvePR(task.id)))}
         >
           Approve
         </button>
         {!rejecting ? (
-          <button className="btn danger" disabled={busy} data-testid={isPlan ? 'reject-plan-button' : 'reject-pr-button'} onClick={() => setRejecting(true)}>
+          <button className="btn danger" disabled={busy || answering} data-testid={isPlan ? 'reject-plan-button' : 'reject-pr-button'} onClick={() => setRejecting(true)}>
             Reject…
           </button>
         ) : (
           <>
             <button
               className="btn danger"
-              disabled={busy || (isPlan && !comment.trim())}
+              disabled={busy || answering || (isPlan && !comment.trim())}
               data-testid={isPlan ? 'reject-plan-confirm' : 'reject-pr-confirm'}
               onClick={() => run(() => (isPlan ? api.rejectPlan(task.id, comment.trim()) : api.rejectPR(task.id, comment.trim() || undefined)))}
             >
@@ -87,7 +93,11 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
             </button>
           </>
         )}
+        <button className="btn" aria-expanded={asking} data-testid="ask-toggle" onClick={() => setAsking((v) => !v)}>
+          {asking ? 'Hide questions' : askButtonLabel(asked)}
+        </button>
       </div>
+      {asking && <AskAgent taskId={task.id} kind={kind} onBusy={setAnswering} onCount={setAsked} />}
       {!isPlan && <p className="hint">Rejecting stops the session and keeps the branch and worktree.</p>}
     </div>
   );

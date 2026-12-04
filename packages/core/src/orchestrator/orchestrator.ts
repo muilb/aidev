@@ -202,7 +202,7 @@ export class ForkError extends Error {
  */
 export class ProposalError extends Error {
   constructor(
-    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended',
+    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended' | 'ask_in_progress',
     message: string,
   ) {
     super(message);
@@ -759,6 +759,7 @@ export class Orchestrator {
     if (owner && (isTerminalState(owner.state) || this.runners.get(owner.id)?.stopping)) {
       throw new ProposalError('coordinator_ended', `coordinator #${owner.seq} has ended; its proposals can only be rejected`);
     }
+    this.refuseWhileAnswering(row);
     if (row.kind === 'handoff') throw new ProposalError('unsupported', 'handoff proposals are not supported yet (B-060)');
     const fail = (reason: string): never => {
       store.decide(id, 'failed', { reason });
@@ -847,9 +848,21 @@ export class Orchestrator {
   }
 
   /** Reject an open proposal (any kind): nothing is created or changed; audited like an approval (`action: reject`). */
-  rejectProposal(id: number, reason?: string): Proposal {
+  /**
+   * B-102 (D-174): while the coordinator answers a question, none of its proposals is decided: a decision can end the
+   * coordinator (nothing open, every session ended) under the answering turn.
+   */
+  private refuseWhileAnswering(row: Proposal): void {
+    if (this.runners.get(row.coordinatorTaskId)?.answering) {
+      throw new ProposalError('ask_in_progress', 'the coordinator is answering a question; decide once the answer is in');
+    }
+  }
+
+  rejectProposal(id: number, reason?: string, byHarness = false): Proposal {
     const store = this.proposalStore();
     const row = this.openProposal(id);
+    // A sign-off or the coordinator's end (`byHarness`) rejects whatever is open; only the user's decision waits for the answer.
+    if (!byHarness) this.refuseWhileAnswering(row);
     const why = reason?.trim() ? reason.trim() : undefined;
     return this.atomic(() => {
       store.decide(id, 'rejected', why !== undefined ? { reason: why } : {});
@@ -876,7 +889,7 @@ export class Orchestrator {
     const open = this.deps.proposals?.list({ coordinatorTaskId: taskId, status: ['open'] }) ?? [];
     const openRejected: number[] = [];
     for (const p of open) {
-      this.rejectProposal(p.id, EPIC_SIGNOFF_REJECT_REASON);
+      this.rejectProposal(p.id, EPIC_SIGNOFF_REJECT_REASON, true);
       openRejected.push(p.id);
     }
     const children = this.children(taskId).map((c) => c.id);
@@ -1265,6 +1278,20 @@ export class Orchestrator {
   }
 
   /**
+   * B-102 (D-174): ask the coordinator about one of its open proposals; resolves with the answer. The proposal stays open and
+   * unchanged. Throws AskError: `not_found`, `not_waiting` (decided already, or the coordinator ended), `coordinator_busy`
+   * (it is in a turn), `ask_in_progress`, `limit`, `budget`, or why no answer came.
+   */
+  askProposal(id: number, question: string): Promise<{ askId: number; answer: string; taskId: string }> {
+    const p = this.deps.proposals?.get(id);
+    if (!p) return Promise.reject(new AskError('not_found', `proposal not found: ${id}`));
+    if (p.status !== 'open') return Promise.reject(new AskError('not_waiting', `proposal ${id} is already ${p.status}`));
+    const runner = this.runners.get(p.coordinatorTaskId);
+    if (!runner || this.shuttingDown) return Promise.reject(new AskError('not_waiting', `the coordinator of proposal ${id} is not running`));
+    return runner.askProposal(p, question).then((r) => ({ ...r, taskId: p.coordinatorTaskId }));
+  }
+
+  /**
    * B-102 (D-173): a question about a session that ended FAILED / STOPPED. It is not a run: it takes no `maxParallel` slot
    * (only a turn slot of the provider), changes no state, and a resume is refused while the agent answers.
    */
@@ -1474,7 +1501,7 @@ export class Orchestrator {
     if (!store || this.deps.tasks.get(taskId)?.kind !== 'coordinator') return;
     for (const p of store.list({ coordinatorTaskId: taskId, status: ['open'] })) {
       try {
-        this.rejectProposal(p.id, COORDINATOR_ENDED_REJECT_REASON);
+        this.rejectProposal(p.id, COORDINATOR_ENDED_REJECT_REASON, true);
       } catch {
         // best effort: the proposal may have been decided meanwhile
       }

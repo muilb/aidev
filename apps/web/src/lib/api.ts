@@ -105,6 +105,9 @@ export const api = {
   /** B-102: ask the agent a question at an approval; resolves with the answer and the whole thread. */
   ask: (id: string, question: string) => post<{ ok: true; askId: number; answer: string; asks: AskEntry[] }>(`/api/tasks/${id}/ask`, { question }),
   asks: (id: string) => request<{ asks: AskEntry[] }>(`/api/tasks/${id}/asks`).then((r) => r.asks),
+  /** B-102 (D-174): ask the coordinator about an open proposal; 409 `coordinator_busy` while it is in a turn. */
+  askProposal: (id: number, question: string) => post<{ ok: true; askId: number; answer: string; asks: AskEntry[] }>(`/api/proposals/${id}/ask`, { question }),
+  proposalAsks: (id: number) => request<{ asks: AskEntry[] }>(`/api/proposals/${id}/asks`).then((r) => r.asks),
   rejectPlan: (id: string, comment: string) => post(`/api/tasks/${id}/plan/reject`, { comment }),
   approvePR: (id: string) => post(`/api/tasks/${id}/pr/approve`),
   rejectPR: (id: string, comment?: string) => post(`/api/tasks/${id}/pr/reject`, { comment }),

@@ -5,7 +5,7 @@ import { flowAgentIssues, flowUsesAgents, loadRoster } from '../agents/flowAgent
 import type { AgentConfig, ResolvedAgent } from '../agents/types.js';
 import type { AuditLog } from '../audit/auditLog.js';
 import type { AskPoint } from './events.js';
-import type { ProjectStore, ProposalStore, Task, TaskStore } from '../db/stores.js';
+import type { ProjectStore, Proposal, ProposalStore, Task, TaskStore } from '../db/stores.js';
 import type { Decider, FindingResolution, FlowChoice, SkillChoice } from '../decider/types.js';
 import { runFlow, stepGateList, type FlowHost, type FlowResume, type RoundDiff, type StepEnd, type StepFail, type StepResult } from '../flows/interpreter.js';
 import { DEFAULT_FLOW, loadFlow, loadFlowAt, loadFlowAtSync, loadFlows } from '../flows/loader.js';
@@ -27,10 +27,10 @@ import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
-import { childLine, runCoordinatorLoop } from './coordinator.js';
+import { childLine, proposalLine, runCoordinatorLoop } from './coordinator.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
-import { askPrompt, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
+import { askPrompt, askProposalPrompt, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
 import { mergeReviews, parseReview, type ReviewerOutcome } from './review.js';
 import { assertTransition, canResume, resumeBlocker, resumeFlowShape, resumedRunMaxIterations, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
@@ -516,7 +516,7 @@ export const MAX_QUESTIONS_PER_APPROVAL = 10;
 /** B-102: why a question cannot be asked or got no answer; `code` is machine-readable (API 409 / 502). */
 export class AskError extends Error {
   constructor(
-    readonly code: 'not_waiting' | 'ask_in_progress' | 'limit' | 'budget' | 'no_worktree' | 'agent_error' | 'read_only' | 'stopped',
+    readonly code: 'not_found' | 'not_waiting' | 'coordinator_busy' | 'ask_in_progress' | 'limit' | 'budget' | 'no_worktree' | 'agent_error' | 'read_only' | 'stopped',
     message: string,
   ) {
     super(message);
@@ -542,6 +542,10 @@ export class TaskRunner {
   private asking = false;
   /** B-102: questions asked at the approval the run is waiting for now (reset with each wait). */
   private asked = 0;
+  /** B-102 (D-174), coordinator only: a `coordinate` turn is running; questions asked per proposal; the answer in progress. */
+  private inTurn = false;
+  private readonly proposalAsks = new Map<number, number>();
+  private askSettled: Promise<void> = Promise.resolve();
   /** B-086: the end an abort asked for instead of `user_stop` (epic sign-off). */
   private endOverride?: { reason: EndReason; detail?: string };
   private readonly deps: TaskRunnerDeps;
@@ -579,6 +583,11 @@ export class TaskRunner {
   /** The run was aborted (user stop, epic sign-off, shutdown) and is on its way to its end (D-163). */
   get stopping(): boolean {
     return this.stop.signal.aborted;
+  }
+
+  /** B-102: the agent is answering a question right now. */
+  get answering(): boolean {
+    return this.asking;
   }
 
   /** The approval this run is waiting for, if any. */
@@ -659,10 +668,51 @@ export class TaskRunner {
     return this.answer(ctx, 'ended', asked + 1, question);
   }
 
-  /** One question, one read-only turn; shared by `ask` (at an approval) and `askEnded`. */
-  private async answer(ctx: RunContext, kind: AskPoint, askId: number, question: string): Promise<{ askId: number; answer: string }> {
+  /**
+   * B-102 (D-174): ask the coordinator about one of its open proposals. Only between its turns (it waits for sessions or for
+   * decisions): a question during a turn is refused `coordinator_busy`, and the next turn waits until the answer is in, so
+   * two turns never share the worktree and the agent session. No `maxParallel` slot is taken. The proposal is not changed.
+   */
+  async askProposal(proposal: Proposal, question: string): Promise<{ askId: number; answer: string }> {
+    const ctx = this.ctx;
+    const co = this.host.coordinator;
+    if (!ctx || !co || !ctx.handle || ctx.task.kind !== 'coordinator' || ctx.finished || isTerminalState(ctx.state) || ctx.stop.signal.aborted) {
+      throw new AskError('not_waiting', `coordinator ${this.taskId} has ended or is stopping`);
+    }
+    if (this.inTurn) throw new AskError('coordinator_busy', 'the coordinator is in the middle of a turn; ask again when it has finished');
+    if (this.asking) throw new AskError('ask_in_progress', 'the coordinator is still answering the previous question');
+    const asked = this.proposalAsks.get(proposal.id) ?? 0;
+    if (asked >= MAX_QUESTIONS_PER_APPROVAL) throw new AskError('limit', `at most ${MAX_QUESTIONS_PER_APPROVAL} questions per proposal; approve it, or reject it with a reason`);
+    try {
+      this.checkBudget(ctx);
+    } catch (e) {
+      throw new AskError('budget', e instanceof TaskEnd ? (e.detail ?? 'token budget used up') : errorMessage(e));
+    }
+    this.proposalAsks.set(proposal.id, asked + 1);
+    const created = this.deps.audit.list({ taskId: this.taskId }).filter((e) => e.type === 'proposals_created').map((e) => e.payload as { ids?: number[]; rationales?: (string | null)[] });
+    const rationale = created.flatMap((c) => (c.ids ?? []).map((id, i) => ({ id, r: c.rationales?.[i] }))).find((x) => x.id === proposal.id)?.r;
+    const prompt = askProposalPrompt({
+      turn: ctx.iteration,
+      question,
+      epic: ctx.task.description,
+      proposal: `proposal ${proposal.id} ${proposal.kind}: ${truncateText(JSON.stringify(proposal.payload, null, 1), 8000)}`,
+      rationale,
+      children: co.children(this.taskId).map((c) => childLine(c, co.dependsOn(c.id), this.deps.childSummary?.(c))),
+      others: (co.proposals?.list({ coordinatorTaskId: this.taskId }) ?? []).filter((p) => p.id !== proposal.id).map(proposalLine),
+    });
+    const done = this.answer(ctx, 'proposal', asked + 1, question, { proposalId: proposal.id, prompt });
+    // The coordinator's next turn waits for this (see `coordinatorTask`).
+    this.askSettled = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    return done;
+  }
+
+  /** One question, one read-only turn; shared by `ask` (at an approval), `askEnded` and `askProposal`. */
+  private async answer(ctx: RunContext, kind: AskPoint, askId: number, question: string, about?: { proposalId: number; prompt: string }): Promise<{ askId: number; answer: string }> {
     this.asking = true;
-    const base = { taskId: this.taskId, kind, askId };
+    const base = { taskId: this.taskId, kind, askId, ...(about ? { proposalId: about.proposalId } : {}) };
     this.record({ type: 'agent_question', ...base, question }, 'user');
     const fail = (reason: 'agent_error' | 'read_only' | 'stopped', detail: string): never => {
       this.record({ type: 'agent_answer_failed', ...base, reason, detail }, 'system');
@@ -672,7 +722,7 @@ export class TaskRunner {
       const before = await snapshotWorktree(ctx.handle!.cwd, { signal: ctx.stop.signal });
       const task = this.deps.tasks.get(this.taskId) ?? ctx.task;
       const end = kind === 'ended' ? { state: task.state, reason: task.endReason, detail: task.endDetail } : undefined;
-      const prompt = askPrompt({ point: kind, iteration: ctx.iteration, question, task: task.description, plan: task.plan ?? undefined, end });
+      const prompt = about?.prompt ?? askPrompt({ point: kind === 'proposal' ? 'plan' : kind, iteration: ctx.iteration, question, task: task.description, plan: task.plan ?? undefined, end });
       const turn = () => this.runAgent(ctx, 'implementer', 'ask', prompt, undefined, { writeScopes: [[]], bash: false });
       let r: { finalText: string };
       try {
@@ -1417,6 +1467,19 @@ export class TaskRunner {
     deps.tasks.update(task.id, { branch: handle.branch, worktreePath: handle.cwd, baseRef: handle.baseRef });
     this.record({ type: 'workspace_created', taskId: task.id, branch: handle.branch, cwd: handle.cwd, baseRef: handle.baseRef, ...(handle.baseBranch ? { baseBranch: handle.baseBranch } : {}) }, 'system');
     this.checkStopped(ctx);
+    const coordinateTurn = async (prompt: string, sessionId: string | undefined) => {
+      const before = await this.snapshot(ctx);
+      // Read-only twice over: the `coordinate` phase gets the plan tool set (D-89), and an empty write scope + no shell for G0.
+      const r = await this.runAgent(ctx, 'implementer', 'coordinate', prompt, sessionId, { writeScopes: [[]], bash: false });
+      const d = diffSnapshots(before, await this.snapshot(ctx));
+      const changed = [...d.added, ...d.modified, ...d.removed].sort();
+      if (changed.length > 0) {
+        const findings = changed.map((f) => ({ file: f, line: 0, severity: 'major' as const, message: `${f} was changed by the coordinator, which must not modify files.`, source: 'aidev' }));
+        this.record({ type: 'step_guard_failed', taskId: task.id, iteration: ctx.iteration, step: 'coordinate', guard: 'read_only', findings }, 'system');
+        await this.restoreWorktree(ctx, 'step_guard');
+      }
+      return { ...r, changed };
+    };
     await runCoordinatorLoop({
       taskId: task.id,
       epic: task.description,
@@ -1435,17 +1498,15 @@ export class TaskRunner {
       },
       checkBudget: () => this.checkBudget(ctx),
       turn: async (prompt, sessionId) => {
-        const before = await this.snapshot(ctx);
-        // Read-only twice over: the `coordinate` phase gets the plan tool set (D-89), and an empty write scope + no shell for G0.
-        const r = await this.runAgent(ctx, 'implementer', 'coordinate', prompt, sessionId, { writeScopes: [[]], bash: false });
-        const d = diffSnapshots(before, await this.snapshot(ctx));
-        const changed = [...d.added, ...d.modified, ...d.removed].sort();
-        if (changed.length > 0) {
-          const findings = changed.map((f) => ({ file: f, line: 0, severity: 'major' as const, message: `${f} was changed by the coordinator, which must not modify files.`, source: 'aidev' }));
-          this.record({ type: 'step_guard_failed', taskId: task.id, iteration: ctx.iteration, step: 'coordinate', guard: 'read_only', findings }, 'system');
-          await this.restoreWorktree(ctx, 'step_guard');
+        // B-102 (D-174): an answer to a question about a proposal uses the same worktree and agent session; let it finish.
+        while (this.asking) await this.askSettled;
+        this.checkStopped(ctx);
+        this.inTurn = true;
+        try {
+          return await coordinateTurn(prompt, sessionId);
+        } finally {
+          this.inTurn = false;
         }
-        return { ...r, changed };
       },
       waitForChange: () => this.coordinatorWait(ctx, () => co.waitForChange(task.id, signal)),
       takeSlot: () => this.coordinatorWait(ctx, () => co.takeSlot(task.id, signal)),

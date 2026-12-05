@@ -883,7 +883,60 @@ Vấn đề người dùng báo: bật "duyệt plan" và "duyệt PR" khi tạo
 - **Form tạo epic:** khi tick "Coordinator (epic)", nhóm Approvals đổi tên thành "Approvals of the sessions of this epic", có một đoạn giải thích (coordinator luôn chờ bạn duyệt đề xuất; hai ô này là mức khởi đầu của các session, chỉnh được khi duyệt split và sau đó), nhãn hai ô thêm "of each session".
 - **Không làm (đã cân nhắc):** coordinator tự đề xuất mức duyệt cho từng phần (để agent quyết định bỏ bước kiểm tra của người là rủi ro); chính sách cố định ở epic ("chỉ session đầu", "chỉ PR cuối"); nút "duyệt mọi plan một lượt" (các session chạy tuần tự nên mỗi lúc chỉ có một plan chờ). Mặc định của skill (`skill.approvals`) cho từng phần vẫn không áp dụng: session con theo epic như trước.
 - **Kiểm chứng:** `pnpm test` (web 391, core 874, server 272), build. Chạy fake mode và bấm thật: form epic; thẻ split bỏ duyệt plan của một phần rồi Approve (request gửi đúng `{"approvals":{"ui":{"plan":false,"pr":true}}}`); thẻ epic tắt duyệt PR cho cả epic (đổi 2 session, session đang chờ plan giữ nguyên mức plan); trang session bật lại duyệt PR; chạy hết chuỗi: session tắt cả hai mức chạy thẳng tới PR không hỏi, session còn bật hỏi đủ plan rồi PR. Ảnh `docs/evidence/` AA1–AA4.
-- **Chưa kiểm:** với provider thật; với epic đang chạy trước khi nâng cấp (về lý thuyết dùng được ngay vì chỉ thêm API, không đổi schema).
+- **Chưa kiểm:** với provider thật; với epic đang chạy trước khi nâng cấp (về lý thuyết dùng được ngay vì chỉ thêm API, không đổi schema). Checklist bên dưới, gửi người dùng 2026-12-05; chưa có kết quả.
+
+#### Checklist test B-106 với provider thật
+
+Đi theo một epic nhỏ (coordinator chia 2–3 session nối tiếp). Các thao tác đổi mức duyệt không gọi AI; token chỉ tốn cho việc các session chạy. Đánh dấu `[x]` khi đã thử và kết quả đúng "Mong đợi"; ghi số session bên cạnh nếu sai.
+
+**Chuẩn bị**
+
+- [ ] Kéo `main`, `pnpm build`, khởi động lại server vào lúc không có session nào đang chạy giữa chừng (session đang chạy sẽ bị gián đoạn và phải Resume).
+
+**1. Form tạo epic**
+
+- [ ] Tick "Coordinator (epic)" trên New session. Mong đợi: nhóm Approvals đổi tên thành "Approvals of the sessions of this epic", có đoạn giải thích, hai ô ghi "…of each session". Vì sao: trước đây form không nói hai ô này áp dụng cho mọi session con.
+- [ ] Tick cả hai ô rồi tạo epic.
+
+**2. Chọn theo từng session khi duyệt split**
+
+- [ ] Xem mục "Ask me to approve" trên thẻ split. Mong đợi: `each plan` và `each PR` đều tick (theo epic).
+- [ ] Bấm "Per session…", bỏ tick `plan` của session thứ hai. Mong đợi: `each plan` chuyển sang dạng một phần; dòng tóm tắt đổi số lượng.
+- [ ] Approve, mở trang từng session. Mong đợi: session thứ hai chỉ còn tick `PR`, các session khác tick cả hai. Vì sao: lựa chọn trên thẻ phải áp dụng đúng session, session không đụng tới vẫn theo epic.
+
+**3. Đổi cho cả epic khi đang chạy**
+
+- [ ] Approve plan của session đầu.
+- [ ] Trong lúc session đầu đang code, ở thẻ epic mục "◇ Approvals" bỏ tick `the PR`. Mong đợi: "Changed N sessions. New sessions of this epic start with this setting."
+- [ ] Đợi session đầu xong. Mong đợi: tạo PR mà không dừng hỏi; ô `approve-pr` trên swimlane ghi "skipped". Vì sao: session đọc cài đặt mới nhất khi tới bước duyệt; fake mode chạy quá nhanh nên chỗ này cần provider thật.
+- [ ] Session thứ hai chạy. Mong đợi: không hỏi plan (bỏ ở mục 2), không hỏi PR (vừa tắt cho cả epic).
+
+**4. Đổi riêng một session**
+
+- [ ] Trước khi session thứ ba bắt đầu, mở trang của nó và tick lại `PR`. Mong đợi: nó hỏi plan (theo epic) rồi hỏi PR (bật riêng). Vì sao: một session có thể khác phần còn lại của epic, theo cả hai chiều.
+- [ ] Xem lại thẻ epic. Mong đợi: ô `the PR` hiện dạng một phần kèm ghi chú "n of m sessions".
+
+**5. Các trường hợp bị chặn**
+
+- [ ] Session đang chờ duyệt plan, mở trang của nó. Mong đợi: ô `plan` bị khóa (lời nhắc hãy Approve hoặc Reject), ô `PR` vẫn đổi được. Vì sao: plan đã nằm chờ quyết định; cho tắt thì plan được thông qua mà không có dấu vết duyệt (D-177d).
+- [ ] Cũng lúc đó, trên thẻ epic bỏ tick `the plan`. Mong đợi: thông báo có "#N waits for an approval right now: decide it in Needs you"; session đó vẫn chờ.
+- [ ] Mở một session đã tạo PR. Mong đợi: Approvals chỉ còn là chữ, không có ô tick.
+
+**6. Dấu vết**
+
+- [ ] Timeline của session vừa bị đổi. Mong đợi: dòng "Approvals changed: plan + PR → PR", hoặc "Approvals changed for the epic: …" khi đổi từ thẻ epic.
+- [ ] Trang Audit, lọc `approvals_changed`. Mong đợi: mỗi lần đổi một dòng, actor `user`, có giá trị trước và sau.
+
+**7. Epic tạo trước khi nâng cấp (ví dụ #40)**
+
+- [ ] Thẻ epic cũ có mục "◇ Approvals" và phản ánh đúng các session đang có.
+- [ ] Bỏ tick một mức, theo dõi session kế tiếp trong chuỗi stack. Mong đợi: nó không dừng ở mức vừa tắt. Vì sao: đây là tình huống thật gây ra B-106 và chưa thử được trên dữ liệu cũ.
+
+**Lưu ý**
+
+- Nếu coordinator chia các session chạy song song, thứ tự ở mục 3 và 4 khác đi: phải đổi cài đặt trước khi session tới bước tương ứng.
+- Sau "Revise…", thẻ đề xuất mới bắt đầu lại từ cài đặt của epic; các ô đã chỉnh trên thẻ cũ không được mang sang.
+
 
 ## 5. Làm tiếp theo
 

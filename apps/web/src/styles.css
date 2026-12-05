@@ -833,11 +833,14 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .needsq-item { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .needsq-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .needsq-kind { flex: none; color: var(--wait); background: var(--wait-bg); }
-.needsq-title { all: unset; cursor: pointer; font-weight: 600; font-size: 0.9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The title says what is being approved: up to two lines instead of one line cut short. */
+.needsq-title { all: unset; cursor: pointer; font-weight: 600; font-size: 0.9rem; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .needsq-title:hover { text-decoration: underline; }
 .needsq-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .needsq-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.needsq-plan { margin: 0; max-height: 220px; overflow: auto; font-size: 0.8rem; }
+/* A plan is long prose: the open plan gets the whole row, most of the screen height and a readable size. */
+.needsq-plan { margin: 0; max-height: min(70vh, 760px); overflow: auto; font-size: 0.85rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.needsq-list > li:has(.needsq-plan) { grid-column: 1 / -1; }
 .needsq-reject { display: flex; flex-direction: column; gap: 6px; }
 .needsq-reject textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.85rem; }
 .needsq-from { color: var(--muted); }

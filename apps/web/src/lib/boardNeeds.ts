@@ -25,7 +25,7 @@ export function needsItems(b: Pick<BoardData, 'sessions' | 'events' | 'coordinat
   const approvals: NeedsItem[] = [...b.sessions]
     .filter((s) => s.pendingApproval)
     .sort((a, c) => a.seq - c.seq)
-    .map((s) => ({ key: `approval:${s.taskId}`, kind: s.pendingApproval!, taskId: s.taskId, seq: s.seq, title: sessionTitle(s, 80), ...(s.plan ? { plan: s.plan } : {}) }));
+    .map((s) => ({ key: `approval:${s.taskId}`, kind: s.pendingApproval!, taskId: s.taskId, seq: s.seq, title: sessionTitle(s, 160), ...(s.plan ? { plan: s.plan } : {}) }));
   const proposals: NeedsItem[] = (b.coordinators ?? [])
     .flatMap((c) => c.openProposals.map((p) => ({ key: `proposal:${p.id}`, kind: 'proposal' as const, coordinator: c, proposal: p })))
     .sort((a, c) => a.proposal.id - c.proposal.id);

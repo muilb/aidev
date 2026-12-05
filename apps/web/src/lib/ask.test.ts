@@ -38,7 +38,8 @@ describe('asking the agent at an approval (B-102)', () => {
     expect(canAskEnded({ state: 'PR_CREATED', worktreePath: '/w' })).toBe(false);
     expect(askPlaceholder('ended')).toContain('why it ended');
     expect(askHint('ended')).toContain('stays ended');
-    expect(askHint('plan')).toContain('approval stays open');
+    expect(askHint('plan')).toContain('never changes the plan');
+    expect(askHint('pr')).toContain('Request changes');
   });
   it('a question about a proposal goes to the coordinator (D-174)', () => {
     expect(askWho('proposal')).toBe('coordinator');

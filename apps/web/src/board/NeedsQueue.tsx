@@ -28,6 +28,8 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
   // B-102 (D-176), PR only: send the change back to the agent instead of approving or rejecting it.
   const [changing, setChanging] = useState(false);
   const [change, setChange] = useState('');
+  // The latest question: what "Revise plan…" / "Request changes…" start from (it is often the change the user wants).
+  const [lastQuestion, setLastQuestion] = useState('');
   const isPlan = it.kind === 'plan';
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -67,13 +69,13 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
           {asking ? 'Hide questions' : askButtonLabel(asked)}
         </button>
         {!isPlan && !changing && (
-          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-changes" title="The agent makes your changes, then gates and review run again" onClick={() => { setChanging(true); setRejecting(false); }}>
+          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-changes" title="The agent makes your changes, then gates and review run again" onClick={() => { setChange((c) => c || lastQuestion); setChanging(true); setRejecting(false); }}>
             Request changes…
           </button>
         )}
         {!rejecting && (
-          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-reject" onClick={() => { setRejecting(true); setChanging(false); }}>
-            Reject…
+          <button type="button" className="btn small" disabled={busy || answering} data-testid="needsq-reject" onClick={() => { if (isPlan) setComment((c) => c || lastQuestion); setRejecting(true); setChanging(false); }}>
+            {isPlan ? 'Revise plan…' : 'Reject…'}
           </button>
         )}
       </div>
@@ -101,7 +103,7 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
               data-testid="needsq-reject-confirm"
               onClick={() => void run(() => (isPlan ? api.rejectPlan(it.taskId, comment.trim()) : api.rejectPR(it.taskId, comment.trim() || undefined)))}
             >
-              {isPlan ? 'Reject and plan again' : 'Reject and stop'}
+              {isPlan ? 'Plan again with this' : 'Reject and stop'}
             </button>
             <button type="button" className="btn small" disabled={busy} onClick={() => setRejecting(false)}>
               Cancel
@@ -123,7 +125,7 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
           </div>
         </div>
       )}
-      {asking && <AskAgent taskId={it.taskId} kind={it.kind} onBusy={setAnswering} onCount={setAsked} />}
+      {asking && <AskAgent taskId={it.taskId} kind={it.kind} onBusy={setAnswering} onCount={setAsked} onLast={setLastQuestion} />}
       <ErrorNote error={error} />
     </li>
   );

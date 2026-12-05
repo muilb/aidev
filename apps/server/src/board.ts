@@ -97,6 +97,7 @@ export const SWIM_EVENT_LIMIT = 400;
 export function reduceAuditEvent(type: string, p: Record<string, any>): Record<string, unknown> | null {
   switch (type) {
     case 'task_created':
+    case 'approvals_changed': // B-106: the flags changed after creation
       return { approvePlan: p.approvePlan, approvePR: p.approvePR };
     case 'task_state':
       return { to: p.to, iteration: p.iteration };
@@ -183,7 +184,11 @@ export interface BoardCoordinator {
   /** Turns run so far (`iteration`) and the cap (Settings `coordinatorMaxTurns`). */
   turn: number;
   maxTurns: number;
-  children: { taskId: string; seq: number; state: string; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
+  /** B-106 (D-177): what a session of a later split asks to approve unless the user chooses otherwise at the split. */
+  approvePlan: boolean;
+  approvePR: boolean;
+  /** `approvePlan` / `approvePR` (B-106): what this session asks to approve, as stored now. */
+  children: { taskId: string; seq: number; state: string; approvePlan: boolean; approvePR: boolean; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
   openProposals: { id: number; kind: string; payload: unknown; rationale?: string }[];
   /** B-086: waiting in the queue for a slot (not started yet). */
   queued: boolean;
@@ -461,7 +466,9 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         endReason: t.endReason ?? null,
         turn: t.iteration,
         maxTurns,
-        children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
+        approvePlan: t.approvePlan,
+        approvePR: t.approvePR,
+        children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
         openProposals: proposals.filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
         queued: queued.has(t.id),
         ...(orchestrator.coordinatorSlot(t.id) ? { slot: orchestrator.coordinatorSlot(t.id) } : {}),

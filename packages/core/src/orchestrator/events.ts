@@ -199,6 +199,12 @@ export type OrchestratorEventBody =
    * ended before the rebase (`recovered`).
    */
   | { type: 'base_rebase_failed'; taskId: string; from: string; to: string; branch: string; iteration: number; error: string; recovered?: true }
+  /**
+   * B-106 (D-177): the user changed which approvals a task asks for, after it was created. `previous` = the values before.
+   * `epicTaskId`: changed for the sessions of that epic in one action (absent = this task only). On a coordinator the values
+   * are the default of the sessions it will create.
+   */
+  | { type: 'approvals_changed'; taskId: string; approvePlan: boolean; approvePR: boolean; previous: { approvePlan: boolean; approvePR: boolean }; epicTaskId?: string }
   | { type: 'awaiting_approval'; taskId: string; kind: 'plan' | 'pr' }
   | { type: 'approval'; taskId: string; kind: 'plan' | 'pr'; approved: boolean; comment?: string; /** D-176: not a rejection: the change goes back to the agent with `comment`. */ changes?: true }
   /** B-102: a question of the user at an approval, and the agent's answer (or why there is none). */

@@ -144,6 +144,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-103 | Live board đợt 1: thẻ giữ chỗ theo #seq, một bộ từ trạng thái, bỏ trùng lặp, swimlane đủ rộng có chữ trong ô, session đang chọn nằm trên URL | M10 | M | B-100, B-101 | done |
 | B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
 | B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
+| B-106 | Duyệt plan / PR theo từng session của epic: chọn khi duyệt split, đổi được sau khi tạo (một session hoặc cả epic) | M10 | M | B-063, B-104 | done |
 
 ## 4. Chi tiết từng item
 
@@ -866,6 +867,23 @@ Chỉ đổi web. D-171.
 - **Phím tắt trên bảng:** `j` / `k` chọn thẻ kế / trước theo thứ tự đang hiện (vòng lại ở hai đầu), `a` duyệt plan / PR của session đang chọn (có hộp xác nhận), `o` mở session đó; `n` vẫn là tạo session. Không nhận phím khi đang gõ trong ô nhập. Ở các trang khác `j` / `k` / `a` giữ nghĩa cũ (B-073).
 - **Sửa kèm:** cột swimlane rộng lại 88px (80px làm gãy chữ "implement" khi bảng phải cuộn); harness event nhắc tới session đã xong hiện `#seq` thay cho id.
 - **Kiểm chứng:** `pnpm test` (web 367, core 846, server 261), build; chạy fake mode, bấm thật `j` / `k` / `a` / `o`, gõ trong ô nhận xét không kích hoạt phím, link "How it works" và bấm thẻ quay về bảng; xem ảnh 1440 / 1100 / 390px. Ảnh `docs/evidence/` Y1, Y2.
+
+### B-106 — Duyệt plan / PR theo từng session của epic (2026-12-05)
+
+Vấn đề người dùng báo: bật "duyệt plan" và "duyệt PR" khi tạo epic thì **mọi** session được chia ra đều bật theo, không chỉnh được. Nguyên nhân: khi duyệt split, session con chép nguyên hai cờ của coordinator (D-140) và sau đó không có chỗ nào đổi. Với chuỗi stack 8 session là 16 lần bấm duyệt, mỗi lần chưa bấm là cả chuỗi đứng chờ. Người dùng chọn làm cả hai hướng, giữ mặc định "theo epic". D-177.
+
+- **Chọn khi duyệt split:** thẻ đề xuất `split` có mục "Ask me to approve": hai ô `each plan` / `each PR` cho cả nhóm (mặc định theo epic, hiện trạng thái "một phần" khi các session khác nhau) và nút "Per session…" mở bảng chỉnh từng phần. Dòng dưới nói rõ bạn sẽ được hỏi gì ("You approve the plan of 1 and the PR of all 2 sessions.").
+  - Core: `approveProposal(id, {approvals})`, `approvals = {[key]: {plan?, pr?}}`; phần hoặc cờ bỏ trống thì theo epic. Sai key hoặc không phải split → `invalid_approvals`, đề xuất vẫn mở, không tạo gì. `decision.approvals` chỉ ghi các phần khác mặc định.
+  - Server: `POST /api/proposals/:id/approve {approvals?}` (400 `invalid_approvals`).
+- **Đổi sau khi tạo:**
+  - Core: `setApprovals(taskId, {approvePlan?, approvePR?}, {children?})`. Bước duyệt đọc cờ **đang lưu** lúc chạy tới (trước đây đọc bản chụp lúc session bắt đầu), nên đổi được cả khi session đang chạy. Từ chối: `finished` (đã tạo PR), `waiting` (đang chờ đúng mức duyệt đó mà lại tắt: hãy Approve / Reject). Audit `approvals_changed` (actor `user`, có giá trị trước và sau, `epicTaskId` khi đổi cho cả epic); không đổi gì thì không ghi.
+  - Trên coordinator: hai cờ là mặc định cho các split sau; `children: true` áp dụng cho mọi session chưa tạo PR. Session đang chờ một mức duyệt giữ nguyên mức đó (vẫn nhận cờ còn lại) và được liệt kê trong `skipped`.
+  - Server: `POST /api/tasks/:id/approvals {approvePlan?, approvePR?, children?}` → `{task, changed, skipped}`; 404 / 409 `finished`, `waiting`. Board trả thêm `approvePlan`, `approvePR` của coordinator và của từng session con.
+  - Web: thẻ epic có mục "◇ Approvals" (hai ô, hiện "1 of 2 sessions" khi khác nhau, sau khi đổi báo đã đổi bao nhiêu session và session nào đang chờ); trang session có hai ô `plan` / `PR` cạnh chữ Approvals (ô bị khóa khi session đang chờ đúng mức đó; sau khi có PR chỉ còn chữ). Timeline có dòng "Approvals changed: plan + PR → PR"; stepper và swimlane đổi theo (bước duyệt chưa chạy thành `skipped` hoặc trở lại `to do`).
+- **Form tạo epic:** khi tick "Coordinator (epic)", nhóm Approvals đổi tên thành "Approvals of the sessions of this epic", có một đoạn giải thích (coordinator luôn chờ bạn duyệt đề xuất; hai ô này là mức khởi đầu của các session, chỉnh được khi duyệt split và sau đó), nhãn hai ô thêm "of each session".
+- **Không làm (đã cân nhắc):** coordinator tự đề xuất mức duyệt cho từng phần (để agent quyết định bỏ bước kiểm tra của người là rủi ro); chính sách cố định ở epic ("chỉ session đầu", "chỉ PR cuối"); nút "duyệt mọi plan một lượt" (các session chạy tuần tự nên mỗi lúc chỉ có một plan chờ). Mặc định của skill (`skill.approvals`) cho từng phần vẫn không áp dụng: session con theo epic như trước.
+- **Kiểm chứng:** `pnpm test` (web 391, core 874, server 272), build. Chạy fake mode và bấm thật: form epic; thẻ split bỏ duyệt plan của một phần rồi Approve (request gửi đúng `{"approvals":{"ui":{"plan":false,"pr":true}}}`); thẻ epic tắt duyệt PR cho cả epic (đổi 2 session, session đang chờ plan giữ nguyên mức plan); trang session bật lại duyệt PR; chạy hết chuỗi: session tắt cả hai mức chạy thẳng tới PR không hỏi, session còn bật hỏi đủ plan rồi PR. Ảnh `docs/evidence/` AA1–AA4.
+- **Chưa kiểm:** với provider thật; với epic đang chạy trước khi nâng cấp (về lý thuyết dùng được ngay vì chỉ thêm API, không đổi schema).
 
 ## 5. Làm tiếp theo
 

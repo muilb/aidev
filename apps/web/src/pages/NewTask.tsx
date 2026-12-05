@@ -511,19 +511,24 @@ export function NewTaskPage() {
             />
           </label>
 
-          <fieldset className="checks">
-            <legend>Approvals</legend>
+          <fieldset className="checks" data-testid="task-approvals-fieldset">
+            <legend>{asCoordinator ? 'Approvals of the sessions of this epic' : 'Approvals'}</legend>
+            {asCoordinator && (
+              <p className="muted small" data-testid="task-approvals-epic-note">
+                The coordinator itself always waits for you: each proposal needs your approval. These two are the starting setting of the sessions it creates. You can choose per session when you approve a split, and change it later on the epic or on a session.
+              </p>
+            )}
             <label className="check">
               <input data-testid="task-approve-plan" type="checkbox" checked={approvePlan} onChange={(e) => setApprovePlan(e.target.checked)} />
               <span>
-                Ask me to approve the plan
+                {asCoordinator ? 'Ask me to approve the plan of each session' : 'Ask me to approve the plan'}
                 <small>Pause after planning, before any code is written.</small>
               </span>
             </label>
             <label className="check">
               <input data-testid="task-approve-pr" type="checkbox" checked={approvePR} onChange={(e) => setApprovePR(e.target.checked)} />
               <span>
-                Ask me to approve the pull request
+                {asCoordinator ? 'Ask me to approve the pull request of each session' : 'Ask me to approve the pull request'}
                 <small>Pause once all gates and the review pass, before pushing.</small>
               </span>
             </label>

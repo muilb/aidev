@@ -1,4 +1,4 @@
-import { AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -76,11 +76,13 @@ const RESUME_BAD_REQUEST = new Set<string>(['invalid_reviewer', 'invalid_note', 
 /** B-102 (D-176): what the agent should change before the pull request. */
 const ChangesBody = z.object({ comment: z.string().trim().min(1, 'say what the agent should change').max(4000) });
 const CommentBody = z.object({ comment: z.string().max(5000).optional() });
+/** B-106: approvals of a task changed after it was created; `children` = also the sessions of the epic (coordinator only). */
+const ApprovalsBody = z.object({ approvePlan: z.boolean().optional(), approvePR: z.boolean().optional(), children: z.boolean().optional() }).strict();
 /** B-102: one question to the agent at an approval. */
 const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created']);
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created', 'approvals_changed']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -367,6 +369,30 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   registerProposalRoutes(app, ctx); // B-063: /api/tasks/:id/proposals, /api/proposals/:id/{approve,reject} (proposals.ts)
 
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (req) => ({ task: await view(req.params.id) }));
+
+  /**
+   * B-106 (D-177): `POST /api/tasks/:id/approvals {approvePlan?, approvePR?, children?}` → `{task, changed, skipped}`: change
+   * which approvals a task asks for after it was created (at least one flag). The approval step reads the flags when it is
+   * reached, so a queued or running session follows the change; a step already passed is not asked again. On a coordinator
+   * the flags are the default of its later splits; `children: true` also changes every session of the epic that has not
+   * created its PR (`changed` = task ids, `skipped` = `{taskId, reason: 'finished' | 'waiting'}`). Errors `{error, code}`:
+   * 404 not_found; 409 finished (the session created its PR), waiting (it waits for that approval now); 400 bad body.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/approvals', async (req, reply) => {
+    const body = parseBody(ApprovalsBody, req.body);
+    if (body.approvePlan === undefined && body.approvePR === undefined) throw new HttpError(400, 'give approvePlan, approvePR or both');
+    try {
+      const r = orchestrator.setApprovals(
+        req.params.id,
+        { ...(body.approvePlan !== undefined ? { approvePlan: body.approvePlan } : {}), ...(body.approvePR !== undefined ? { approvePR: body.approvePR } : {}) },
+        { children: body.children === true },
+      );
+      return { task: await view(r.task.id), changed: r.changed, skipped: r.skipped };
+    } catch (e) {
+      if (!(e instanceof ApprovalsError)) throw e;
+      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code });
+    }
+  });
 
   app.post<{ Params: { id: string } }>('/api/tasks/:id/plan/approve', async (req) => {
     getTask(req.params.id);

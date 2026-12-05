@@ -202,11 +202,40 @@ export class ForkError extends Error {
  */
 export class ProposalError extends Error {
   constructor(
-    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended' | 'ask_in_progress' | 'turn_cap' | 'invalid_instruction',
+    readonly code: 'not_found' | 'not_open' | 'unsupported' | 'invalid_payload' | 'coordinator_ended' | 'ask_in_progress' | 'turn_cap' | 'invalid_instruction' | 'invalid_approvals',
     message: string,
   ) {
     super(message);
     this.name = 'ProposalError';
+  }
+}
+
+/** B-106 (D-177): which approvals a task asks for; a missing field keeps the current value. */
+export interface ApprovalsPatch {
+  approvePlan?: boolean;
+  approvePR?: boolean;
+}
+
+/** B-106: approvals chosen for the parts of a split when it is approved, by part key; a missing part or field keeps the epic's default. */
+export type SplitApprovals = Record<string, { plan?: boolean; pr?: boolean }>;
+
+/** B-106: why a task of an epic kept an approval setting: it has created its PR, or it waits for that approval right now. */
+export interface ApprovalsSkipped {
+  taskId: string;
+  reason: 'finished' | 'waiting';
+}
+
+/**
+ * Thrown by Orchestrator.setApprovals (B-106): `not_found` 404; `finished` (the session created its PR: nothing is left to
+ * approve) and `waiting` (it waits for that approval now: approve or reject it instead of turning it off) 409.
+ */
+export class ApprovalsError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'finished' | 'waiting',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApprovalsError';
   }
 }
 
@@ -762,8 +791,11 @@ export class Orchestrator {
    * - `brief`: only marks it read. `handoff`: ProposalError `unsupported` (B-060), proposal stays open.
    * The payload is whatever an agent wrote: an invalid one, or one naming missing / foreign tasks, marks the
    * proposal `failed` and throws ProposalError `invalid_payload`.
+   * B-106 (D-177): `opts.approvals` sets plan / PR approval per part of a split (by key); a part or field left out keeps the
+   * coordinator's own flags (the epic's default). Given for another kind, or naming a part that is not in the split →
+   * ProposalError `invalid_approvals`, the proposal stays open.
    */
-  approveProposal(id: number): Proposal {
+  approveProposal(id: number, opts: { approvals?: SplitApprovals } = {}): Proposal {
     const store = this.proposalStore();
     const row = this.openProposal(id);
     const owner = this.deps.tasks.get(row.coordinatorTaskId);
@@ -771,6 +803,8 @@ export class Orchestrator {
       throw new ProposalError('coordinator_ended', `coordinator #${owner.seq} has ended; its proposals can only be rejected`);
     }
     this.refuseWhileAnswering(row);
+    const chosen = opts.approvals && Object.keys(opts.approvals).length > 0 ? opts.approvals : undefined;
+    if (chosen && row.kind !== 'split') throw new ProposalError('invalid_approvals', `approvals can only be chosen for a split, not for a ${row.kind} proposal`);
     if (row.kind === 'handoff') throw new ProposalError('unsupported', 'handoff proposals are not supported yet (B-060)');
     const fail = (reason: string): never => {
       store.decide(id, 'failed', { reason });
@@ -815,6 +849,17 @@ export class Orchestrator {
       }
       case 'split': {
         const order = splitOrder(v.payload.tasks)!;
+        // B-106 (D-177): a choice for a part that is not in the split is a stale or wrong request: nothing is created.
+        const unknown = Object.keys(chosen ?? {}).filter((k) => !order.some((part) => part.key === k));
+        if (unknown.length) throw new ProposalError('invalid_approvals', `approvals name parts that are not in this split: ${unknown.join(', ')}`);
+        const approvalsOf = (key: string) => ({
+          plan: chosen?.[key]?.plan ?? coordinator.approvePlan,
+          pr: chosen?.[key]?.pr ?? coordinator.approvePR,
+        });
+        // Only the parts that differ from the epic's default are written to the decision.
+        const differing = Object.fromEntries(
+          order.map((part) => [part.key, approvalsOf(part.key)] as const).filter(([, a]) => a.plan !== coordinator.approvePlan || a.pr !== coordinator.approvePR),
+        );
         const created: string[] = [];
         this.kickHold++;
         try {
@@ -827,8 +872,8 @@ export class Orchestrator {
                   description: part.description,
                   skill: part.skill ?? null,
                   flow: part.flow ?? null,
-                  approvePlan: coordinator.approvePlan,
-                  approvePR: coordinator.approvePR,
+                  approvePlan: approvalsOf(part.key).plan,
+                  approvePR: approvalsOf(part.key).pr,
                   parentTaskId: coordinator.id,
                 },
                 {
@@ -838,7 +883,10 @@ export class Orchestrator {
               created.push(task.id);
               ids.set(part.key, task.id);
             }
-            return decided({ createdTaskIds: created, keys: Object.fromEntries(ids) }, { createdTaskIds: created });
+            return decided(
+              { createdTaskIds: created, keys: Object.fromEntries(ids), ...(Object.keys(differing).length ? { approvals: differing } : {}) },
+              { createdTaskIds: created },
+            );
           });
           return result;
         } catch (e) {
@@ -1292,6 +1340,53 @@ export class Orchestrator {
     this.queue.push(taskId);
     this.kick();
     return this.deps.tasks.get(taskId)!;
+  }
+
+  /**
+   * B-106 (D-177): change which approvals a task asks for after it was created. The approval step reads the stored flags
+   * when it is reached, so this works for a queued or running session; a step already passed is not asked again.
+   * - A session: ApprovalsError `finished` once it created its PR; `waiting` when the patch turns off the approval it waits
+   *   for right now (approve or reject that one instead).
+   * - A coordinator: its flags are the default of the sessions of its later splits. With `children`, every session of the
+   *   epic that has not created its PR gets the patch too; one that cannot take a flag is listed in `skipped`, not an error.
+   * Each changed task gets an `approvals_changed` event (actor `user`); nothing is recorded when nothing changes.
+   */
+  setApprovals(taskId: string, patch: ApprovalsPatch, opts: { children?: boolean } = {}): { task: Task; changed: string[]; skipped: ApprovalsSkipped[] } {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new ApprovalsError('not_found', `task not found: ${taskId}`);
+    const changed: string[] = [];
+    const skipped: ApprovalsSkipped[] = [];
+    /** Why `t` cannot take the patch as a whole (`finished`) or one flag of it (`waiting`); undefined = it can. */
+    const blocked = (t: Task): { reason: ApprovalsSkipped['reason']; flag?: keyof ApprovalsPatch } | undefined => {
+      if (t.kind === 'coordinator') return undefined;
+      if (t.state === 'PR_CREATED') return { reason: 'finished' };
+      if (t.state === 'AWAITING_PLAN_APPROVAL' && patch.approvePlan === false && t.approvePlan) return { reason: 'waiting', flag: 'approvePlan' };
+      if (t.state === 'AWAITING_PR_APPROVAL' && patch.approvePR === false && t.approvePR) return { reason: 'waiting', flag: 'approvePR' };
+      return undefined;
+    };
+    const apply = (t: Task, p: ApprovalsPatch, epicTaskId?: string): void => {
+      const next = { approvePlan: p.approvePlan ?? t.approvePlan, approvePR: p.approvePR ?? t.approvePR };
+      if (next.approvePlan === t.approvePlan && next.approvePR === t.approvePR) return;
+      this.deps.tasks.update(t.id, next);
+      changed.push(t.id);
+      this.record({ type: 'approvals_changed', taskId: t.id, ...next, previous: { approvePlan: t.approvePlan, approvePR: t.approvePR }, ...(epicTaskId ? { epicTaskId } : {}) }, 'user');
+    };
+    const own = blocked(task);
+    if (own?.reason === 'finished') throw new ApprovalsError('finished', `session #${task.seq} has created its PR; there is nothing left to approve`);
+    if (own) throw new ApprovalsError('waiting', `session #${task.seq} is waiting for this approval now; approve or reject it instead`);
+    this.atomic(() => {
+      const epic = task.kind === 'coordinator' && opts.children ? task.id : undefined;
+      apply(task, patch, epic);
+      if (!epic) return;
+      for (const child of this.children(task.id).sort((a, b) => a.seq - b.seq)) {
+        const b = blocked(child);
+        if (b) skipped.push({ taskId: child.id, reason: b.reason });
+        if (b?.reason === 'finished') continue;
+        // A session waiting for one approval still takes the other flag.
+        apply(child, b?.flag ? { ...patch, [b.flag]: undefined } : patch, epic);
+      }
+    });
+    return { task: this.deps.tasks.get(taskId)!, changed, skipped };
   }
 
   approvePlan(taskId: string): void {

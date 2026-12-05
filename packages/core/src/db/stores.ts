@@ -102,6 +102,8 @@ export type TaskPatch = Partial<
     | 'budgetCap'
     // Flow the Decider chose at run start (B-054).
     | 'flow'
+    // Approvals changed after creation (B-106).
+    | 'approvePlan' | 'approvePR'
   >
 >;
 
@@ -216,6 +218,8 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   reviewerModel: 'reviewer_model',
   reviewerEffort: 'reviewer_effort',
   flow: 'flow',
+  approvePlan: 'approve_plan',
+  approvePR: 'approve_pr',
 };
 
 export class ProjectStore {
@@ -327,7 +331,7 @@ export class TaskStore {
     for (const [key, value] of Object.entries(patch) as [keyof TaskPatch, unknown][]) {
       if (value === undefined) continue;
       sets.push(`${PATCH_COLUMNS[key]} = ?`);
-      params.push(value);
+      params.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
     }
     sets.push('updated_at = ?');
     params.push(this.clock.now().toISOString(), id);

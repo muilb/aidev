@@ -10,6 +10,8 @@ const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
 /** B-102 (D-175): what the coordinator should change when a proposal is sent back. */
 const ReviseBody = z.object({ instruction: z.string().trim().min(1).max(2000) }).strict();
 const RejectBody = z.object({ reason: z.string().max(2000).optional() }).strict();
+/** B-106 (D-177): approvals per part of a split (by key), chosen when it is approved; a part or field left out keeps the epic's default. */
+const ApproveBody = z.object({ approvals: z.record(z.string().min(1).max(200), z.object({ plan: z.boolean().optional(), pr: z.boolean().optional() }).strict()).optional() }).strict();
 
 function httpError(status: number, message: string, extra?: Record<string, unknown>): Error {
   return Object.assign(new Error(message), { statusCode: status, ...(extra ? { extra } : {}) });
@@ -22,7 +24,7 @@ function call<T>(fn: () => T): T {
   } catch (e) {
     if (e instanceof DependencyError) throw dependencyHttpError(e);
     if (e instanceof ProposalError) {
-      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_payload' || e.code === 'invalid_instruction' ? 400 : 409;
+      const status = e.code === 'not_found' ? 404 : e.code === 'invalid_payload' || e.code === 'invalid_instruction' || e.code === 'invalid_approvals' ? 400 : 409;
       throw httpError(status, e.message, { code: e.code });
     }
     throw e;
@@ -38,7 +40,9 @@ function proposalId(raw: string): number {
 /**
  * B-063 routes (coordinator proposals; nothing is executed until the user approves):
  * - `GET /api/tasks/:id/proposals?status=` → `{proposals: Proposal[]}` (oldest first; 404 for an unknown task);
- * - `POST /api/proposals/:id/approve` → `{proposal, createdTasks?}`; `createdTasks` = ids of the tasks a `split` created;
+ * - `POST /api/proposals/:id/approve {approvals?}` → `{proposal, createdTasks?}`; `createdTasks` = ids of the tasks a `split` created;
+ *   B-106 (D-177): `approvals` = `{[part key]: {plan?, pr?}}` for a split: which sessions ask to approve the plan / the PR
+ *   (left out = the epic's own setting). 400 invalid_approvals (not a split, or a key that is not a part): the proposal stays open;
  * - `POST /api/proposals/:id/reject {reason?}` → `{proposal}`.
  * Errors `{error, code}`: 404 not_found; 409 not_open (already decided), unsupported (`handoff`, B-060), coordinator_ended
  * (approve only: the coordinator has ended or is stopping, D-163),
@@ -99,7 +103,11 @@ export function registerProposalRoutes(app: FastifyInstance, ctx: AppContext): v
     return { proposals: ctx.deps.proposals?.list({ coordinatorTaskId: req.params.id, ...(status.length ? { status: status as Proposal['status'][] } : {}) }) ?? [] };
   });
 
-  app.post<{ Params: { id: string } }>('/api/proposals/:id/approve', async (req) => out(call(() => orchestrator.approveProposal(proposalId(req.params.id)))));
+  app.post<{ Params: { id: string } }>('/api/proposals/:id/approve', async (req) => {
+    const body = ApproveBody.safeParse(req.body ?? {});
+    if (!body.success) throw httpError(400, body.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    return out(call(() => orchestrator.approveProposal(proposalId(req.params.id), body.data.approvals ? { approvals: body.data.approvals } : {})));
+  });
 
   app.post<{ Params: { id: string } }>('/api/proposals/:id/reject', async (req) => {
     const r = RejectBody.safeParse(req.body ?? {});

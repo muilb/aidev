@@ -300,6 +300,9 @@ export interface BoardCoordinatorChild {
   taskId: string;
   seq: number;
   state: string;
+  /** B-106 (absent from an older server): what this session asks the user to approve. */
+  approvePlan?: boolean;
+  approvePR?: boolean;
   waitingOn: { taskId: string; seq: number; state: string; kind: 'after' | 'stack' | string }[];
 }
 
@@ -319,6 +322,9 @@ export interface BoardCoordinator {
   endReason: string | null;
   turn: number;
   maxTurns: number;
+  /** B-106 (D-177; absent from an older server): what the sessions of a later split ask to approve unless chosen otherwise. */
+  approvePlan?: boolean;
+  approvePR?: boolean;
   children: BoardCoordinatorChild[];
   openProposals: BoardProposal[];
   /** B-086 (absent from an older server): waiting in the queue for a slot. */
@@ -573,6 +579,7 @@ const PROPOSAL_ERRORS: Record<string, string> = {
   ask_in_progress: 'The coordinator is answering a question. Decide once the answer is in.',
   turn_cap: 'The coordinator has no turn left, so it cannot propose again. Raise "Coordinator turns" in Settings, or reject this proposal and create the sessions yourself.',
   coordinator_ended: 'The coordinator has ended, so this proposal can only be rejected.',
+  invalid_approvals: 'The approvals do not match this proposal any more. Reload the board and choose again.',
 };
 
 /** Message of a failed approve/reject call, shown where the buttons are. */

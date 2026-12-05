@@ -218,7 +218,13 @@ ${[input.end.state, input.end.reason, input.end.detail ? truncateText(input.end.
     phaseMarker('ask', input.iteration),
     intro,
     'Rules: this turn is read-only. Do not create, edit or delete any file and do not run commands. You may read files. ' +
-      'Do not change the plan or start the work: only answer. Reply in plain text, as short as the question allows, in the language of the question.',
+      'Do not change the plan or start the work: only answer. This answer changes nothing by itself: do not say you will update the plan or the code. ' +
+      (input.point === 'plan'
+        ? 'If the user wants the plan changed, say briefly what you would change and tell them to press "Revise plan…" and write the change: you are then asked to plan again. '
+        : input.point === 'pr'
+          ? 'If the user wants the code changed, say briefly what you would change and tell them to press "Request changes…" and write the change: you are then asked to make it. '
+          : '') +
+      'Reply in plain text, as short as the question allows, in the language of the question.',
     `## Task\n${input.task}`,
     ...(input.plan ? [`## Plan\n${input.plan}`] : []),
     ...end,

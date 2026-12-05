@@ -66,7 +66,7 @@ const ASK_PLACEHOLDER: Record<AskKind, string> = {
 export const askPlaceholder = (kind: AskKind): string => ASK_PLACEHOLDER[kind];
 /** The line next to the send button: what stays as it is. */
 export const askHint = (kind: AskKind): string =>
-  kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · an answer never changes the proposal: use "Revise…" to get a new one' : 'Ctrl+Enter sends · the approval stays open';
+  kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · an answer never changes the proposal: use "Revise…" to get a new one' : kind === 'plan' ? 'Ctrl+Enter sends · an answer never changes the plan: use "Revise plan…" to have it planned again' : 'Ctrl+Enter sends · an answer never changes the code: use "Request changes…" to have it changed';
 /** Who answers: the coordinator for a proposal, else the session's agent. */
 export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
 /** "Ask the coordinator" / "Ask the coordinator · 2". */

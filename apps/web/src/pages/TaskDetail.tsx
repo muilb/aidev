@@ -49,6 +49,7 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
   // B-102 (D-176), PR only: send the change back to the agent.
   const [changing, setChanging] = useState(false);
   const [change, setChange] = useState('');
+  const [lastQuestion, setLastQuestion] = useState('');
   const kind = task.pendingApproval;
   if (!kind) return null;
 
@@ -114,13 +115,13 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
           Approve
         </button>
         {!isPlan && !changing && (
-          <button className="btn" disabled={busy || answering} data-testid="pr-changes-button" onClick={() => { setChanging(true); setRejecting(false); }}>
+          <button className="btn" disabled={busy || answering} data-testid="pr-changes-button" onClick={() => { setChange((c) => c || lastQuestion); setChanging(true); setRejecting(false); }}>
             Request changes…
           </button>
         )}
         {!rejecting ? (
-          <button className="btn danger" disabled={busy || answering} data-testid={isPlan ? 'reject-plan-button' : 'reject-pr-button'} onClick={() => setRejecting(true)}>
-            Reject…
+          <button className="btn danger" disabled={busy || answering} data-testid={isPlan ? 'reject-plan-button' : 'reject-pr-button'} onClick={() => { if (isPlan) setComment((c) => c || lastQuestion); setRejecting(true); }}>
+            {isPlan ? 'Revise plan…' : 'Reject…'}
           </button>
         ) : (
           <>
@@ -130,7 +131,7 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
               data-testid={isPlan ? 'reject-plan-confirm' : 'reject-pr-confirm'}
               onClick={() => run(() => (isPlan ? api.rejectPlan(task.id, comment.trim()) : api.rejectPR(task.id, comment.trim() || undefined)))}
             >
-              Confirm reject
+              {isPlan ? 'Plan again with this' : 'Confirm reject'}
             </button>
             <button className="btn" disabled={busy} onClick={() => setRejecting(false)}>
               Cancel
@@ -141,7 +142,7 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
           {asking ? 'Hide questions' : askButtonLabel(asked)}
         </button>
       </div>
-      {asking && <AskAgent taskId={task.id} kind={kind} onBusy={setAnswering} onCount={setAsked} />}
+      {asking && <AskAgent taskId={task.id} kind={kind} onBusy={setAnswering} onCount={setAsked} onLast={setLastQuestion} />}
       {!isPlan && <p className="hint">Rejecting stops the session and keeps the branch and worktree.</p>}
     </div>
   );

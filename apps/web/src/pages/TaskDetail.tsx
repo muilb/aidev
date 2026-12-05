@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { coordinatorAtCap, depLabel, queuedNote } from '../lib/board';
 import { roundCap } from '../lib/sessions';
 import { coordinatorBadge, coordinatorEndNote, coordinatorTurnText, isCoordinator } from '../lib/coordinator';
+import { SessionApprovals } from '../board/ApprovalControls';
 import { CoordinatorSessionPanel } from '../CoordinatorStrip';
 import { CopyButton, ErrorNote, StateBadge, Stepper, inlineCode } from '../components';
 import { ForkButton, ForkedFrom } from '../ForkButton';
@@ -322,7 +323,7 @@ export function TaskDetailPage() {
         {budgetBar(totalTokens(summary.data), t.effectiveBudgetCap) && <BudgetMeter used={totalTokens(summary.data)} cap={t.effectiveBudgetCap} />}
         {!coordinator && (
         <span>
-          <span className="muted">Approvals</span> {[t.approvePlan && 'plan', t.approvePR && 'PR'].filter(Boolean).join(' + ') || 'automatic'}
+          <span className="muted">Approvals</span> <SessionApprovals task={t} onChanged={task.reload} />
         </span>
         )}
         {t.branch && (

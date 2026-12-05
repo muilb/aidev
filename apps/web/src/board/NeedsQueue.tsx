@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ProposalCard } from '../CoordinatorStrip';
+import { ProposalCard, epicApprovals } from '../CoordinatorStrip';
 import { ErrorNote } from '../components';
 import { api } from '../lib/api';
 import type { BoardData } from '../lib/board';
@@ -155,7 +155,7 @@ export function NeedsQueue({ b, onSelect, onDecided }: { b: BoardData; onSelect:
             <li key={it.key} className="needsq-item needsq-wrap" data-testid="needsq-item" data-kind="proposal">
               <span className="needsq-from mono small">@coordinator{several ? ` · epic #${it.coordinator.seq}` : ''}</span>
               <ul className="needsq-inner">
-                <ProposalCard p={it.proposal} known={coordinatorKnown(it.coordinator)} onDecided={onDecided} />
+                <ProposalCard p={it.proposal} known={coordinatorKnown(it.coordinator)} approvals={epicApprovals(it.coordinator)} onDecided={onDecided} />
               </ul>
             </li>
           ) : it.kind === 'event' ? (

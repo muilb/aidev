@@ -223,6 +223,16 @@ export function buildSwimlane(steps: readonly SwimStep[], events: readonly SwimE
           if (s.kind === 'approval' && ((s.point === 'plan' && !approvePlan) || (s.point === 'pr' && !approvePR))) work[i]!.status = 'skipped';
         });
         break;
+      case 'approvals_changed':
+        // B-106: the flags changed after creation; an approval step that has not run follows them.
+        approvePlan = d.approvePlan !== false;
+        approvePR = d.approvePR !== false;
+        steps.forEach((s, i) => {
+          const w = work[i]!;
+          if (s.kind !== 'approval' || (w.status !== 'pending' && w.status !== 'skipped')) return;
+          w.status = (s.point === 'plan' ? approvePlan : approvePR) ? 'pending' : 'skipped';
+        });
+        break;
       case 'task_state': {
         const to = String(d.to);
         terminal = to === 'PR_CREATED' || to === 'STOPPED' || to === 'FAILED';

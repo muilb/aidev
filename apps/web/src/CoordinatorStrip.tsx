@@ -1,4 +1,6 @@
+import { EpicApprovals, SplitApprovals } from './board/ApprovalControls';
 import { AskAgent } from './board/AskAgent';
+import { approvalsBody, initialPartApprovals, splitPartKeys, type Approvals, type PartApprovals } from './lib/approvals';
 import { askCoordinatorLabel } from './lib/ask';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -26,7 +28,13 @@ import { sessionTitle } from './lib/sessions';
 /* B-064b / B-086 / B-100: the coordinator card, in the left column of the Live board (one block per epic, stacked).
    Logic lives in lib/board.ts, lib/boardFlow.ts and lib/coordinator.ts. */
 
-export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; onDecided: () => void }) {
+/** `approvals` (B-106): the epic's setting, what the sessions of a split ask to approve unless changed here; undefined = an older server. */
+export function ProposalCard({ p, known, approvals, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; approvals?: Approvals; onDecided: () => void }) {
+  // B-106 (D-177): approvals of the sessions this split creates, chosen before it is approved.
+  const partKeys = p.kind === 'split' && approvals ? splitPartKeys(p.payload) : [];
+  // Until the user changes something here, the card follows the epic's setting (it can change while the card is open).
+  const [edited, setParts] = useState<PartApprovals>();
+  const parts = edited ?? (approvals ? initialPartApprovals(partKeys, approvals) : {});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
@@ -74,8 +82,15 @@ export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known:
           Why: {p.rationale}
         </p>
       )}
+      {approvals && partKeys.length > 0 && <SplitApprovals keys={partKeys} parts={parts} defaults={approvals} disabled={busy} onChange={setParts} />}
       <div className="board-event-actions">
-        <button type="button" className="btn primary" data-testid="coordinator-approve" disabled={busy || answering} onClick={() => void run(() => api.approveProposal(p.id))}>
+        <button
+          type="button"
+          className="btn primary"
+          data-testid="coordinator-approve"
+          disabled={busy || answering}
+          onClick={() => void run(() => api.approveProposal(p.id, approvals ? approvalsBody(parts, partKeys, approvals) : undefined))}
+        >
           Approve
         </button>
         {!rejecting && (
@@ -144,6 +159,11 @@ export function ProposalCard({ p, known, onDecided }: { p: BoardProposal; known:
       )}
     </li>
   );
+}
+
+/** B-106: the epic's own approval setting as the default of a split; undefined from an older server (or no board entry). */
+export function epicApprovals(c: Pick<BoardCoordinator, 'approvePlan' | 'approvePR'> | undefined): Approvals | undefined {
+  return c && c.approvePlan !== undefined && c.approvePR !== undefined ? { plan: c.approvePlan, pr: c.approvePR } : undefined;
 }
 
 /** B-086 (D-162): Epic sign-off with an inline confirmation; children are not stopped. */
@@ -292,6 +312,8 @@ function CoordinatorBlock({ c, onDecided }: { c: BoardCoordinator; onDecided: ()
             </div>
           )}
 
+          <EpicApprovals c={c} onChanged={onDecided} />
+
           <EpicSignoff c={c} onDone={onDecided} />
       </div>
     </li>
@@ -328,7 +350,7 @@ export function CoordinatorSessionPanel({ c, sessions, onDecided }: { c: BoardCo
       {open.length > 0 ? (
         <ul className="board-events" data-testid="coordinator-proposals">
           {open.map((p) => (
-            <ProposalCard key={p.id} p={p} known={known} onDecided={onDecided} />
+            <ProposalCard key={p.id} p={p} known={known} approvals={epicApprovals(c)} onDecided={onDecided} />
           ))}
         </ul>
       ) : (
@@ -336,6 +358,7 @@ export function CoordinatorSessionPanel({ c, sessions, onDecided }: { c: BoardCo
           {c ? 'No open proposal.' : 'No open proposal: the coordinator has ended.'}
         </p>
       )}
+      {c && <EpicApprovals c={c} onChanged={onDecided} />}
       <h3 className="small" style={{ marginTop: 12 }}>
         Sessions
       </h3>

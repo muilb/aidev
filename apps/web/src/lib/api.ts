@@ -55,7 +55,11 @@ export const api = {
   /** B-058 / D-137: 409 `stack_started` carries `hint: 'fork'`. */
   decideCrossEvent: (id: number, body: { action: DecideAction; first?: string }) => post(`/api/cross-events/${id}/decide`, body),
   /** B-063 / B-064b: 400 `invalid_payload`/`cycle`, 409 `stack_started`/`not_open`/`coordinator_ended` (D-163)/... (`code` in the body). */
-  approveProposal: (id: number) => post<{ proposal: unknown; createdTasks?: string[] }>(`/api/proposals/${id}/approve`),
+  /** B-106 (D-177): `approvals` = plan / PR approval per part of a split, only the parts that differ from the epic's setting. */
+  approveProposal: (id: number, approvals?: Record<string, { plan: boolean; pr: boolean }>) => post<{ proposal: unknown; createdTasks?: string[] }>(`/api/proposals/${id}/approve`, approvals ? { approvals } : undefined),
+  /** B-106 (D-177): change which approvals a task asks for; `children` = also the sessions of the epic without a PR. 409 `finished` / `waiting`. */
+  setApprovals: (id: string, body: { approvePlan?: boolean; approvePR?: boolean; children?: boolean }) =>
+    post<{ task: Task; changed: string[]; skipped: { taskId: string; reason: string }[] }>(`/api/tasks/${id}/approvals`, body),
   rejectProposal: (id: number, body: { reason?: string }) => post<{ proposal: unknown }>(`/api/proposals/${id}/reject`, body),
   /** B-102 (D-175): send a proposal back with a change; the coordinator proposes again. 409 `turn_cap` / `coordinator_ended` / `ask_in_progress`. */
   reviseProposal: (id: number, instruction: string) => post<{ proposal: unknown }>(`/api/proposals/${id}/revise`, { instruction }),

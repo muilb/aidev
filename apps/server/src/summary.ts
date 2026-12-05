@@ -165,6 +165,7 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
     const p = (e.payload ?? {}) as Record<string, any>;
     switch (e.type) {
       case 'task_created':
+      case 'approvals_changed': // B-106: the flag changed after creation
         approvePlan = p.approvePlan !== false;
         break;
       case 'task_state':

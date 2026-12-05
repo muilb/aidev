@@ -1558,12 +1558,14 @@ export class TaskRunner {
   }
 
   /**
-   * `approval` step: pauses only when the task enables approvePlan / approvePR, else passes at once.
+   * `approval` step: pauses only when the task enables approvePlan / approvePR when the step is reached, else passes at once.
    * Rejected plan → `next: 'plan'` with the comment as feedback; rejected PR → end STOPPED `pr_rejected`.
    */
   private async stepApproval(point: ApprovalKind): Promise<StepResult> {
     const ctx = this.rc;
-    if (!(point === 'plan' ? ctx.task.approvePlan : ctx.task.approvePR)) return { ok: true };
+    // B-106 (D-177): the stored flags, not the ones the run started with: the user may change them while the task runs.
+    const now = this.deps.tasks.get(ctx.task.id) ?? ctx.task;
+    if (!(point === 'plan' ? now.approvePlan : now.approvePR)) return { ok: true };
     this.transition(ctx, point === 'plan' ? 'AWAITING_PLAN_APPROVAL' : 'AWAITING_PR_APPROVAL');
     const d = await this.waitForApproval(ctx, point);
     if (d.approved) return { ok: true };

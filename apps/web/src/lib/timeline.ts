@@ -278,6 +278,11 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(m, it, { ...base, kind: 'approval_wait', approval: d.kind });
     case 'approval':
       return addItem(m, it, { ...base, kind: 'approval', approval: d.kind, approved: !!d.approved, comment: d.comment, ...(d.changes ? { changes: true } : {}) });
+    case 'approvals_changed': {
+      // B-106 (D-177): the user changed what the session asks to approve.
+      const label = (x: { approvePlan?: unknown; approvePR?: unknown } | undefined) => [x?.approvePlan && 'plan', x?.approvePR && 'PR'].filter(Boolean).join(' + ') || 'none';
+      return addItem(m, it, { ...base, kind: 'info', title: `Approvals changed${d.epicTaskId ? ' for the epic' : ''}: ${label(d.previous)} → ${label(d)}` });
+    }
     case 'task_warning':
       return addItem({ ...m, warnings: [...m.warnings, ...((d.warnings ?? []) as string[])] }, 0, { ...base, kind: 'info', title: `Warning: ${(d.warnings ?? []).join('; ')}` });
     case 'pr_created':

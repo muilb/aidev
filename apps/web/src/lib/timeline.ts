@@ -1,3 +1,4 @@
+import { waitText } from './format';
 import type { WireEvent } from './types';
 
 /* Pure reducer turning the orchestrator event stream into the per-iteration timeline model. */
@@ -45,7 +46,7 @@ interface Base {
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
-  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; /** B-108: the roster agent a flow step named (`agents.yaml`) */ agent?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number } })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; /** B-108: the roster agent a flow step named (`agents.yaml`) */ agent?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number }; /** B-112: this turn ended with a temporary provider error and is run again after `waitMs` */ retry?: { attempt: number; retries: number; waitMs: number } })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
@@ -272,6 +273,15 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       return addItem(m, it, { ...base, kind: 'repro_locked', files: Array.isArray(d.files) ? (d.files as unknown[]).map(String) : [] });
     case 'decider_error':
       return addItem(m, it, { ...base, kind: 'info', title: `Decider error (${d.call}), fallback used`, detail: d.error });
+    case 'agent_retry': {
+      // B-112 (D-183): the newest turn of this role and phase ended with a temporary provider error; the same turn runs again
+      // after the wait. The turn's own card says so (an event line alone is folded away with the other events).
+      const retry = { attempt: Number(d.attempt) || 1, retries: Number(d.retries) || 1, waitMs: Number(d.waitMs) || 0 };
+      const agent = typeof d.agent === 'string' ? d.agent : undefined;
+      const failed = m.sections.find((s) => s.iteration === it)?.items.findLast((i) => i.kind === 'agent' && i.role === d.role && i.phase === d.phase && (!agent || i.agent === agent));
+      const marked = failed && failed.kind === 'agent' ? replaceItem(m, it, { ...failed, retry }) : m;
+      return addItem(marked, it, { ...base, kind: 'info', title: `Temporary provider error: trying this turn again in ${waitText(retry.waitMs)} (retry ${retry.attempt} of ${retry.retries})`, detail: d.error });
+    }
     case 'finding_check':
       return addItem(m, it, { ...base, kind: 'finding_check', finding: d.finding, resolved: !!d.resolution?.resolved, reason: d.resolution?.reason });
     case 'review':

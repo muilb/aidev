@@ -82,6 +82,11 @@ export interface TaskRunnerConfig {
   defaultBudgetCap: number | null;
   /** Per agent turn (D-18). */
   agentTimeoutMs: number;
+  /**
+   * B-112 (D-183): waits before an agent turn is run again after a temporary provider error (`isTransientAgentError`);
+   * one retry per entry, in order. Empty = never retry.
+   */
+  agentRetryDelaysMs: readonly number[];
   /** How many times a stage is re-run while a gate reports env_error (D-03). */
   gateEnvRetries: number;
   /** Cap for a patch stored in audit events or embedded in prompts / Decider calls. */
@@ -2218,17 +2223,43 @@ export class TaskRunner {
     if (phase === 'review') this.checkBudget(ctx);
     const provider = agent ? this.agentProvider(ctx, role, agent) : this.providerFor(ctx, role);
     if (agent) prompt = agentPrompt(prompt, phase, agent);
-    let release: () => void;
-    try {
-      release = await this.host.acquireAgentSlot(provider.id, ctx.stop.signal);
-    } catch (e) {
+    // B-112 (D-183): a temporary provider error (overloaded, 5xx, a dropped connection) does not end the session: the same
+    // turn runs again after a wait, a few times. The slot is given back while waiting; Stop ends the wait.
+    const delays = this.config.agentRetryDelaysMs;
+    for (let attempt = 0; ; attempt++) {
+      let release: () => void;
+      try {
+        release = await this.host.acquireAgentSlot(provider.id, ctx.stop.signal);
+      } catch (e) {
+        if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
+        throw e;
+      }
+      let failed: TaskEnd;
+      try {
+        return await this.agentTurn(ctx, provider, role, phase, attempt === 0 ? prompt : retryPrompt(prompt, phase), sessionId, scope, agent);
+      } catch (e) {
+        const waitMs = delays[attempt];
+        if (!(e instanceof TaskEnd) || e.reason !== 'agent_error' || waitMs === undefined || !isTransientAgentError(e.detail)) throw e;
+        failed = e;
+      } finally {
+        release();
+      }
+      const waitMs = delays[attempt]!;
+      this.record(
+        { type: 'agent_retry', taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration, ...(agent ? { agent: agent.name } : {}), attempt: attempt + 1, retries: delays.length, waitMs, error: failed.detail ?? '' },
+        'system',
+      );
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          ctx.stop.signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, waitMs);
+        ctx.stop.signal.addEventListener('abort', done, { once: true });
+        if (ctx.stop.signal.aborted) done();
+      });
       if (ctx.stop.signal.aborted) throw new TaskEnd('STOPPED', 'user_stop');
-      throw e;
-    }
-    try {
-      return await this.agentTurn(ctx, provider, role, phase, prompt, sessionId, scope, agent);
-    } finally {
-      release();
     }
   }
 
@@ -2441,6 +2472,23 @@ export class TaskRunner {
   private record(body: OrchestratorEventBody, actor: Actor): void {
     this.host.record(body, actor);
   }
+}
+
+/**
+ * B-112 (D-183): is this agent error one that usually goes away by itself? Only server-side overload and outage answers
+ * and dropped connections: an error about the request itself (a model that does not exist, a spent quota or usage limit, a
+ * rejected key, a prompt that is too long) would fail the same way again, so it is never retried.
+ */
+export function isTransientAgentError(message: string | null | undefined): boolean {
+  const m = message ?? '';
+  if (/usage limit|quota|credit|billing|rate.?limit|\b4\d\d\b/i.test(m)) return false;
+  return /\boverloaded(_error)?\b|\b(api error|status( code)?|http):? ?(500|502|503|504|529)\b|\binternal server error\b|\bbad gateway\b|\bservice unavailable\b|\bgateway time-?out\b|\bECONNRESET\b|\bETIMEDOUT\b|\bEAI_AGAIN\b|\bsocket hang up\b|\bfetch failed\b|\bconnection error\b/i.test(m);
+}
+
+/** B-112: the prompt of a turn that is run again. A writing turn may have left part of its work in the worktree. */
+function retryPrompt(prompt: string, phase: AgentPhase): string {
+  if (phase !== 'implement') return prompt;
+  return `${prompt}\n\nNote: an earlier attempt at this step was cut off by a temporary server error. The worktree may already contain part of the work. Look at what is there first and continue from it; do not start over or undo it.`;
 }
 
 /** Plan-prompt preamble of a forked task (B-023). */

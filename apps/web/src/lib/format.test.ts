@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { taskToFormValues, fromParam } from './cloneTask';
-import { cloneRoute, errorHint, extractModelName, auditTypeOptions } from './format';
+import { cloneRoute, errorHint, extractModelName, auditTypeOptions, isTemporaryProviderError, waitText } from './format';
 
 const REAL = 'model: codex: Project `proj_TEST` does not have access to model `gpt-5.4`';
 
@@ -67,5 +67,24 @@ describe('auditTypeOptions (B-107)', () => {
       { type: 'plan_approved', count: 0 },
       { type: 'task_state', count: 12 },
     ]);
+  });
+});
+
+describe('temporary provider errors (B-112)', () => {
+  const OVERLOADED = 'claude: API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check https://status.claude.com.';
+  it('recognises overload, 5xx and dropped connections, not errors about the request itself', () => {
+    for (const m of [OVERLOADED, 'API Error: 503 Service Unavailable', 'TypeError: fetch failed', 'read ECONNRESET']) expect([m, isTemporaryProviderError(m)]).toEqual([m, true]);
+    for (const m of ['claude: API Error: 429 rate_limit_error', 'claude: API Error: 400 prompt is too long', 'usage limit reached', 'agent finished without a done event', '']) expect([m, isTemporaryProviderError(m)]).toEqual([m, false]);
+  });
+  it('the error card says it was retried and offers the same session again; a line inside a turn only explains', () => {
+    const card = errorHint(OVERLOADED, { endReason: 'agent_error', taskId: 't1' });
+    expect(card).toMatchObject({ kind: 'temporary', actions: [{ kind: 'clone', to: cloneRoute('t1') }] });
+    expect(card!.text).toMatch(/tried the turn again and it kept failing: start the session again in a few minutes\.$/);
+    expect(errorHint(OVERLOADED)).toEqual({ kind: 'temporary', text: 'The provider was overloaded or could not be reached. This is usually temporary.', actions: [] });
+    // the classified errors keep their own hint
+    expect(errorHint('quota: usage limit reached (503)')!.kind).toBe('quota');
+  });
+  it('waitText', () => {
+    expect([30_000, 90_000, 180_000, 120_000, 1].map(waitText)).toEqual(['30 s', '90 s', '3 min', '2 min', '0 s']);
   });
 });

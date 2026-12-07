@@ -1,3 +1,4 @@
+import { waitText } from './format';
 import { ApiError } from './api';
 import { STEP_LABELS } from './stepper';
 import type { SwimEvent, SwimStep } from './swimlane';
@@ -286,6 +287,8 @@ export function logLine(e: BoardLogEntry): string {
   if (e.type === 'task_state' && p) detail = `${String(p.from ?? '')} → ${String(p.to ?? '')}`;
   else if (e.type === 'overlap_detected' && p) detail = overlapFiles(p).join(', ');
   else if (e.type === 'awaiting_approval' && p) detail = String(p.kind ?? '');
+  // B-112: a temporary provider error; the same turn runs again after the wait.
+  else if (e.type === 'agent_retry' && p) detail = `${String(p.phase ?? 'turn')}, retry ${Number(p.attempt) || 1} of ${Number(p.retries) || 1} in ${waitText(Number(p.waitMs) || 0)}`;
   return `${who}${e.type.replace(/_/g, ' ')}${detail ? `: ${detail}` : ''}`;
 }
 

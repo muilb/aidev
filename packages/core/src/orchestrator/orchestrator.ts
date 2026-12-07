@@ -56,6 +56,8 @@ export interface OrchestratorConfig {
   defaultBudgetCap?: number | null;
   /** Per agent turn (D-18). Default 30 minutes. */
   agentTimeoutMs?: number;
+  /** B-112 (D-183): waits before an agent turn is retried after a temporary provider error; default 30 s, 90 s, 3 min. `[]` = no retry. */
+  agentRetryDelaysMs?: readonly number[];
   /** How many times a stage is re-run while a gate reports env_error (D-03). Default 2. */
   gateEnvRetries?: number;
   /** Cap for a patch stored in audit events or embedded in prompts / Decider calls. Default 200 000 chars. */
@@ -85,6 +87,8 @@ export type SchedulerLimits = Pick<OrchestratorConfig, 'maxParallel' | 'maxPerPr
 
 /** Longest `note` accepted by Orchestrator.resume. */
 export const MAX_RESUME_NOTE_CHARS = 4000;
+/** B-112 (D-183): how long to wait before each retry of an agent turn that hit a temporary provider error. */
+export const DEFAULT_AGENT_RETRY_DELAYS_MS: readonly number[] = [30_000, 90_000, 180_000];
 
 /** Thrown by Orchestrator.resume when the task cannot be resumed; `code` is machine-readable (API 409/400). */
 export class ResumeError extends Error {
@@ -336,6 +340,7 @@ export class Orchestrator {
       maxIterations: config.maxIterations ?? 5,
       defaultBudgetCap: config.defaultBudgetCap ?? null,
       agentTimeoutMs: config.agentTimeoutMs ?? 30 * 60 * 1000,
+      agentRetryDelaysMs: config.agentRetryDelaysMs ?? DEFAULT_AGENT_RETRY_DELAYS_MS,
       gateEnvRetries: config.gateEnvRetries ?? 2,
       maxPatchChars: config.maxPatchChars ?? DEFAULT_MAX_PATCH_CHARS,
       shutdownPrWaitMs: config.shutdownPrWaitMs ?? 30_000,

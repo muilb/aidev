@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { inline, Markdown } from './Markdown';
 import { parseDiff } from './lib/diff';
-import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput, waitText } from './lib/format';
 import { usageText } from './lib/budget';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
@@ -333,6 +333,11 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
             {sum.error && (
               <p className="small turn-error">
                 <span className="chip chip-bad">error</span> {truncate(relativeText(sum.error, worktree), 280)}
+              </p>
+            )}
+            {item.retry && (
+              <p className="small alert alert-wait" data-testid="turn-retry">
+                Temporary provider error, not the end of the session: aidev runs this turn again after a wait of {waitText(item.retry.waitMs)} (retry {item.retry.attempt} of {item.retry.retries}).
               </p>
             )}
             {sum.filesChanged.length > 0 && (

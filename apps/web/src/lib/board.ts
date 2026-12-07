@@ -288,7 +288,7 @@ export function logLine(e: BoardLogEntry): string {
   else if (e.type === 'overlap_detected' && p) detail = overlapFiles(p).join(', ');
   else if (e.type === 'awaiting_approval' && p) detail = String(p.kind ?? '');
   // B-112: a temporary provider error; the same turn runs again after the wait.
-  else if (e.type === 'agent_retry' && p) detail = `${String(p.phase ?? 'turn')}, retry ${Number(p.attempt) || 1} of ${Number(p.retries) || 1} in ${waitText(Number(p.waitMs) || 0)}`;
+  else if (e.type === 'agent_retry' && p) detail = `${String(p.step ?? p.phase ?? 'turn')}, retry ${Number(p.attempt) || 1} of ${Number(p.retries) || 1} in ${waitText(Number(p.waitMs) || 0)}`;
   return `${who}${e.type.replace(/_/g, ' ')}${detail ? `: ${detail}` : ''}`;
 }
 

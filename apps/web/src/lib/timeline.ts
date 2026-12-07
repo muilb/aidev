@@ -46,7 +46,7 @@ interface Base {
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
-  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; /** B-108: the roster agent a flow step named (`agents.yaml`) */ agent?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number }; /** B-112: this turn ended with a temporary provider error and is run again after `waitMs` */ retry?: { attempt: number; retries: number; waitMs: number } })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; /** B-108: the roster agent a flow step named (`agents.yaml`) */ agent?: string; /** B-113: id of the flow step that ran the turn */ step?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number }; /** B-112: this turn ended with a temporary provider error and is run again after `waitMs` */ retry?: { attempt: number; retries: number; waitMs: number } })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
@@ -215,6 +215,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         providerId: d.providerId,
         ...(typeof d.model === 'string' && d.model ? { model: d.model } : {}),
         ...(typeof d.agent === 'string' && d.agent ? { agent: d.agent } : {}),
+        ...(typeof d.step === 'string' && d.step ? { step: d.step } : {}),
         prompt: d.prompt,
         entries: [],
         finished: false,
@@ -228,7 +229,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       if (open && open.kind === 'agent') {
         return replaceItem(m, it, { ...open, entries: withEntry(open.entries, entry), finished });
       }
-      return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, ...(agent ? { agent } : {}), entries: [entry], finished });
+      return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, ...(agent ? { agent } : {}), ...(typeof d.step === 'string' && d.step ? { step: d.step } : {}), entries: [entry], finished });
     }
     case 'coordinator_output_invalid': {
       // B-097: the reply of the newest coordinate turn was rejected; the coordinator is asked again in the same session.

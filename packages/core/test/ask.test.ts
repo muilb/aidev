@@ -48,6 +48,9 @@ describe('B-102: asking the agent at an approval', () => {
     const call = h.implementer.calls.find((c) => parsePhaseMarker(c.prompt)?.phase === 'ask')!;
     expect(call.prompt).toContain('## Question\nWhy this order?');
     expect(call.prompt).toContain('## Plan\n1. do it');
+    // B-113: the turns of a flow step name the step; an ask turn belongs to no step
+    const prompts = h.events.filter((e) => e.type === 'agent_prompt' && e.taskId === task.id).map((e) => (e.type === 'agent_prompt' ? [e.phase, e.step] : []));
+    expect(prompts).toEqual([['plan', 'plan'], ['ask', undefined], ['implement', 'implement'], ['review', 'review']]);
     const prompt = h.audit.list({ taskId: task.id }).find((e) => e.type === 'agent_prompt' && (e.payload as { phase: string }).phase === 'ask')!;
     expect(prompt.payload).toMatchObject({ writeScopes: [[]], bash: false });
     // its tokens count toward the task (D-172)

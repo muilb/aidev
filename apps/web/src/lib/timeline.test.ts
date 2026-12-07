@@ -400,3 +400,17 @@ describe('agent retry (B-112)', () => {
     expect(items[2]).not.toHaveProperty('retry');
   });
 });
+
+describe('flow step of a turn (B-113)', () => {
+  const itemsOf = (m: ReturnType<typeof applyEvents>) => m.sections.flatMap((x) => x.items);
+  it('the turn card knows which flow step ran it, also when the turn is first seen through an agent event', () => {
+    n = 0;
+    const turn = { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, agent: 'tester', step: 'test' };
+    const items = itemsOf(applyEvents(emptyTimeline, [ev('agent_prompt', { ...turn, prompt: 'p' }), ev('agent_event', { ...turn, event: { type: 'message', text: 'writing tests' } })]));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: 'agent', phase: 'implement', agent: 'tester', step: 'test' });
+    n = 0;
+    const late = itemsOf(applyEvents(emptyTimeline, [ev('agent_event', { ...turn, event: { type: 'message', text: 'writing tests' } })]));
+    expect(late[0]).toMatchObject({ kind: 'agent', step: 'test' });
+  });
+});

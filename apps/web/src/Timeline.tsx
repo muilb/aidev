@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
 import { inline, Markdown } from './Markdown';
 import { parseDiff } from './lib/diff';
-import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput, waitText } from './lib/format';
+import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput, turnLabel, waitText } from './lib/format';
 import { usageText } from './lib/budget';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
@@ -18,8 +18,6 @@ export const GATE_NAMES: Record<string, string> = {
   g3: 'G3 · review verdict',
   g4: 'G4 · diff size',
 };
-
-const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing', coordinate: 'coordinating' };
 
 export const statusIcon = (s: string) => (s === 'pass' ? '✅' : s === 'fail' ? '❌' : '⚠️');
 
@@ -234,7 +232,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
       if (compact && item.phase === 'review' && !sum.error) {
         return (
           <div className="tl-line" data-testid="timeline-item" data-kind="agent">
-            <strong>{who}</strong> <span className="muted">{PHASE_NAMES[item.phase] ?? item.phase}</span>
+            <strong>{who}</strong> <span className="muted" data-testid="turn-label" title={turnLabel(item.phase, item.step).title}>{turnLabel(item.phase, item.step).text}</span>
             {!item.finished && <span className="pulse" aria-label="running" />}
             <span className="chip">{item.providerId}</span>
             {item.agent && <span className="chip" data-testid="agent-name" title="The agent this flow step names (agents.yaml)">@{item.agent}</span>}
@@ -260,7 +258,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           ts={item.ts}
           title={
             <>
-              <strong>{who}</strong> <span className="muted">{PHASE_NAMES[item.phase] ?? item.phase}</span>
+              <strong>{who}</strong> <span className="muted" data-testid="turn-label" title={turnLabel(item.phase, item.step).title}>{turnLabel(item.phase, item.step).text}</span>
               {!item.finished && <span className="pulse" aria-label="running" />}
             </>
           }

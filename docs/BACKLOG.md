@@ -151,6 +151,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-110 | Flow chọn cho epic thành flow của các session con (trước đây form bỏ lựa chọn đó khi gửi, session con rơi về Auto rồi `standard`); đề xuất split và trang epic ghi rõ flow | M10 | S | B-064, B-108 | done |
 | B-111 | Flow, agent, skill của project chưa commit: báo ngay lúc tạo session/epic (trước đây tạo được rồi session hỏng `config_error` ở bước đầu); form đánh dấu "not committed"; coordinator được biết lý do session con lỗi | M10 | S | B-054, B-066, B-110 | done |
 | B-112 | Lượt agent hỏng vì lỗi tạm thời của provider (529 Overloaded, 5xx, rớt kết nối): aidev tự chờ rồi chạy lại lượt đó (30 s, 90 s, 3 phút) thay vì cho cả session FAILED; giao diện nói rõ đang chờ chạy lại | M10 | S | B-111 | done |
+| B-113 | Thẻ lượt agent ghi tên bước của flow ("step test", "step build") thay cho chữ "implementing" khi bước không tên là implement; sự kiện của lượt có thêm `step` | M10 | S | B-066, B-112 | done |
 
 ## 4. Chi tiết từng item
 
@@ -1034,6 +1035,17 @@ Từ lần test thật sau B-111: session #76 (flow `test-first`) FAILED ngay �
 - **Kiểm chứng:** `pnpm test` (web 423, core 916, server 288). Test mới `core/test/agentRetry.test.ts` (8): phân loại lỗi; lượt plan lỗi 529 hai lần rồi chạy tới PR; hết lần thử → FAILED `agent_error` sau 4 lần chạy; lỗi không tạm thời và `[]` thì không chạy lại; câu thêm cho lượt implement, prompt review y nguyên; Stop trong lúc chờ → STOPPED. Web: gợi ý lỗi, `waitText`, dòng nhật ký, mục timeline và dấu `retry` trên thẻ. Fake mode trên trình duyệt, provider giả báo đúng câu lỗi của #76: hai lần lỗi rồi session tới "Awaiting plan approval" (`docs/evidence/AG1-turn-retry-while-waiting.png`); luôn lỗi → FAILED với gợi ý và nút tạo lại (`AG2-retries-exhausted-failed.png`).
 - **Chưa kiểm:** chưa chạy với provider thật (không tạo được lỗi 529 theo ý muốn); việc nhận ra lỗi dựa trên câu chữ của thông báo lỗi, provider đổi câu chữ thì có thể không nhận ra (khi đó hành vi như trước B-112: FAILED). Chưa chạy trên Windows.
 - **Chưa làm:** (1) Vẫn chưa có "chạy lại từ đầu" cho session hỏng trước khi có plan (mục "Chưa làm" (1) của B-111); #76 phải tạo lại bằng session mới. (2) Số lần và thời gian chờ chưa chỉnh được trong Settings. (3) Regex nhận lỗi tạm thời ở web (`isTemporaryProviderError`) là bản chép của core, sửa một bên phải sửa bên kia. (4) Lỗi tạm thời của Decider (Jev) không thuộc phạm vi này, nó vẫn rơi về mặc định như cũ.
+
+### B-113 — Thẻ lượt agent ghi tên bước của flow (2026-12-07)
+
+Từ lần test thật sau B-112: session #77 (flow `test-first`), lượt `@tester` viết test ở bước `test` hiện là "Claude implementing". Người dùng hỏi vì sao bước viết test lại ghi là implement. Quyết định ở D-184.
+
+- **Nguyên nhân:** harness chỉ có bốn loại lượt (`plan`, `implement`, `review`, `coordinate`, cộng `ask`). Mọi bước ghi file của flow (`test`, `build`, `docs`, `repro`, `fix`) đều chạy bằng loại `implement`, và thẻ lượt chỉ hiện tên loại lượt. Sự kiện của lượt không ghi bước nào của flow đã chạy nó, nên giao diện không có gì khác để hiện. Không ảnh hưởng tới việc chạy: agent, phạm vi ghi và gate của bước `test` vẫn đúng (bảng bước trên Live board vốn hiện đúng).
+- **Core:** sự kiện `agent_prompt`, `agent_event`, `agent_retry` có thêm `step` = id của bước flow chạy lượt đó (bước plan, bước ghi, bước review). Lượt hỏi đáp (`ask`) và lượt của coordinator không thuộc bước nào nên không có `step`.
+- **Giao diện:** thẻ lượt hiện "step test" khi id của bước khác tên loại lượt; rê chuột thấy "Flow step "test": a writing turn". Bước tên trùng loại lượt (`plan`, `implement`, `review` của flow `standard`) giữ chữ cũ "planning / implementing / reviewing". Dòng nhật ký chạy lại (B-112) cũng ghi tên bước.
+- **Kiểm chứng:** `pnpm test` (web 425, core 916, server 288). Test: flow `bugfix` ghi `step` = `repro`, `fix`, `review` trên các lượt; lượt `ask` không có `step`; `agent_retry` có `step`; `turnLabel`; mục timeline giữ `step`. 12 snapshot chuỗi sự kiện (`eventSequence.test.ts`) cập nhật: đã so lại, chỉ đổi mã băm payload của `agent_prompt` / `agent_event` (thêm `step`), thứ tự và loại sự kiện không đổi. Fake mode trên trình duyệt: flow `bugfix` hiện "step repro", "step fix", "reviewing"; flow `standard` vẫn "planning", "implementing", "reviewing" (`docs/evidence/AH1-turn-card-names-flow-step.png`).
+- **Chưa kiểm:** chưa chạy với provider thật và flow `test-first` của người dùng (fake mode không chạy qua được bước `test` của flow đó); chưa chạy trên Windows.
+- **Giới hạn:** session chạy trước bản này (như #77) không có `step` trong sự kiện đã ghi, nên vẫn hiện "implementing". Ô tiến độ ở đầu trang session ("Implement round N") và tên trạng thái `IMPLEMENTING` không đổi.
 
 ## 5. Làm tiếp theo
 

@@ -138,12 +138,18 @@ describe('model check API (fake mode, AIDEV_FAKE_UNAVAILABLE)', () => {
     ],
   });
   const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+  /** Writes the project's agents.yaml and commits it: a session reads the roster of the last commit (B-111). */
+  const commitAgents = (repo: string, text: string) => {
+    mkdirSync(join(repo, '.aidev'), { recursive: true });
+    writeFileSync(join(repo, '.aidev', 'agents.yaml'), text);
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-q', '-m', 'agents'], { cwd: repo, stdio: 'ignore' });
+  };
 
   it('B-108: a flow agent (agents.yaml) whose model was checked unavailable blocks the session: 422 names the agent; another model → 201', async () => {
     const projectId = await project();
     const repo = join(tmp, 'repo');
-    mkdirSync(join(repo, '.aidev'), { recursive: true });
-    writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  fast: { provider: claude, access: write, model: claude-gone }\n  other: { provider: claude, access: write, model: claude-gone }\n');
+    commitAgents(repo, 'agents:\n  fast: { provider: claude, access: write, model: claude-gone }\n  other: { provider: claude, access: write, model: claude-gone }\n');
     await put({ enabledModels: [{ provider: 'claude', model: 'claude-sonnet-5' }] });
     // unchecked: nothing blocks
     expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('fast') })).statusCode).toBe(201);
@@ -153,15 +159,14 @@ describe('model check API (fake mode, AIDEV_FAKE_UNAVAILABLE)', () => {
     expect(blocked.json()).toMatchObject({ agent: 'fast', provider: 'claude', model: 'claude-gone', suggestions: ['claude-sonnet-5'], error: expect.stringMatching(/agent "fast".*\.aidev\/agents\.yaml/) });
     // an agent of the roster the flow does not name does not block
     expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('builder') })).statusCode).toBe(201);
-    writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  fast: { provider: claude, access: write, model: claude-sonnet-5 }\n');
+    commitAgents(repo, 'agents:\n  fast: { provider: claude, access: write, model: claude-sonnet-5 }\n');
     expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('fast') })).statusCode).toBe(201);
   });
 
   it('B-110: the flow of an epic is checked the same way, against the agents its sessions will have (Settings, not the coordinator’s own model)', async () => {
     const projectId = await project();
     const repo = join(tmp, 'repo');
-    mkdirSync(join(repo, '.aidev'), { recursive: true });
-    writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  fast: { provider: claude, access: write, model: claude-gone }\n');
+    commitAgents(repo, 'agents:\n  fast: { provider: claude, access: write, model: claude-gone }\n');
     await put({ coordinatorEnabled: true, enabledModels: [{ provider: 'claude', model: 'claude-sonnet-5' }] });
     await post('/api/models/check', { provider: 'claude', model: 'claude-gone' });
     const blocked = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator', flowOverride: QUICK('fast') });

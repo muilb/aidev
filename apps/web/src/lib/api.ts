@@ -84,7 +84,7 @@ export const api = {
   /** B-056: save a flow to ~/.aidev/flows (yaml text, kept verbatim). */
   saveFlow: (yaml: string) => post<FlowDetailWire>('/api/flows', { yaml }),
   /** B-065/B-070: roster = Settings defaults + built-in flow agents + agents.yaml; 422 when a file is invalid. */
-  agents: (projectId?: string) => request<{ agents: RosterAgent[] }>(`/api/agents${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`).then((r) => r.agents),
+  agents: (projectId?: string) => request<{ agents: RosterAgent[]; /** B-111: the project's agents.yaml against the last commit. */ uncommitted?: 'new' | 'changed' }>(`/api/agents${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   flows: (projectId?: string) => request<FlowsResult>(`/api/flows${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   tasks: () => request<{ tasks: Task[] }>('/api/tasks').then((r) => r.tasks),
   task: (id: string) => request<{ task: Task }>(`/api/tasks/${id}`).then((r) => r.task),

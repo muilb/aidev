@@ -21,6 +21,11 @@ export interface FlowWire {
   description: string;
   source: 'builtin' | 'global' | 'project';
   steps: FlowStepWire[];
+  /**
+   * B-111 (D-182; project flows only): the file against the last commit. `new` = not committed at all, so a session
+   * (which runs on the last commit) cannot use it; `changed` = edited since, a session runs the committed version.
+   */
+  uncommitted?: 'new' | 'changed';
 }
 
 /** A field-level problem: `path` is dotted from the file root (`steps.2.on_fail`). */
@@ -123,6 +128,20 @@ export function flowPayload(choice: string): { flow?: string } {
 export function suggestedFlow(skill: { defaultFlow?: string } | undefined, flows: FlowWire[]): string | undefined {
   const name = skill?.defaultFlow;
   return name && flows.some((f) => f.name === name) ? name : undefined;
+}
+
+/**
+ * B-111 (D-182): what the form says when the picked flow, or the agents.yaml it needs, is not in the last commit. A session
+ * runs in a worktree made from the last commit, so a flow that is only in the working directory cannot run. `flow` is
+ * undefined for Auto and for an edited flow (the edit itself is sent); `usesAgents` = a step names an agent.
+ */
+export function uncommittedWarnings(flow: Pick<FlowWire, 'name' | 'uncommitted'> | undefined, usesAgents: boolean, agentsFile?: 'new' | 'changed'): string[] {
+  const out: string[] = [];
+  if (flow?.uncommitted === 'new') out.push(`Flow "${flow.name}" is not committed yet. A session runs on the last commit, so it cannot use this flow: commit the .aidev folder first.`);
+  if (flow?.uncommitted === 'changed') out.push(`Flow "${flow.name}" has changes that are not committed. A session runs the committed version.`);
+  if (usesAgents && agentsFile === 'new') out.push('.aidev/agents.yaml is not committed yet. A session runs on the last commit, so the agents of this flow may be missing: commit the .aidev folder first.');
+  if (usesAgents && agentsFile === 'changed') out.push('.aidev/agents.yaml has changes that are not committed. A session uses the committed version.');
+  return out;
 }
 
 /** Warning lines for `errors` of `GET /api/flows`. */

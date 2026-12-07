@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { epicSessionFlow, fakeScenario, type Task } from '../src/index.js';
+import { childLine } from '../src/orchestrator/coordinator.js';
 import { coordinatePrompt } from '../src/orchestrator/prompts.js';
 import { createHarness, type Harness } from './helpers.js';
 
@@ -106,5 +107,21 @@ describe('the coordinator is told the flow of its sessions', () => {
     expect(epicSessionFlow({ flow: null, flowDef: EDITED })).toBe('my-quick');
     expect(epicSessionFlow({ flow: null, flowDef: '{broken' })).toBe('custom');
     expect(epicSessionFlow({ flow: null, flowDef: null })).toBeUndefined();
+  });
+});
+
+describe('B-111: the coordinator is told why a session failed', () => {
+  it('a failed session carries the harness reason (one line, capped); other states carry none', () => {
+    h = createHarness({ provider: fakeScenario('pass') });
+    const t = h.tasks.create({ projectId: h.project.id, description: 'Set up the notes page\nmore text' });
+    const failed = { ...t, state: 'FAILED' as const, endReason: 'config_error' as const, endDetail: 'invalid flow: test-first:\n  (root): unknown flow "test-first" (known: quick, standard)' };
+    const line = childLine(failed, []);
+    expect(line).toContain('state=FAILED end=config_error');
+    expect(line).toContain('why="invalid flow: test-first: (root): unknown flow \\"test-first\\" (known: quick, standard)"');
+    expect(line.endsWith('— Set up the notes page')).toBe(true);
+    expect(childLine({ ...failed, endDetail: 'x'.repeat(900) }, [])).toContain(`why="${'x'.repeat(400)}"`);
+    expect(childLine({ ...failed, state: 'STOPPED' as const }, [])).not.toContain('why=');
+    expect(childLine({ ...failed, endDetail: null }, [])).not.toContain('why=');
+    expect(childLine(t, [])).not.toContain('why=');
   });
 });

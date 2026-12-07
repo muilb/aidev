@@ -51,6 +51,35 @@ export async function aidevWarnings(repoPath: string): Promise<string[]> {
   return dirty ? [AIDEV_DIR_WARNING] : [];
 }
 
+/**
+ * B-111 (D-182): a file of the repo as committed at HEAD (never the working copy), null when HEAD has none. A session runs
+ * in a worktree made from the last commit, so this is what it will read. `rel` uses forward slashes.
+ */
+export function committedFile(repoPath: string, rel: string): Promise<string | null> {
+  return new Promise((res) => {
+    execFile('git', ['show', `HEAD:${rel}`], { cwd: repoPath, env: cleanEnv(), timeout: 20_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => res(err ? null : String(stdout)));
+  });
+}
+
+/**
+ * B-111 (D-182): files under `.aidev/` that differ from the last commit: `new` = not in the commit at all (untracked or
+ * only staged), `changed` = committed but edited since. Keys are repo-relative with forward slashes. A git problem gives an
+ * empty map (nothing is flagged).
+ */
+export async function uncommittedAidevFiles(repoPath: string): Promise<Map<string, 'new' | 'changed'>> {
+  const out = new Map<string, 'new' | 'changed'>();
+  const status = await git(repoPath, ['-c', 'core.quotePath=false', 'status', '--porcelain', '--untracked-files=all', '--', '.aidev']);
+  if (status.code !== 0) return out;
+  for (const line of status.stdout.split('\n')) {
+    if (line.length < 4) continue;
+    const code = line.slice(0, 2);
+    // A rename is shown as "old -> new": the new path is the one that exists now.
+    const path = line.slice(3).split(' -> ').pop()!.replace(/^"|"$/g, '');
+    out.set(path, code === '??' || code.includes('A') ? 'new' : 'changed');
+  }
+  return out;
+}
+
 /** `.aidev/gates.yaml` as committed at HEAD (never the working copy), or null when absent/invalid. */
 export async function committedGatesConfig(repoPath: string): Promise<GatesConfig | null> {
   return new Promise((res) => {

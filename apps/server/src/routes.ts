@@ -1,4 +1,5 @@
-import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowAgentNames, flowUsesAgents, loadRoster, withSessionAgents, type ResolvedAgent, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowAgentNames, flowUsesAgents, loadRoster, withSessionAgents, type ResolvedAgent, loadFlow, loadFlowAt, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { basename } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -9,7 +10,7 @@ import { flowErrors, flowSummary, registerFlowRoutes, unknownFlowGates } from '.
 import { listConfiguredGates } from './gateListing.js';
 import { DEFAULT_NEVER_FAILED_MIN_RUNS, queryGateStats } from './gateStats.js';
 import { defaultAgents } from './agents.js';
-import { aidevWarnings, validateRepoPath } from './projects.js';
+import { aidevWarnings, committedFile, uncommittedAidevFiles, validateRepoPath } from './projects.js';
 import { listModels, type ModelRef } from './models.js';
 import { defaultReviewerProvider } from './providers.js';
 import { parseAgentDefault, validateSettingsPatch } from './settings.js';
@@ -254,16 +255,21 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return null;
   };
 
+  /** B-111 (D-182): what to do about a flow or agent that exists only in the working directory. */
+  const COMMIT_AIDEV = 'Commit the .aidev folder (git add .aidev, then git commit) and create the session again.';
+
   /**
-   * B-054: the flow a new task asked for. `flow` (a name) is loaded from the repo's working directory (D-102: built-in, global,
-   * project), `flowOverride` is validated with parseFlow; both are then checked for gate names gates.yaml does not know.
+   * B-054: the flow a new task asked for. `flow` (a name) is loaded from the repo's working directory first (built-in, global,
+   * project) and then as committed at HEAD, which is what the session runs (B-111, D-182: a flow or agent that is only in the
+   * working directory is a 400 `not_committed`); `flowOverride` is validated with parseFlow; both are then checked for gate
+   * names gates.yaml does not know.
    * Neither: nothing stored, the Decider chooses when the task runs. Problems are a 400 body `{error, issues?}`.
    */
   const resolveFlowChoice = async (
     body: { flow?: string | null; flowOverride?: Record<string, unknown> | null },
     repoPath: string,
     chosenSkill: Skill | undefined,
-  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] }; /** B-108: the roster and the agents the flow names. */ agents?: { roster: ResolvedAgent[]; names: string[] } }> => {
+  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; /** B-111: `not_committed` = only a commit of `.aidev/` is missing. */ code?: 'not_committed'; issues?: FlowIssue[] }; /** B-108: the roster and the agents the flow names. */ agents?: { roster: ResolvedAgent[]; names: string[] } }> => {
     const none = { flow: null, flowDef: null };
     if (body.flow && body.flowOverride) return { ...none, reply: { error: 'send either flow or flowOverride, not both' } };
     if (!body.flow && !body.flowOverride) return none;
@@ -275,6 +281,25 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       } catch (e) {
         if (e instanceof FlowsConfigError) return { ...none, reply: { error: `flow "${body.flow}" is unknown or invalid`, issues: e.issues } };
         throw e;
+      }
+      // B-111 (D-182): the session reads the flow in its worktree, which is made from the last commit. A flow that is only
+      // in the working directory passed the check above and then failed every session at its first step (config_error).
+      // From here on the committed definition is the one that is checked, because it is the one that runs.
+      try {
+        def = await loadFlowAt(body.flow, { env: ctx.env, allowFlowsWithoutReview, readProjectFile: (file) => committedFile(repoPath, `.aidev/flows/${file}`) });
+      } catch (e) {
+        if (!(e instanceof FlowsConfigError)) throw e;
+        const missing = e.issues.some((i) => i.message.startsWith('unknown flow'));
+        return {
+          ...none,
+          reply: {
+            error: missing
+              ? `flow "${body.flow}" is not committed yet: it is in .aidev/flows of your working directory, but a session runs on the last commit. ${COMMIT_AIDEV}`
+              : `the committed version of flow "${body.flow}" is not valid (your working directory has a newer one), and a session runs on the last commit. ${COMMIT_AIDEV}`,
+            code: 'not_committed',
+            ...(missing ? {} : { issues: e.issues }),
+          },
+        };
       }
     } else {
       const r = parseFlow(body.flowOverride, 'flowOverride', { allowFlowsWithoutReview });
@@ -289,18 +314,29 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       throw e;
     }
     if (unknown.length > 0) return { ...none, reply: { error: 'the flow uses gates that are not defined', issues: unknown } };
-    // B-066: every agent a step names must be in the roster (Settings defaults, built-in flow agents, agents.yaml of the working directory).
+    // B-066: every agent a step names must be in the roster (Settings defaults, built-in flow agents, agents.yaml).
+    // B-111 (D-182): the project's agents.yaml is read as committed, like the flow: that is the file the session will have.
     let agents: { roster: ResolvedAgent[]; names: string[] } | undefined;
     if (flowUsesAgents(def)) {
+      const defaults = defaultAgents(settings);
+      /** The same check against the working directory: true = only a commit is missing. */
+      const fineLocally = async () => {
+        const local = await loadRoster({ env: ctx.env, repoPath, defaults }).catch(() => undefined);
+        return !!local && flowAgentIssues(def, local, def.name).length === 0;
+      };
       let roster;
       try {
-        roster = await loadRoster({ env: ctx.env, repoPath, defaults: defaultAgents(settings) });
+        roster = await loadRoster({ env: ctx.env, defaults, readProjectFile: () => committedFile(repoPath, '.aidev/agents.yaml') });
       } catch (e) {
-        if (e instanceof AgentsConfigError) return { ...none, reply: { error: 'agents.yaml is invalid', issues: e.issues } };
-        throw e;
+        if (!(e instanceof AgentsConfigError)) throw e;
+        if (await fineLocally()) return { ...none, reply: { error: `the committed version of .aidev/agents.yaml is not valid (your working directory has a newer one), and a session runs on the last commit. ${COMMIT_AIDEV}`, code: 'not_committed', issues: e.issues } };
+        return { ...none, reply: { error: 'agents.yaml is invalid', issues: e.issues } };
       }
       const bad = flowAgentIssues(def, roster, def.name);
-      if (bad.length > 0) return { ...none, reply: { error: 'the flow uses agents that are not defined', issues: bad } };
+      if (bad.length > 0) {
+        if (await fineLocally()) return { ...none, reply: { error: `the flow uses agents that are not committed yet: .aidev/agents.yaml of your working directory defines them, but a session runs on the last commit. ${COMMIT_AIDEV}`, code: 'not_committed', issues: bad } };
+        return { ...none, reply: { error: 'the flow uses agents that are not defined', issues: bad } };
+      }
       agents = { roster, names: flowAgentNames(def) };
     }
     return { ...(body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) }), ...(agents ? { agents } : {}) };
@@ -328,6 +364,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
     const chosenSkill = skill ? await skills.get(skill, projects.get(body.projectId)!.path) : undefined;
     if (skill && !chosenSkill) throw new HttpError(400, `unknown skill: ${skill}`);
+    // B-111 (D-182): like a flow, a project skill that is only in the working directory would end the session at its first
+    // step (`unknown skill`), because the session reads the last commit. A global skill of the same name would run instead.
+    if (chosenSkill?.source === 'project' && (await committedFile(projects.get(body.projectId)!.path, `.aidev/skills/${chosenSkill.name}/skill.yaml`)) === null && !(await skills.get(chosenSkill.name))) {
+      return reply.code(400).send({ error: `skill "${chosenSkill.name}" is not committed yet: it is in .aidev/skills of your working directory, but a session runs on the last commit. ${COMMIT_AIDEV}`, code: 'not_committed' });
+    }
     const flowChoice = await resolveFlowChoice(body, projects.get(body.projectId)!.path, chosenSkill);
     if (flowChoice.reply) return reply.code(400).send(flowChoice.reply);
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
@@ -601,7 +642,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const project = projectId ? projects.get(projectId) : undefined;
     if (projectId && !project) throw new HttpError(404, 'project not found');
     const r = await loadFlows({ env: ctx.env, repoPath: project?.path, allowFlowsWithoutReview: settings.get().allowFlowsWithoutReview });
-    return { flows: r.flows.map(flowSummary), errors: flowErrors(r.errors) };
+    // B-111 (D-182): a project flow that is not in the last commit (`new`) cannot run; one edited since runs as committed.
+    const dirty = project ? await uncommittedAidevFiles(project.path) : new Map<string, 'new' | 'changed'>();
+    const uncommitted = (f: (typeof r.flows)[number]) => (f.source === 'project' ? dirty.get(`.aidev/flows/${basename(f.file)}`) : undefined);
+    return { flows: r.flows.map((f) => ({ ...flowSummary(f), ...(uncommitted(f) ? { uncommitted: uncommitted(f) } : {}) })), errors: flowErrors(r.errors) };
   });
 
   /** B-065 (Q9b, read-only): roster = Settings defaults ∪ ~/.aidev/agents.yaml ∪ <repo>/.aidev/agents.yaml, the latter read from the working directory (D-102). Invalid file → 422 with per-field issues. */
@@ -611,7 +655,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (projectId && !project) throw new HttpError(404, 'project not found');
     try {
       // B-070: loadRoster adds the built-in flow agents (`tester`, `builder`, source `default`) unless Settings or a file overrides them (D-149).
-      return { agents: await loadRoster({ env: ctx.env, repoPath: project?.path, defaults: defaultAgents(settings) }) };
+      const agents = await loadRoster({ env: ctx.env, repoPath: project?.path, defaults: defaultAgents(settings) });
+      // B-111 (D-182): the project's agents.yaml as it stands against the last commit (a session reads the committed file).
+      const dirty = project ? (await uncommittedAidevFiles(project.path)).get('.aidev/agents.yaml') : undefined;
+      return { agents, ...(dirty ? { uncommitted: dirty } : {}) };
     } catch (e) {
       if (e instanceof AgentsConfigError) return reply.code(422).send({ error: e.message, issues: e.issues });
       throw e;

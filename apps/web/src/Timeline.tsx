@@ -4,6 +4,7 @@ import { inlineCode } from './components';
 import { inline, Markdown } from './Markdown';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
+import { usageText } from './lib/budget';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
 import { itemDomId } from './lib/stepper';
 import { coordinatorEndNote, readableCoordinatorOutput } from './lib/coordinator';
@@ -148,7 +149,7 @@ function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
     case 'usage':
       return (
         <div className="entry muted small" data-testid="usage">
-          {formatTokens(e.inputTokens)} tokens in · {formatTokens(e.outputTokens)} out
+          {usageText(e)}
         </div>
       );
     case 'error':
@@ -287,7 +288,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
                 )}
                 {(sum.usage.inputTokens > 0 || sum.usage.outputTokens > 0) && (
                   <span className="muted small" data-testid="turn-usage">
-                    {formatTokens(sum.usage.inputTokens)} in · {formatTokens(sum.usage.outputTokens)} out
+                    {usageText(sum.usage)}
                   </span>
                 )}
               </div>

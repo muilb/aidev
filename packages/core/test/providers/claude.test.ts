@@ -110,10 +110,12 @@ describe('ClaudeProvider event mapping', () => {
       { type: 'tool_call', name: 'Write', input: { file_path: join(wt, 'src', 'a.ts'), content: 'x' } },
       { type: 'tool_call', name: 'Edit', input: { file_path: 'src/b.ts', old_string: 'a', new_string: 'b' } },
       { type: 'tool_call', name: 'Bash', input: { command: 'npm test' } },
+      // B-109: one usage per model call, after the call's own events; input = plain + cache parts, contextTokens (B-107) = that input
+      { type: 'usage', inputTokens: 120, outputTokens: 30, cacheReadTokens: 20, contextTokens: 120 },
       { type: 'file_change', path: 'src/a.ts' },
       { type: 'message', text: 'Done.' },
-      // B-107: contextTokens = input of the last model call (m2)
-      { type: 'usage', inputTokens: 130, outputTokens: 50, contextTokens: 10 },
+      { type: 'usage', inputTokens: 10, outputTokens: 20, contextTokens: 10 },
+      // the result's usage (10 in, 5 out in this fixture) has nothing beyond that: no settling event
       { type: 'done', sessionId: 'sess-1', finalText: 'All done' },
     ]);
     expect(sdk.calls[0]!.prompt).toContain('Do it');
@@ -130,7 +132,61 @@ describe('ClaudeProvider event mapping', () => {
       yield fx.success('sess-r', 'ok', fx.modelUsage(50_000, 9_000, 200_000));
     };
     const events = await run({ sessionId: 'sess-r' });
-    expect(events).toContainEqual({ type: 'usage', inputTokens: 200, outputTokens: 20, contextTokens: 160 });
+    expect(events.filter((e) => e.type === 'usage')).toEqual([
+      // r1 once, at its first message
+      { type: 'usage', inputTokens: 40, outputTokens: 5, contextTokens: 40 },
+      { type: 'usage', inputTokens: 160, outputTokens: 8, cacheReadTokens: 100, contextTokens: 160 },
+    ]);
+  });
+
+  it('B-109: the output tokens are settled against the result (per-message output is a snapshot from when the message began)', async () => {
+    sdk.script = async function* () {
+      // 3 model calls; each message reports the few output tokens that had streamed when it started
+      yield fx.assistant('s', [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.ts' } }], undefined, { id: 'm1', usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 9_000, cache_creation_input_tokens: 1_000 } });
+      yield fx.toolResult('s', 't1');
+      yield fx.assistant('s', [{ type: 'tool_use', id: 't2', name: 'Write', input: { file_path: join(wt, 'src', 'a.ts'), content: 'x' } }], undefined, { id: 'm2', usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 10_000, cache_creation_input_tokens: 300 } });
+      yield fx.toolResult('s', 't2');
+      yield fx.assistant('s', [{ type: 'text', text: 'Done.' }], undefined, { id: 'm3', usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 10_300, cache_creation_input_tokens: 2_000 } });
+      // the result: the same input, and what the three calls really wrote
+      yield { ...fx.success('s', 'ok', fx.modelUsage(999_999, 999_999)), usage: { input_tokens: 15, output_tokens: 2_600, cache_read_input_tokens: 29_300, cache_creation_input_tokens: 3_300 } } as never;
+    };
+    const usage = (await run()).filter((e) => e.type === 'usage');
+    expect(usage).toEqual([
+      { type: 'usage', inputTokens: 10_005, outputTokens: 1, cacheReadTokens: 9_000, cacheWriteTokens: 1_000, contextTokens: 10_005 },
+      { type: 'usage', inputTokens: 10_305, outputTokens: 2, cacheReadTokens: 10_000, cacheWriteTokens: 300, contextTokens: 10_305 },
+      { type: 'usage', inputTokens: 12_305, outputTokens: 1, cacheReadTokens: 10_300, cacheWriteTokens: 2_000, contextTokens: 12_305 },
+      // 2600 − (1 + 2 + 1); no input (already counted), no contextTokens (not a model call)
+      { type: 'usage', inputTokens: 0, outputTokens: 2_596 },
+    ]);
+    const sum = (k: 'inputTokens' | 'outputTokens') => usage.reduce((a, e) => a + (e.type === 'usage' ? e[k] : 0), 0);
+    expect([sum('inputTokens'), sum('outputTokens')]).toEqual([15 + 29_300 + 3_300, 2_600]);
+  });
+
+  it('B-109: a result with less than the messages reported takes nothing back (messages of subagents are not in it)', async () => {
+    sdk.script = async function* () {
+      yield fx.assistant('s', [{ type: 'text', text: 'a' }], undefined, { id: 'm1', usage: { input_tokens: 500, output_tokens: 40 } });
+      yield { ...fx.success('s', 'ok'), usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never;
+    };
+    expect((await run()).filter((e) => e.type === 'usage')).toEqual([{ type: 'usage', inputTokens: 500, outputTokens: 40, contextTokens: 500 }]);
+  });
+
+  it('B-109: a turn that is stopped keeps the usage of the model calls it finished', async () => {
+    const ctl = new AbortController();
+    sdk.script = async function* (o) {
+      yield fx.assistant('s', [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.ts' } }], undefined, { id: 'm1', usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 50_000 } });
+      await new Promise<void>((r) => o.abortController!.signal.addEventListener('abort', () => r()));
+      yield fx.success('s', 'never seen');
+    };
+    const seen: unknown[] = [];
+    for await (const e of new ClaudeProvider().run({ cwd: wt, prompt: 'x', signal: ctl.signal })) {
+      seen.push(e);
+      if (e.type === 'usage') ctl.abort(new Error('stop'));
+    }
+    expect(seen).toEqual([
+      { type: 'tool_call', name: 'Read', input: { file_path: 'a.ts' } },
+      { type: 'usage', inputTokens: 50_005, outputTokens: 1, cacheReadTokens: 50_000, contextTokens: 50_005 },
+      { type: 'error', message: 'aborted' },
+    ]);
   });
 
   it('falls back to result.usage when no assistant usage was seen', async () => {
@@ -425,6 +481,8 @@ describe('ClaudeProvider abort', () => {
     };
     const it = new ClaudeProvider().run({ cwd: wt, prompt: 'x', signal: ctl.signal })[Symbol.asyncIterator]();
     expect((await it.next()).value).toEqual({ type: 'message', text: 'working' });
+    // B-109: the usage of that model call is reported right away, so a stop does not lose it
+    expect((await it.next()).value).toEqual({ type: 'usage', inputTokens: 1, outputTokens: 1, contextTokens: 1 });
     const pending = it.next();
     ctl.abort(new Error('stop'));
     expect((await pending).value).toEqual({ type: 'error', message: 'aborted' });

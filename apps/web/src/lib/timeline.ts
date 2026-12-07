@@ -33,7 +33,7 @@ export type AgentEntry =
   | { kind: 'message'; text: string }
   | { kind: 'tool_call'; name: string; input: unknown; blocked: boolean; reason?: string; rule?: string }
   | { kind: 'file_change'; path: string }
-  | { kind: 'usage'; inputTokens: number; outputTokens: number }
+  | { kind: 'usage'; inputTokens: number; outputTokens: number; /** B-109: the part of the input read from the prompt cache */ cacheReadTokens?: number }
   | { kind: 'error'; message: string }
   | { kind: 'done'; finalText: string };
 
@@ -120,7 +120,7 @@ function toEntry(ev: Record<string, unknown>): AgentEntry | undefined {
     case 'file_change':
       return { kind: 'file_change', path: String(ev.path ?? '') };
     case 'usage':
-      return { kind: 'usage', inputTokens: Number(ev.inputTokens) || 0, outputTokens: Number(ev.outputTokens) || 0 };
+      return { kind: 'usage', inputTokens: Number(ev.inputTokens) || 0, outputTokens: Number(ev.outputTokens) || 0, ...(Number(ev.cacheReadTokens) > 0 ? { cacheReadTokens: Number(ev.cacheReadTokens) } : {}) };
     case 'error':
       return { kind: 'error', message: String(ev.message ?? '') };
     case 'done':
@@ -163,6 +163,18 @@ function lastOpenAgent(model: TimelineModel, iteration: number, role: string, ph
   if (agent) return items?.findLast((i) => open(i) && i.kind === 'agent' && i.agent === agent);
   const last = items?.at(-1);
   return open(last) ? last : undefined;
+}
+
+/**
+ * B-109: a turn has one usage entry. A provider may report usage several times in a turn (Claude: once per model call);
+ * they are added up into one entry, kept after the steps seen so far.
+ */
+function withEntry(entries: AgentEntry[], entry: AgentEntry): AgentEntry[] {
+  if (entry.kind !== 'usage') return [...entries, entry];
+  const prev = entries.find((e) => e.kind === 'usage');
+  if (!prev || prev.kind !== 'usage') return [...entries, entry];
+  const cached = (prev.cacheReadTokens ?? 0) + (entry.cacheReadTokens ?? 0);
+  return [...entries.filter((e) => e !== prev), { kind: 'usage', inputTokens: prev.inputTokens + entry.inputTokens, outputTokens: prev.outputTokens + entry.outputTokens, ...(cached > 0 ? { cacheReadTokens: cached } : {}) }];
 }
 
 /** Replaces the item with the same id (see `lastOpenAgent`: not always the last one). */
@@ -213,7 +225,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       const open = lastOpenAgent(m, it, d.role, d.phase, agent);
       const finished = entry.kind === 'done' || entry.kind === 'error';
       if (open && open.kind === 'agent') {
-        return replaceItem(m, it, { ...open, entries: [...open.entries, entry], finished });
+        return replaceItem(m, it, { ...open, entries: withEntry(open.entries, entry), finished });
       }
       return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, ...(agent ? { agent } : {}), entries: [entry], finished });
     }
@@ -349,7 +361,7 @@ export interface TurnSummary {
   filesChanged: string[];
   /** Tool calls refused by G0. */
   blockedCount: number;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number };
   finalText: string;
   error?: string;
 }
@@ -382,6 +394,7 @@ export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, wo
   let blockedCount = 0;
   let inputTokens = 0;
   let outputTokens = 0;
+  let cacheReadTokens = 0;
   let finalText = '';
   let error: string | undefined;
   for (const e of item.entries) {
@@ -398,6 +411,7 @@ export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, wo
       case 'usage':
         inputTokens += e.inputTokens;
         outputTokens += e.outputTokens;
+        cacheReadTokens += e.cacheReadTokens ?? 0;
         break;
       case 'done':
         finalText = e.finalText;
@@ -409,7 +423,7 @@ export function summarizeTurn(item: Extract<TimelineItem, { kind: 'agent' }>, wo
         break;
     }
   }
-  return { toolCounts, filesChanged: files, blockedCount, usage: { inputTokens, outputTokens }, finalText, ...(error !== undefined ? { error } : {}) };
+  return { toolCounts, filesChanged: files, blockedCount, usage: { inputTokens, outputTokens, cacheReadTokens }, finalText, ...(error !== undefined ? { error } : {}) };
 }
 
 /* ---- Inspector data (B-017) ---- */

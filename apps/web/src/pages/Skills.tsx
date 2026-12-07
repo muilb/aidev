@@ -458,7 +458,7 @@ function SkillEditor({ name, projectId, models, existingNames, onDirty, onChange
             <Field k="maxIterations" label="Max iterations" error={fieldError('maxIterations')} hint="1 to 50" className="narrow">
               <input data-testid="skill-field-maxIterations" aria-invalid={!!fieldError('maxIterations')} inputMode="numeric" value={form.maxIterations} onChange={(e) => setForm({ maxIterations: e.target.value })} placeholder="default" />
             </Field>
-            <Field k="budgetCap" label="Token budget" error={fieldError('budgetCap')} hint="Input + output tokens per session, e.g. 500k. Empty = no cap." className="narrow">
+            <Field k="budgetCap" label="Token budget" error={fieldError('budgetCap')} hint="Budget tokens per session (cache reads count 0.1, output 5), e.g. 500k. Empty = no cap." className="narrow">
               <input data-testid="skill-field-budgetCap" aria-invalid={!!fieldError('budgetCap')} value={form.budgetCap} onChange={(e) => setForm({ budgetCap: e.target.value })} placeholder="none" />
             </Field>
             <Field k="defaultFlow" label="Default flow" error={fieldError('defaultFlow')} hint="Used when the Decider has no better pick.">

@@ -26,7 +26,7 @@ import { isTerminalState } from '../types.js';
 import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.js';
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
-import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
+import { budgetTokens, effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import { childLine, proposalLine, runCoordinatorLoop } from './coordinator.js';
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
@@ -262,8 +262,10 @@ interface RunContext {
   /** Provider of each role, resolved on first use and kept for the run (a review retry resumes the same vendor). */
   providers?: Partial<Record<AgentRole, AgentProvider>>;
   usage: Record<AgentRole, UsageTotals>;
-  /** B-072: tokens used by earlier runs of the task (from the audit); this run's are in `usage`. */
+  /** B-072: budget tokens used by earlier runs of the task (from the audit, `tokensUsedBy`); this run's are in `budgetUsed`. */
   priorTokens: number;
+  /** B-109: budget tokens of this run's turns so far (`budgetTokens` of every usage event, not rounded). */
+  budgetUsed?: number;
   /** Set right before createPullRequest starts; from then on stop() is refused (D-41). */
   prStarted?: boolean;
   /** task_finished has been recorded. */
@@ -429,6 +431,20 @@ export function storedHandle(deps: Pick<TaskRunnerDeps, 'audit' | 'projects'>, t
 /** The task runs the built-in `standard` flow by name (no override; NULL = `standard`): resume keeps the SPEC rules. */
 function isStandardTask(task: Pick<Task, 'flow' | 'flowDef'>): boolean {
   return !task.flowDef && (task.flow === null || task.flow === DEFAULT_FLOW);
+}
+
+/**
+ * B-110 (D-181): the name of the flow a coordinator task carries for its sessions (`tasks.flow`, or the name inside an
+ * edited definition in `flow_def`); undefined when the user chose none (each session then gets its flow as before).
+ */
+export function epicSessionFlow(task: Pick<Task, 'flow' | 'flowDef'>): string | undefined {
+  if (!task.flowDef) return task.flow ?? undefined;
+  try {
+    const name = (JSON.parse(task.flowDef) as { name?: unknown }).name;
+    return typeof name === 'string' && name ? name : 'custom';
+  } catch {
+    return 'custom';
+  }
 }
 
 /** Most tasks whose resume shape is cached at once (oldest-used dropped first). */
@@ -1540,6 +1556,7 @@ export class TaskRunner {
     await runCoordinatorLoop({
       taskId: task.id,
       epic: task.description,
+      ...(epicSessionFlow(task) ? { sessionFlow: epicSessionFlow(task)! } : {}),
       maxTurns: () => co.maxTurns(),
       childLines: () => co.children(task.id).map((c) => childLine(c, co.dependsOn(c.id), deps.childSummary?.(c))),
       allChildrenEnded: () => {
@@ -2274,6 +2291,7 @@ export class TaskRunner {
         if (event.type === 'usage') {
           ctx.usage[role].inputTokens += event.inputTokens;
           ctx.usage[role].outputTokens += event.outputTokens;
+          ctx.budgetUsed = (ctx.budgetUsed ?? 0) + budgetTokens(event);
         } else if (event.type === 'error') {
           throw new TaskEnd('FAILED', event.message.startsWith(MODEL_PREFIX) ? 'model_unavailable' : 'agent_error', event.message);
         } else if (event.type === 'done') {
@@ -2381,8 +2399,9 @@ export class TaskRunner {
   private checkBudget(ctx: RunContext): void {
     const cap = effectiveBudgetCap(this.deps.tasks.get(ctx.task.id) ?? ctx.task, ctx.skill, this.host.config.defaultBudgetCap);
     if (cap === null) return;
-    const used = ctx.priorTokens + ctx.usage.implementer.inputTokens + ctx.usage.implementer.outputTokens + ctx.usage.reviewer.inputTokens + ctx.usage.reviewer.outputTokens;
-    if (used >= cap) throw new TaskEnd('STOPPED', 'budget', `token budget used up: ${used} of ${cap} tokens`);
+    // B-109: budget tokens (cache reads count a tenth, output five times: `BUDGET_WEIGHTS`), not the plain total.
+    const used = Math.round(ctx.priorTokens + (ctx.budgetUsed ?? 0));
+    if (used >= cap) throw new TaskEnd('STOPPED', 'budget', `token budget used up: ${used} of ${cap} budget tokens`);
   }
 
   private checkStopped(ctx: RunContext): void {

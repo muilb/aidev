@@ -77,9 +77,10 @@ describe('coordinator tasks (B-064)', () => {
     await until(() => ids.every((id) => ctx.tasks.get(id)!.state === 'STOPPED'));
   });
 
-  it('on: the coordinator runs, its proposals appear (open), a flow is refused, a child that ended wakes turn 2, stop ends it', async () => {
+  it('on: the coordinator runs, its proposals appear (open), a skill is refused, a child that ended wakes turn 2, stop ends it', async () => {
     expect((await put('/api/settings', { coordinatorEnabled: true, coordinatorMaxTurns: 3 })).json()).toMatchObject({ coordinatorEnabled: true, coordinatorMaxTurns: 3 });
-    expect((await post('/api/tasks', { projectId, description: 'epic', kind: 'coordinator', flow: 'quick' })).statusCode).toBe(400);
+    const refused = await post('/api/tasks', { projectId, description: 'epic', kind: 'coordinator', skill: 'node-ts' });
+    expect([refused.statusCode, refused.json().error]).toEqual([400, 'a coordinator task takes no skill or dependsOn']);
     const r = await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true });
     expect(r.statusCode).toBe(201);
     const id = r.json().task.id as string;
@@ -105,6 +106,61 @@ describe('coordinator tasks (B-064)', () => {
     await until(() => ctx.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL');
     expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(200);
     await until(() => ctx.tasks.get(id)!.state === 'STOPPED');
+    for (const k of ctx.orchestrator.children(id)) ctx.orchestrator.stop(k.id);
+    await ctx.orchestrator.whenIdle();
+  });
+
+  it('B-110: the flow of an epic is checked at creation, shown on the epic, and becomes the flow of its sessions', async () => {
+    await put('/api/settings', { coordinatorEnabled: true, coordinatorMaxTurns: 3 });
+    // Checked like the flow of a session: a wrong name, or both forms at once, fails now and creates nothing.
+    const unknown = await post('/api/tasks', { projectId, description: 'epic', kind: 'coordinator', flow: 'no-such-flow' });
+    expect([unknown.statusCode, unknown.json().error]).toEqual([400, 'flow "no-such-flow" is unknown or invalid']);
+    expect((await post('/api/tasks', { projectId, description: 'epic', kind: 'coordinator', flow: 'quick', flowOverride: { name: 'x' } })).statusCode).toBe(400);
+    expect(ctx.tasks.list({ projectId })).toHaveLength(0);
+
+    const r = await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true, flow: 'quick' });
+    expect(r.statusCode).toBe(201);
+    const id = r.json().task.id as string;
+    expect(r.json().task).toMatchObject({ kind: 'coordinator', flow: 'quick' });
+    expect(ctx.tasks.get(id)).toMatchObject({ flow: 'quick', flowDef: null });
+    await until(() => ctx.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL');
+    // The coordinator ran its own turn (no flow step of `quick`), and was told the flow of its sessions.
+    const prompts = ctx.audit.list({ taskId: id }).filter((e) => e.type === 'agent_prompt').map((e) => e.payload as { phase: string; prompt: string });
+    expect(prompts.map((p) => p.phase)).toEqual(['coordinate']);
+    expect(prompts[0]!.prompt).toContain('The user chose the flow "quick" for the sessions of this epic');
+    const board = await getJson(`/api/board?projectId=${projectId}`);
+    expect(board.coordinators).toEqual([expect.objectContaining({ taskId: id, sessionFlow: 'quick' })]);
+
+    const { proposals } = await getJson(`/api/tasks/${id}/proposals`);
+    for (const p of proposals) expect((await post(`/api/proposals/${p.id}/approve`)).statusCode).toBe(200);
+    const kids = ctx.orchestrator.children(id);
+    expect(kids.length).toBeGreaterThanOrEqual(2);
+    expect(kids.map((k) => [k.flow, k.flowDef])).toEqual(kids.map(() => ['quick', null]));
+    const cards = (await getJson(`/api/board?projectId=${projectId}`)).sessions as { taskId: string; flow: string }[];
+    expect(kids.map((k) => cards.find((c) => c.taskId === k.id)?.flow)).toEqual(kids.map(() => 'quick'));
+    // A session that started ran `quick` (no plan step) without asking the Decider for a flow.
+    await until(() => kids.some((k) => ctx.audit.list({ taskId: k.id }).some((e) => e.type === 'agent_prompt')));
+    const started = kids.find((k) => ctx.audit.list({ taskId: k.id }).some((e) => e.type === 'agent_prompt'))!;
+    expect((ctx.audit.list({ taskId: started.id }).find((e) => e.type === 'agent_prompt')!.payload as { phase: string }).phase).toBe('implement');
+    expect(ctx.audit.list({ taskId: started.id }).some((e) => e.type === 'flow_selected')).toBe(false);
+
+    ctx.orchestrator.stop(id);
+    for (const k of kids) ctx.orchestrator.stop(k.id);
+    await ctx.orchestrator.whenIdle();
+  });
+
+  it('B-110: an epic without a flow shows none, and its sessions are created without one (chosen when each starts)', async () => {
+    await put('/api/settings', { coordinatorEnabled: true, coordinatorMaxTurns: 3 });
+    const r = await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true });
+    const id = r.json().task.id as string;
+    expect(r.json().task.flow).toBeNull();
+    await until(() => ctx.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL');
+    expect((await getJson(`/api/board?projectId=${projectId}`)).coordinators[0].sessionFlow).toBeNull();
+    const { proposals } = await getJson(`/api/tasks/${id}/proposals`);
+    expect((await post(`/api/proposals/${proposals[1].id}/approve`)).statusCode).toBe(200);
+    const [child] = ctx.orchestrator.children(id);
+    expect(child).toMatchObject({ flowDef: null });
+    ctx.orchestrator.stop(id);
     for (const k of ctx.orchestrator.children(id)) ctx.orchestrator.stop(k.id);
     await ctx.orchestrator.whenIdle();
   });

@@ -325,6 +325,8 @@ export interface BoardCoordinator {
   /** B-106 (D-177; absent from an older server): what the sessions of a later split ask to approve unless chosen otherwise. */
   approvePlan?: boolean;
   approvePR?: boolean;
+  /** B-110 (D-181; absent from an older server): the flow chosen for the sessions of this epic; null = chosen per session. */
+  sessionFlow?: string | null;
   children: BoardCoordinatorChild[];
   openProposals: BoardProposal[];
   /** B-086 (absent from an older server): waiting in the queue for a slot. */
@@ -541,9 +543,9 @@ export function proposalTitle(kind: string): string {
 
 /**
  * Short summary of a proposal payload, one line each (never throws on a malformed payload):
- * split: one line per part with its dependencies; depends_on / stack: who goes after / on whom; brief: its text.
+ * split: one line per part with its dependencies and its flow (`sessionFlow` = the epic's, used by a part without one); depends_on / stack: who goes after / on whom; brief: its text.
  */
-export function proposalSummary(kind: string, payload: unknown, known: readonly { taskId: string; seq: number }[] = []): string[] {
+export function proposalSummary(kind: string, payload: unknown, known: readonly { taskId: string; seq: number }[] = [], sessionFlow?: string | null): string[] {
   const p = (payload ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
   const ref = (id: string) => {
@@ -558,7 +560,9 @@ export function proposalSummary(kind: string, payload: unknown, known: readonly 
       const stackOn = str(o.stackOn);
       const deps = (Array.isArray(o.dependsOn) ? o.dependsOn.filter((d): d is string => typeof d === 'string') : []).filter((d) => d !== stackOn);
       const desc = str(o.description).replace(/\s+/g, ' ').trim();
-      const notes = [...(stackOn ? [`on top of ${stackOn}`] : []), ...(deps.length ? [`after ${deps.join(', ')}`] : [])];
+      // B-110 (D-181): the flow the session of this part will run: its own, else the one chosen for the epic.
+      const flow = str(o.flow) || sessionFlow || '';
+      const notes = [...(stackOn ? [`on top of ${stackOn}`] : []), ...(deps.length ? [`after ${deps.join(', ')}`] : []), ...(flow ? [`flow ${flow}`] : [])];
       return [`${str(o.key)}: ${desc.length > 120 ? `${desc.slice(0, 117)}...` : desc}${notes.length ? ` (${notes.join('; ')})` : ''}`];
     });
   }

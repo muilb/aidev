@@ -97,7 +97,7 @@ const compactTokens = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000
  * The estimate for `askCostNote`, from the summary: the session's last agent turn (the implementer's) that reported
  * tokens. Its `contextTokens` when the provider gives them; else its total input, as an upper bound (a turn with many
  * tool calls reads the conversation many times: 320k in a real run whose conversation was a fraction of that).
- * Undefined when no turn ran. A turn that was interrupted reports nothing, so the estimate can be low after a Stop.
+ * Undefined when no turn ran. A Claude turn that was interrupted still reports the model calls it finished (B-109).
  */
 export function askCost(summary: { tokens: { byTurn: readonly { role: string; inputTokens: number; contextTokens?: number }[] } } | undefined): AskCost | undefined {
   const turn = summary?.tokens.byTurn.filter((t) => t.role === 'implementer' && t.inputTokens > 0).at(-1);

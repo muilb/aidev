@@ -132,7 +132,13 @@ export class CodexProvider implements AgentProvider {
           }
           case 'turn.completed':
             completed = true;
-            yield { type: 'usage', inputTokens: ev.usage.input_tokens ?? 0, outputTokens: ev.usage.output_tokens ?? 0 };
+            // B-109: `cached_input_tokens` is the part of `input_tokens` read from the prompt cache.
+            yield {
+              type: 'usage',
+              inputTokens: ev.usage.input_tokens ?? 0,
+              outputTokens: ev.usage.output_tokens ?? 0,
+              ...((ev.usage.cached_input_tokens ?? 0) > 0 ? { cacheReadTokens: Math.min(ev.usage.cached_input_tokens, ev.usage.input_tokens ?? 0) } : {}),
+            };
             break;
           case 'turn.failed':
             failure = `codex: ${ev.error?.message ?? 'turn failed'}`;

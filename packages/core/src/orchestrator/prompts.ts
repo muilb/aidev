@@ -150,13 +150,26 @@ export const COORDINATE_JSON_SCHEMA =
  * B-064: one coordinator turn. `children` / `proposals` are short summaries (never transcripts), one line each.
  * The coordinator only reads; everything it suggests waits for the user.
  */
-export function coordinatePrompt(input: { epic: string; turn: number; maxTurns: number; children: string[]; proposals: string[]; /** B-102 (D-175): changes the user asked for when sending a proposal back. */ revisions?: string[] }): string {
+export function coordinatePrompt(input: {
+  epic: string;
+  turn: number;
+  maxTurns: number;
+  children: string[];
+  proposals: string[];
+  /** B-102 (D-175): changes the user asked for when sending a proposal back. */
+  revisions?: string[];
+  /** B-110 (D-181): the flow the user chose for the sessions of this epic (its name); unset = none chosen. */
+  sessionFlow?: string;
+}): string {
   return [
     phaseMarker('coordinate', input.turn),
     'You coordinate an epic that is split into sessions (each session is one task run by another agent). ' +
       'You may read the repository, but you must NOT modify any file or run any command. ' +
       'You never execute anything yourself: every proposal you make is shown to the user, who approves or rejects it.',
     `## Epic\n${input.epic}`,
+    ...(input.sessionFlow
+      ? [`## Flow of the sessions\nThe user chose the flow "${input.sessionFlow}" for the sessions of this epic: every part of a split runs it. Leave "flow" out of the parts; name another flow for a part only when that part clearly cannot be done with this one.`]
+      : []),
     `## Turn\n${input.turn} of at most ${input.maxTurns}.`,
     `## Sessions of this epic\n${input.children.length ? input.children.join('\n') : '(none yet: propose a split of the epic)'}`,
     `## Proposals so far\n${input.proposals.length ? input.proposals.join('\n') : '(none)'}`,

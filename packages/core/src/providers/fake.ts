@@ -15,7 +15,7 @@ export interface FakeTurn {
   /** Files to write, relative to `cwd` (must stay inside it). Each produces a `file_change` event. */
   files?: Record<string, string>;
   /** Emitted as a `usage` event before `done`. */
-  usage?: { inputTokens: number; outputTokens: number };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; contextTokens?: number };
   /** `done.finalText` (default ''). For the reviewer this is the review JSON. */
   finalText?: string;
   /** `done.sessionId`; defaults to the input sessionId or `fake-session-<n>`. */
@@ -200,7 +200,7 @@ export class FakeProvider implements AgentProvider {
 /** B-102: the fake agent's answer to a question (phase `ask`): it repeats the question, writes nothing. */
 export function fakeAnswer(call: Pick<FakeCall, 'prompt'>): FakeTurn {
   const question = call.prompt.split('## Question\n')[1]?.trim() ?? '';
-  return { usage: { inputTokens: 80, outputTokens: 30 }, finalText: `(fake agent) You asked: "${question}". Nothing was changed; the plan and the approval are as they were.` };
+  return { usage: { inputTokens: 80, outputTokens: 30, cacheReadTokens: 64, cacheWriteTokens: 8 }, finalText: `(fake agent) You asked: "${question}". Nothing was changed; the plan and the approval are as they were.` };
 }
 
 /** Build a review JSON string (SPEC §4 schema) for scripting the reviewer. */
@@ -311,7 +311,7 @@ function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProvider
           { type: 'tool_call', name: 'Write', input: { file_path: BUGFIX_TEST_FILE } },
         ],
         files: writeFiles ? { [BUGFIX_TEST_FILE]: bugfixTest(failing) } : undefined,
-        usage: { inputTokens: 300, outputTokens: 120 },
+        usage: { inputTokens: 300, outputTokens: 120, cacheReadTokens: 240, cacheWriteTokens: 30 },
         finalText: `Reproduction test written (try ${repro}).`,
       };
     }
@@ -323,7 +323,7 @@ function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProvider
           { type: 'tool_call', name: 'Write', input: { file_path: 'docs/greeting.md' } },
         ],
         files: writeFiles ? { 'docs/greeting.md': '# Greeting\n\n`src/greeting.txt` says hello.\n' } : undefined,
-        usage: { inputTokens: 200, outputTokens: 60 },
+        usage: { inputTokens: 200, outputTokens: 60, cacheReadTokens: 160, cacheWriteTokens: 20 },
         finalText: 'Docs updated.',
       };
     }
@@ -333,7 +333,7 @@ function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProvider
         { type: 'tool_call', name: 'Write', input: { file_path: 'src/greeting.txt' } },
       ],
       files: writeFiles ? { 'src/greeting.txt': 'hello\n' } : undefined,
-      usage: { inputTokens: 300, outputTokens: 150 },
+      usage: { inputTokens: 300, outputTokens: 150, cacheReadTokens: 240, cacheWriteTokens: 30 },
       finalText: 'Bug fixed.',
     };
   };
@@ -364,7 +364,7 @@ export function fakeScenario(name: FakeScenarioName, opts: FakeScenarioOptions =
       { type: 'tool_call', name: 'Write', input: { file_path: 'src/hello.txt' } },
     ],
     files: writeFiles ? { 'src/hello.txt': content } : undefined,
-    usage: { inputTokens: 300, outputTokens: 150 },
+    usage: { inputTokens: 300, outputTokens: 150, cacheReadTokens: 240, cacheWriteTokens: 30 },
     finalText: `Round ${n} done.`,
   });
   const reviewPass: FakeTurn = { usage: { inputTokens: 500, outputTokens: 20 }, finalText: reviewJson('pass') };

@@ -123,7 +123,7 @@ describe('CodexProvider', () => {
       { type: 'message', text: '[codex warning] minor hiccup' },
       { type: 'file_change', path: 'src/x.ts' },
       { type: 'message', text: json },
-      { type: 'usage', inputTokens: 300, outputTokens: 40 },
+      { type: 'usage', inputTokens: 300, outputTokens: 40, cacheReadTokens: 100 },
       { type: 'done', sessionId: 'th-1', finalText: json },
     ]);
   });
@@ -220,7 +220,7 @@ describe('CodexProvider', () => {
     expect(await run()).toEqual([
       { type: 'message', text: '[codex] Reconnecting... 1/5 (stream disconnected)' },
       { type: 'message', text: '{"verdict":"pass","findings":[]}' },
-      { type: 'usage', inputTokens: 300, outputTokens: 40 },
+      { type: 'usage', inputTokens: 300, outputTokens: 40, cacheReadTokens: 100 },
       { type: 'done', sessionId: 'th-1', finalText: '{"verdict":"pass","findings":[]}' },
     ]);
 

@@ -1,4 +1,4 @@
-import { effectiveBudgetCap, loadFlow, resumedRunMaxIterations, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
+import { effectiveBudgetCap, epicSessionFlow, loadFlow, resumedRunMaxIterations, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
@@ -74,8 +74,8 @@ export interface TaskView extends Task {
   effectiveBudgetCap: number | null;
   /** B-007: provider/model/effort each role runs with, with the source of every field. */
   effectiveAgents: EffectiveAgents;
-  /** B-054: the flow the task runs: `override` (`flowDef` holds it), else the stored name, else `standard`. A queued task left to the Decider shows `standard` until it starts. */
-  flow: string;
+  /** B-054: the flow the task runs: `override` (`flowDef` holds it), else the stored name, else `standard`. A queued task left to the Decider shows `standard` until it starts. B-110 (D-181): for a coordinator, the flow of its sessions (null = chosen per session). */
+  flow: string | null;
   /**
    * B-021: why the task cannot be resumed into each state (a ResumeBlocker code), null = allowed.
    * From Orchestrator.resumeCheck: synchronous, so it does not check `head_changed`/`empty_diff`
@@ -146,7 +146,8 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     effectiveMaxIterations: maxIterations,
     effectiveBudgetCap: effectiveBudgetCap(task, skill, agentCtx.settings.get().defaultBudgetCap),
     effectiveAgents: effectiveAgents(task, agentCtx.settings, agentCtx.env, skill),
-    flow: task.flowDef ? 'override' : (task.flow ?? 'standard'),
+    // B-110 (D-181): a coordinator runs no flow; what it carries is the flow of its sessions (null = chosen per session).
+    flow: task.kind === 'coordinator' ? (epicSessionFlow(task) ?? null) : task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
     resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
     steps: stepsFor(task.state, guessLastActive(task, stepKeys), task.approvePlan, task.iteration, stepKeys),

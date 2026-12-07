@@ -1,5 +1,5 @@
 /** Task summary derived purely from the audit events of one task (B-015). */
-import { gateStepStage, type FlowDefinition } from '@aidev/core';
+import { budgetTokens, gateStepStage, type FlowDefinition } from '@aidev/core';
 
 export interface SummaryEvent {
   type: string;
@@ -27,13 +27,24 @@ export interface TurnUsage extends Tokens {
   iteration: number;
   /** B-107: size of the conversation at the end of the turn (input tokens of its last model call), when the provider reports it. */
   contextTokens?: number;
+  /** B-109: the parts of `inputTokens` read from / written to the prompt cache, when the provider reports them. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface TaskSummary {
   state: string;
   iterations: number;
   steps: SummaryStep[];
-  tokens: { byTurn: TurnUsage[]; byRole: Record<Role, Tokens>; total: Tokens };
+  tokens: {
+    byTurn: TurnUsage[];
+    byRole: Record<Role, Tokens>;
+    total: Tokens;
+    /** B-109: the parts of `total.inputTokens` read from / written to the prompt cache. */
+    cache: { readTokens: number; writeTokens: number };
+    /** B-109: what the task has used of its token budget (`tokensUsedBy`): every usage event weighted by kind (D-180). */
+    budget: number;
+  };
   /** From the latest `diff` event. additions/deletions are null when the stored patch was truncated. */
   diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
 }
@@ -166,6 +177,9 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
   let finishedIterations: number | undefined;
   let diff: TaskSummary['diff'] = null;
   const byTurn: TurnUsage[] = [];
+  // B-109: straight sums over every usage event (same events and weights as the budget check in core).
+  const cache = { readTokens: 0, writeTokens: 0 };
+  let budget = 0;
 
   for (const e of events) {
     const p = (e.payload ?? {}) as Record<string, any>;
@@ -213,14 +227,21 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
           into[p.role as Role].inputTokens += ev.inputTokens ?? 0;
           into[p.role as Role].outputTokens += ev.outputTokens ?? 0;
         }
+        budget += budgetTokens(ev);
+        const read = typeof ev.cacheReadTokens === 'number' && ev.cacheReadTokens > 0 ? ev.cacheReadTokens : 0;
+        const write = typeof ev.cacheWriteTokens === 'number' && ev.cacheWriteTokens > 0 ? ev.cacheWriteTokens : 0;
+        cache.readTokens += read;
+        cache.writeTokens += write;
         const turn = byTurn.find((t) => t.role === p.role && t.phase === p.phase && t.iteration === p.iteration);
         const context = typeof ev.contextTokens === 'number' && ev.contextTokens > 0 ? { contextTokens: ev.contextTokens } : {};
         if (turn) {
           turn.inputTokens += ev.inputTokens ?? 0;
           turn.outputTokens += ev.outputTokens ?? 0;
+          if (read > 0) turn.cacheReadTokens = (turn.cacheReadTokens ?? 0) + read;
+          if (write > 0) turn.cacheWriteTokens = (turn.cacheWriteTokens ?? 0) + write;
           Object.assign(turn, context);
         } else {
-          byTurn.push({ role: p.role, phase: p.phase, iteration: p.iteration, inputTokens: ev.inputTokens ?? 0, outputTokens: ev.outputTokens ?? 0, ...context });
+          byTurn.push({ role: p.role, phase: p.phase, iteration: p.iteration, inputTokens: ev.inputTokens ?? 0, outputTokens: ev.outputTokens ?? 0, ...(read > 0 ? { cacheReadTokens: read } : {}), ...(write > 0 ? { cacheWriteTokens: write } : {}), ...context });
         }
         break;
       }
@@ -244,7 +265,7 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
     outputTokens: byRole.implementer.outputTokens + byRole.reviewer.outputTokens,
   };
 
-  return { state, iterations: finishedIterations ?? iteration, steps, tokens: { byTurn, byRole, total }, diff };
+  return { state, iterations: finishedIterations ?? iteration, steps, tokens: { byTurn, byRole, total, cache, budget: Math.round(budget) }, diff };
 }
 
 /**

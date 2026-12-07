@@ -157,6 +157,40 @@ describe('reviewers that run side by side (B-108)', () => {
   });
 });
 
+describe('usage reported once per model call (B-109)', () => {
+  it('a turn keeps one usage entry: the calls add up, the entry stays after the steps seen so far', () => {
+    n = 0;
+    const event = (e: Record<string, unknown>) => ev('agent_event', { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, event: e });
+    const m = applyEvents(emptyTimeline, [
+      ev('agent_prompt', { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, prompt: 'p' }),
+      event({ type: 'tool_call', name: 'Read', input: {} }),
+      event({ type: 'usage', inputTokens: 10_005, outputTokens: 1, cacheReadTokens: 9_000, cacheWriteTokens: 1_000, contextTokens: 10_005 }),
+      event({ type: 'tool_call', name: 'Write', input: {} }),
+      event({ type: 'usage', inputTokens: 10_305, outputTokens: 2, cacheReadTokens: 10_000, contextTokens: 10_305 }),
+      event({ type: 'message', text: 'Done.' }),
+      event({ type: 'usage', inputTokens: 0, outputTokens: 2_597 }),
+      event({ type: 'done', sessionId: 's', finalText: 'ok' }),
+    ]);
+    const turn = m.sections.flatMap((s) => s.items).find((i) => i.kind === 'agent');
+    if (turn?.kind !== 'agent') throw new Error('no turn');
+    expect(turn.entries.map((e) => e.kind)).toEqual(['tool_call', 'tool_call', 'message', 'usage', 'done']);
+    expect(turn.entries.find((e) => e.kind === 'usage')).toEqual({ kind: 'usage', inputTokens: 20_310, outputTokens: 2_600, cacheReadTokens: 19_000 });
+    expect(summarizeTurn(turn, '/w').usage).toEqual({ inputTokens: 20_310, outputTokens: 2_600, cacheReadTokens: 19_000 });
+  });
+  it('a turn that was stopped shows what its finished calls used', () => {
+    n = 0;
+    const m = applyEvents(emptyTimeline, [
+      ev('agent_prompt', { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, prompt: 'p' }),
+      ev('agent_event', { role: 'implementer', providerId: 'claude', phase: 'implement', iteration: 1, event: { type: 'usage', inputTokens: 50_005, outputTokens: 1, cacheReadTokens: 50_000 } }),
+      ev('task_finished', { state: 'STOPPED', reason: 'user_stop', iterations: 1 }),
+    ]);
+    const turn = m.sections.flatMap((s) => s.items).find((i) => i.kind === 'agent');
+    if (turn?.kind !== 'agent') throw new Error('no turn');
+    expect(turn.interrupted).toBe(true);
+    expect(summarizeTurn(turn, '/w').usage).toEqual({ inputTokens: 50_005, outputTokens: 1, cacheReadTokens: 50_000 });
+  });
+});
+
 describe('diff parser', () => {
   it('splits files and classifies lines', () => {
     const patch = ['diff --git a/src/a.txt b/src/a.txt', 'new file mode 100644', '--- /dev/null', '+++ b/src/a.txt', '@@ -0,0 +1,2 @@', '+one', '+two', ' ctx', '-gone', ''].join('\n');
@@ -278,7 +312,7 @@ describe('turn summary', () => {
     expect(s.toolCounts).toEqual({ Read: 14, Edit: 6 });
     expect(s.blockedCount).toBe(1);
     expect(s.filesChanged).toEqual(['src/a.ts', '/etc/x']);
-    expect(s.usage).toEqual({ inputTokens: 15, outputTokens: 3 });
+    expect(s.usage).toEqual({ inputTokens: 15, outputTokens: 3, cacheReadTokens: 0 });
     expect(s.finalText).toBe('ok');
     expect(s.error).toBeUndefined();
   });

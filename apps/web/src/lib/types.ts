@@ -50,8 +50,8 @@ export interface Task {
   reviewerEffort: string | null;
   /** B-021: why the task cannot resume into each state (blocker code), null = allowed. */
   resumable?: { reviewing: string | null; implementing: string | null };
-  /** B-054: `override` (see `flowDef`), a flow name, or `standard`. */
-  flow?: string;
+  /** B-054: `override` (see `flowDef`), a flow name, or `standard`. B-110: for a coordinator, the flow of its sessions (null = chosen per session). */
+  flow?: string | null;
   /** B-054: JSON of the full definition when `flow` is `override`. */
   flowDef?: string | null;
   /** B-030: the stepper of the summary, cheap version (the failed step of a FAILED/STOPPED task is inferred). */
@@ -227,7 +227,7 @@ export interface SettingsData {
   defaultImplementerSaved?: boolean;
   defaultReviewerSaved?: boolean;
   defaultMaxIterations: number;
-  /** B-072: app-wide token cap (input + output); null = no limit. */
+  /** B-072: app-wide token cap, in budget tokens (B-109); null = no limit. */
   defaultBudgetCap?: number | null;
   /** D-121c: accept flows with `review: none` (default off). */
   allowFlowsWithoutReview?: boolean;
@@ -267,9 +267,13 @@ export interface TaskSummary {
   iterations: number;
   steps: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
   tokens: {
-    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number; contextTokens?: number }[];
+    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number; contextTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }[];
     byRole: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }>;
     total: { inputTokens: number; outputTokens: number };
+    /** B-109: the parts of the total input read from / written to the prompt cache. */
+    cache?: { readTokens: number; writeTokens: number };
+    /** B-109: used of the token budget, in budget tokens (each kind of token weighted, D-180). */
+    budget?: number;
   };
   diff: { iteration: number; files: number; linesChanged: number; additions: number | null; deletions: number | null; truncated: boolean } | null;
 }

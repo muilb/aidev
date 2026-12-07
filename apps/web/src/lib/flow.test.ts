@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyEvent, emptyTimeline } from './timeline';
-import { addStep, changeKind, draftFrom, flowBody, flowChips, flowPayload, flowToYaml, flowWarnings, gatesFromText, gatesToText, issueStepIndex, issuesOf, mapIssues, moveStep, needsNoReviewSwitch, onFailOptions, patchStep, removeStep, suggestedFlow, validateDraft, withoutReview, type FlowDraft, type FlowStepWire, type FlowWire } from './flow';
+import { addStep, changeKind, draftFrom, flowBody, flowChips, kindAndFlowBody, flowPayload, flowToYaml, flowWarnings, gatesFromText, gatesToText, issueStepIndex, issuesOf, mapIssues, moveStep, needsNoReviewSwitch, onFailOptions, patchStep, removeStep, suggestedFlow, validateDraft, withoutReview, type FlowDraft, type FlowStepWire, type FlowWire } from './flow';
 
 const quick: FlowStepWire[] = [
   { id: 'implement', kind: 'implement' },
@@ -210,6 +210,14 @@ describe('validateDraft (D-123, same rules as the server)', () => {
 });
 
 describe('payloads', () => {
+  it('B-110: an epic sends the chosen flow too (the flow of its sessions); Auto sends none', () => {
+    expect(kindAndFlowBody(true, undefined, 'test-first')).toEqual({ kind: 'coordinator', flow: 'test-first' });
+    expect(kindAndFlowBody(true, undefined, 'auto')).toEqual({ kind: 'coordinator' });
+    expect(kindAndFlowBody(true, STANDARD, 'standard')).toEqual({ kind: 'coordinator', flowOverride: STANDARD });
+    expect(kindAndFlowBody(false, undefined, 'quick')).toEqual({ flow: 'quick' });
+    expect(kindAndFlowBody(false, undefined, 'auto')).toEqual({});
+  });
+
   it('flowBody sends the edit as flowOverride, else the picked flow', () => {
     expect(flowBody(undefined, 'auto')).toEqual({});
     expect(flowBody(undefined, 'quick')).toEqual({ flow: 'quick' });

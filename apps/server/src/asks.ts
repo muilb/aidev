@@ -13,6 +13,8 @@ export interface AskEntry {
   /** Set instead of `answer` when no answer came: why. */
   failed?: { reason: string; detail: string };
   answeredAt?: string;
+  /** B-108: the roster agent that answered (the one that did the last plan / writing turn); absent = the session's implementer. */
+  agent?: string;
 }
 
 /**
@@ -23,7 +25,7 @@ export interface AskEntry {
 export function askThread(events: readonly { type: string; ts: string; payload: unknown }[], proposalId?: number): AskEntry[] {
   let thread: AskEntry[] = [];
   for (const e of events) {
-    const p = (e.payload ?? {}) as { kind?: AskEntry['kind']; proposalId?: number; askId?: number; question?: string; answer?: string; reason?: string; detail?: string };
+    const p = (e.payload ?? {}) as { kind?: AskEntry['kind']; proposalId?: number; askId?: number; question?: string; answer?: string; reason?: string; detail?: string; agent?: string };
     // D-174: questions about a proposal are a thread of their own (per proposal, never reset: it ends with the decision).
     if (proposalId !== undefined ? p.proposalId !== proposalId : p.proposalId !== undefined) continue;
     if (e.type === 'awaiting_approval' || e.type === 'task_finished' || e.type === 'task_resumed') thread = [];
@@ -32,6 +34,7 @@ export function askThread(events: readonly { type: string; ts: string; payload: 
       const q = thread.find((x) => x.askId === p.askId);
       if (!q) continue;
       q.answeredAt = e.ts;
+      if (typeof p.agent === 'string' && p.agent) q.agent = p.agent;
       if (e.type === 'agent_answer') q.answer = String(p.answer ?? '');
       else q.failed = { reason: String(p.reason ?? 'agent_error'), detail: String(p.detail ?? '') };
     }

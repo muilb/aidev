@@ -315,6 +315,18 @@ function bugfixScenario(retry: boolean, opts: FakeScenarioOptions): FakeProvider
         finalText: `Reproduction test written (try ${repro}).`,
       };
     }
+    // B-108: a plain `implement` step of a custom flow next to repro/fix (it has its own instructions, e.g. "update the docs").
+    if (call.prompt.includes('## Step instructions') && !call.prompt.includes('## Fix the bug')) {
+      return {
+        events: [
+          { type: 'message', text: 'Updating the docs…' },
+          { type: 'tool_call', name: 'Write', input: { file_path: 'docs/greeting.md' } },
+        ],
+        files: writeFiles ? { 'docs/greeting.md': '# Greeting\n\n`src/greeting.txt` says hello.\n' } : undefined,
+        usage: { inputTokens: 200, outputTokens: 60 },
+        finalText: 'Docs updated.',
+      };
+    }
     return {
       events: [
         { type: 'message', text: 'Fixing the bug…' },

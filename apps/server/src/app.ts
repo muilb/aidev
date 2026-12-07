@@ -125,6 +125,11 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       allowFlowsWithoutReview: () => settings.get().allowFlowsWithoutReview,
       // B-066: roster defaults for flow steps that name an agent (same as GET /api/agents).
       agentDefaults: () => defaultAgents(settings),
+      // B-108: the coordinator's own model/effort (Settings `defaultCoordinator`); unset fields follow the implementer default.
+      coordinatorDefault: () => {
+        const c = settings.get().defaultCoordinator;
+        return { ...(c.model ? { model: c.model } : {}), ...(c.effort ? { effort: c.effort } : {}) };
+      },
       // B-057: overlap detection between sessions of one project.
       crossEvents: new CrossEventStore(db),
       // B-058: task dependencies (after/stack).

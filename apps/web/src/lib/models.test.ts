@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canSubmit, checkAllLabel, checkedText, checkRole, choicePayload, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, sortModels, suggestReplacements, toggledEnabled, validateNewModel, withChoiceProvider } from './models';
+import { coordinatorModelNote, defaultRolesFor, roleDefault, ROLE_DEFAULT_KEY, canSubmit, checkAllLabel, checkedText, checkRole, choicePayload, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, sortModels, suggestReplacements, toggledEnabled, validateNewModel, withChoiceProvider } from './models';
 import type { ModelView } from './types';
 
 const row = (provider: 'claude' | 'codex', model: string, o: Partial<ModelView> = {}): ModelView => ({ provider, model, enabled: false, source: 'catalog', status: 'unchecked', checkedAt: null, ...o });
@@ -140,5 +140,29 @@ describe('new session: blocking unavailable models (B-012)', () => {
     expect(isModelBlock({ error: 'e', role: 'reviewer', provider: 'codex', model: 'm', suggestions: [] })).toBe(true);
     expect(isModelBlock({ error: 'e' })).toBe(false);
     expect(isModelBlock(undefined)).toBe(false);
+  });
+});
+
+describe('Settings: the default model of each role (B-108)', () => {
+  const settings = { defaultImplementer: { provider: 'claude', model: 'sonnet' }, defaultReviewer: { provider: 'codex', model: 'gpt-5-codex' }, defaultCoordinator: { provider: 'claude', model: 'opus' } };
+  it('only a Claude model can implement or coordinate; any provider can review', () => {
+    expect(defaultRolesFor('claude')).toEqual(['implementer', 'reviewer', 'coordinator']);
+    expect(defaultRolesFor('codex')).toEqual(['reviewer']);
+    expect(defaultRolesFor('copilot')).toEqual(['reviewer']);
+  });
+  it('reads a role’s default and names the key it is saved under', () => {
+    expect(roleDefault(settings, 'coordinator')).toEqual({ provider: 'claude', model: 'opus' });
+    expect(roleDefault(settings, 'reviewer')).toEqual({ provider: 'codex', model: 'gpt-5-codex' });
+    expect(roleDefault(settings, 'implementer')?.model).toBe('sonnet');
+    expect(roleDefault(undefined, 'coordinator')).toBeUndefined();
+    // a server from before B-108 sends no defaultCoordinator
+    expect(roleDefault({ defaultImplementer: settings.defaultImplementer, defaultReviewer: settings.defaultReviewer }, 'coordinator')).toBeUndefined();
+    expect(ROLE_DEFAULT_KEY).toEqual({ implementer: 'defaultImplementer', reviewer: 'defaultReviewer', coordinator: 'defaultCoordinator' });
+  });
+  it('says which model the coordinator runs: its own, else the implementer’s, else the provider default', () => {
+    expect(coordinatorModelNote(settings)).toBe('The coordinator (it splits an epic into sessions) runs on opus.');
+    expect(coordinatorModelNote({ ...settings, defaultCoordinator: { provider: 'claude' } })).toBe('The coordinator (it splits an epic into sessions) has no model of its own: it runs on the implementer\'s (sonnet). "Use as coordinator" on a Claude model gives it one.');
+    expect(coordinatorModelNote({ defaultImplementer: { provider: 'claude' }, defaultReviewer: { provider: 'codex' } })).toContain("it runs on the implementer's, the provider default.");
+    expect(coordinatorModelNote(undefined)).toContain('no model of its own');
   });
 });

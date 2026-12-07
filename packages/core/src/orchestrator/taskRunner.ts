@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { flowAgentIssues, flowUsesAgents, loadRoster } from '../agents/flowAgents.js';
+import { flowAgentIssues, flowUsesAgents, loadRoster, withSessionAgents, type SessionAgentChoice } from '../agents/flowAgents.js';
 import type { AgentConfig, ResolvedAgent } from '../agents/types.js';
 import type { AuditLog } from '../audit/auditLog.js';
 import type { AskPoint } from './events.js';
@@ -65,6 +65,11 @@ export interface TaskRunnerDeps {
    * then defaults ∪ `~/.aidev/agents.yaml` ∪ the `.aidev/agents.yaml` committed in the worktree (at `baseRef` on a resume).
    */
   agentDefaults?: () => Record<string, AgentConfig>;
+  /**
+   * B-108: model/effort of a coordinator's turns from Settings (`defaultCoordinator`), read at each turn. Order: the
+   * coordinator task's own model > this > the Settings implementer default (a coordinator runs as the implementer role).
+   */
+  coordinatorDefault?: () => { model?: string; effort?: string };
   /** B-064: extra summary of a child session for the coordinator prompt (the server's stepper, `/summary`); never a transcript. */
   childSummary?: (task: Task) => string | undefined;
 }
@@ -280,6 +285,11 @@ interface RunContext {
   /** B-066: provider of each roster agent used in this run, keyed `${role}:${name}` (the same agent may plan and review); session (writing/plan steps) by name. */
   agentProviders?: Record<string, AgentProvider>;
   agentSessions?: Record<string, string>;
+  /**
+   * B-108: the roster agent that ran the last plan/writing turn of this run (null = the default implementer; unset = no such
+   * turn in this run yet, the stored one counts). It is the one "Ask the agent" asks.
+   */
+  lastAgent?: string | null;
   /** B-066: hashes of the repro files (null = absent); a `fix` step must leave them as they are. */
   reproLock?: { files: string[]; hashes: Record<string, string | null> };
 }
@@ -663,6 +673,18 @@ export class TaskRunner {
         // the skill only sets model / effort / budget defaults here; without it the provider's own apply
       }
     }
+    // B-108: the roster agent that did the last plan/writing turn answers, in its stored conversation.
+    const stored = this.deps.tasks.getAgentSessions(this.taskId);
+    if (stored.last) {
+      ctx.agentSessions = { ...stored.sessions };
+      try {
+        const defaults = this.deps.agentDefaults?.();
+        const roster = await loadRoster({ ...(defaults ? { defaults } : {}), repoPath: stub.cwd });
+        ctx.roster = new Map(withSessionAgents(roster, this.sessionAgentChoice(ctx, roster)).map((a) => [a.name, a]));
+      } catch {
+        // an unreadable roster: the default implementer answers
+      }
+    }
     try {
       this.checkBudget(ctx);
     } catch (e) {
@@ -670,6 +692,17 @@ export class TaskRunner {
     }
     this.ctx = ctx;
     return this.answer(ctx, 'ended', asked + 1, question);
+  }
+
+  /**
+   * B-108: who a question goes to: the roster agent that ran the session's last plan/writing turn (its own conversation, model
+   * and prompt), so the one that answers is the one that did the work. Undefined = the default implementer: a flow without
+   * agents, a last turn it ran itself, or an agent that is no longer in the roster. A coordinator always answers itself.
+   */
+  private askAgent(ctx: RunContext): ResolvedAgent | undefined {
+    if (ctx.task.kind === 'coordinator') return undefined;
+    const name = ctx.lastAgent !== undefined ? ctx.lastAgent : this.deps.tasks.getAgentSessions(this.taskId).last;
+    return name ? ctx.roster?.get(name) : undefined;
   }
 
   /**
@@ -727,15 +760,20 @@ export class TaskRunner {
       const task = this.deps.tasks.get(this.taskId) ?? ctx.task;
       const end = kind === 'ended' ? { state: task.state, reason: task.endReason, detail: task.endDetail } : undefined;
       const prompt = about?.prompt ?? askPrompt({ point: kind === 'proposal' ? 'plan' : kind, iteration: ctx.iteration, question, task: task.description, plan: task.plan ?? undefined, end });
-      const turn = () => this.runAgent(ctx, 'implementer', 'ask', prompt, undefined, { writeScopes: [[]], bash: false });
+      const agent = about ? undefined : this.askAgent(ctx);
+      const turn = () => this.runAgent(ctx, 'implementer', 'ask', prompt, undefined, { writeScopes: [[]], bash: false }, agent);
       let r: { finalText: string };
       try {
         try {
           r = await turn();
         } catch (e) {
           // An ended session's stored agent session may be gone (expired, another machine): ask once more in a new one.
-          if (kind !== 'ended' || !ctx.implementerSession || ctx.stop.signal.aborted) throw e;
-          ctx.implementerSession = undefined;
+          const session = agent ? ctx.agentSessions?.[agent.name] : ctx.implementerSession;
+          if (kind !== 'ended' || !session || ctx.stop.signal.aborted) throw e;
+          if (agent) {
+            const { [agent.name]: _gone, ...rest } = ctx.agentSessions ?? {};
+            ctx.agentSessions = rest;
+          } else ctx.implementerSession = undefined;
           r = await turn();
         }
       } catch (e) {
@@ -753,7 +791,8 @@ export class TaskRunner {
       }
       const answer = r.finalText.trim();
       if (!answer) return fail('agent_error', 'the agent gave an empty answer');
-      this.record({ type: 'agent_answer', ...base, answer, providerId: this.providerFor(ctx, 'implementer').id }, agentActor('implementer', this.providerFor(ctx, 'implementer')));
+      const answerer = agent ? this.agentProvider(ctx, 'implementer', agent) : this.providerFor(ctx, 'implementer');
+      this.record({ type: 'agent_answer', ...base, answer, providerId: answerer.id, ...(agent ? { agent: agent.name } : {}) }, agentActor('implementer', answerer));
       return { askId, answer };
     } catch (e) {
       if (e instanceof AskError) throw e;
@@ -925,9 +964,22 @@ export class TaskRunner {
         ...(atBase && ws.readBaseFile ? { readProjectFile: () => ws.readBaseFile!(handle, '.aidev/agents.yaml', { signal }) } : { repoPath: handle.cwd }),
       }),
     );
-    const issues = flowAgentIssues(flow, roster, flow.name);
+    const sessionRoster = withSessionAgents(roster, this.sessionAgentChoice(ctx, roster));
+    const issues = flowAgentIssues(flow, sessionRoster, flow.name);
     if (issues.length > 0) throw new TaskEnd('FAILED', 'config_error', `flow "${flow.name}": ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`);
-    ctx.roster = new Map(roster.map((a) => [a.name, a]));
+    ctx.roster = new Map(sessionRoster.map((a) => [a.name, a]));
+  }
+
+  /** B-108: what the session chose for its two roles (task > skill), for `withSessionAgents`. */
+  private sessionAgentChoice(ctx: RunContext, roster: readonly ResolvedAgent[]): Record<'implementer' | 'reviewer', SessionAgentChoice> {
+    const t = ctx.task;
+    const of = (role: AgentRole): SessionAgentChoice => {
+      const provider = ((role === 'implementer' ? t.implementerProvider : t.reviewerProvider) ?? ctx.skill?.agents?.[role]?.provider) ?? undefined;
+      const runs = provider ?? roster.find((a) => a.name === role && a.source === 'default')?.provider;
+      const own = runs ? skillAwareAgent(ctx, role, runs) : {};
+      return { ...(provider ? { provider } : {}), ...(own.model ? { model: own.model } : {}), ...(own.effort ? { effort: own.effort } : {}) };
+    };
+    return { implementer: of('implementer'), reviewer: of('reviewer') };
   }
 
   /**
@@ -1995,6 +2047,30 @@ export class TaskRunner {
     return { ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
   }
 
+  /**
+   * B-108: model/effort of one turn, as passed to the provider and recorded with its prompt (`agent_prompt.model`), so the
+   * timeline shows what ran even when it came from Settings. Order: the roster agent's own value (B-066) > the task > the
+   * skill (`agentModel` / `skillAwareAgent`) > for a coordinator, Settings `defaultCoordinator` > the Settings default of
+   * the role. A Settings default applies only to the provider Settings names for that role (D-101), judged by the
+   * provider the turn is meant for (the agent's, else task > skill > Settings), not by the object that runs it (fake mode
+   * runs every turn on one fake provider). Before this the Settings default was added inside the server's provider and
+   * never recorded; passing it here gives the same model.
+   */
+  private turnModel(ctx: RunContext, role: AgentRole, provider: AgentProvider, agent?: ResolvedAgent): { model?: string; effort?: string } {
+    const own = agent ? this.agentModel(ctx, role, provider, agent) : skillAwareAgent(ctx, role, provider.id);
+    const defaults = this.deps.agentDefaults?.();
+    const t = ctx.task;
+    const meantFor = agent ? agent.provider : (((role === 'implementer' ? t.implementerProvider : t.reviewerProvider) ?? ctx.skill?.agents?.[role]?.provider) ?? defaults?.[role]?.provider);
+    // A read-only non-Claude agent on a plan/writing step runs among the reviewers (`agentProvider`): their default applies.
+    const settingsRole: AgentRole = agent && role === 'implementer' && agent.access === 'read' && agent.provider !== 'claude' ? 'reviewer' : role;
+    const def = defaults?.[settingsRole];
+    const settings = def && def.provider === meantFor ? def : undefined;
+    const coordinator = !agent && role === 'implementer' && t.kind === 'coordinator' ? this.deps.coordinatorDefault?.() : undefined;
+    const model = own.model ?? coordinator?.model ?? settings?.model;
+    const effort = own.effort ?? coordinator?.effort ?? settings?.effort;
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  }
+
   private async resolveSkill(ctx: RunContext): Promise<Skill | undefined> {
     const { deps } = this;
     const { task } = ctx;
@@ -2151,10 +2227,11 @@ export class TaskRunner {
     agent?: ResolvedAgent,
   ): Promise<{ finalText: string; sessionId: string }> {
     const actor = agentActor(role, provider);
-    const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration };
-    // Model/effort of this role: task (B-005) > skill (B-031); neither → not passed, the provider keeps its own default.
-    // A roster agent's own values win (B-066, `agentModel`).
-    const { model, effort } = agent ? this.agentModel(ctx, role, provider, agent) : skillAwareAgent(ctx, role, provider.id);
+    // B-108: every event of the turn names the roster agent too, so turns that run side by side (several reviewers) stay apart.
+    const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration, ...(agent ? { agent: agent.name } : {}) };
+    // Model/effort of this turn (`turnModel`): task (B-005) > skill (B-031) > Settings; none → not passed, the provider
+    // keeps its own default. A roster agent's own values win (B-066, `agentModel`).
+    const { model, effort } = this.turnModel(ctx, role, provider, agent);
     // Each roster agent keeps its own implementer session (plan/writing steps); a reviewer agent starts fresh like the reviewer.
     const ownSession = agent ? (role === 'implementer' ? ctx.agentSessions?.[agent.name] : undefined) : role === 'implementer' ? ctx.implementerSession : undefined;
     this.record({ type: 'agent_prompt', ...base, prompt, ...(model ? { model } : {}), ...scope, ...(agent ? { agent: agent.name } : {}) }, actor);
@@ -2227,6 +2304,13 @@ export class TaskRunner {
     } else if (role === 'implementer' && ctx.implementerSession !== done.sessionId) {
       ctx.implementerSession = done.sessionId;
       this.deps.tasks.update(ctx.task.id, { implementerSessionId: done.sessionId });
+    }
+    // B-108: who ran the last plan/writing turn, and each named agent's session, are stored: a question to the session
+    // (also after it ended) goes to that agent, in its own conversation. Only flows that name agents have anything to store.
+    if (role === 'implementer' && (agent || ctx.roster)) {
+      if (phase === 'plan' || phase === 'implement') ctx.lastAgent = agent?.name ?? null;
+      const stored = this.deps.tasks.getAgentSessions(ctx.task.id);
+      this.deps.tasks.setAgentSessions(ctx.task.id, { last: ctx.lastAgent !== undefined ? ctx.lastAgent : stored.last, sessions: { ...stored.sessions, ...ctx.agentSessions } });
     }
     return { finalText: done.finalText, sessionId: done.sessionId };
   }

@@ -1,4 +1,4 @@
-import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowAgentNames, flowUsesAgents, loadRoster, withSessionAgents, type ResolvedAgent, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -237,6 +237,24 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
 
   /**
+   * B-108: the first roster agent a flow names whose model is cached `unavailable`, as a 422 body. `implementer` / `reviewer`
+   * from Settings stand for the session's own agents (`withSessionAgents`), which `unavailableAgent` has already checked.
+   */
+  const unavailableFlowAgent = (agents: { roster: ResolvedAgent[]; names: string[] }, sel: Record<string, string | null>, skill?: Skill) => {
+    const eff = effectiveAgents(sel as never, settings, ctx.env, skill);
+    const pick = (e: { provider: string; model: string | null; effort: string | null }) => ({ provider: e.provider, ...(e.model ? { model: e.model } : {}), ...(e.effort ? { effort: e.effort } : {}) });
+    const roster = new Map(withSessionAgents(agents.roster, { implementer: pick(eff.implementer), reviewer: pick(eff.reviewer) }).map((a) => [a.name, a]));
+    for (const name of agents.names) {
+      const a = roster.get(name);
+      if (!a?.model || modelCheck.get({ provider: a.provider, model: a.model }).status !== 'unavailable') continue;
+      const where = a.source === 'default' ? 'Settings' : a.source === 'global' ? '~/.aidev/agents.yaml' : '.aidev/agents.yaml';
+      const suggestions = listModels(settings.get(), cachedStatus).filter((m) => m.provider === a.provider && m.model !== a.model && m.status !== 'unavailable' && (m.status === 'available' || m.enabled)).map((m) => m.model);
+      return { error: `model "${a.model}" is not available for ${a.provider} (agent "${name}" of the flow, from ${where}); give that agent another model`, agent: name, provider: a.provider, model: a.model, suggestions };
+    }
+    return null;
+  };
+
+  /**
    * B-054: the flow a new task asked for. `flow` (a name) is loaded from the repo's working directory (D-102: built-in, global,
    * project), `flowOverride` is validated with parseFlow; both are then checked for gate names gates.yaml does not know.
    * Neither: nothing stored, the Decider chooses when the task runs. Problems are a 400 body `{error, issues?}`.
@@ -245,7 +263,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     body: { flow?: string | null; flowOverride?: Record<string, unknown> | null },
     repoPath: string,
     chosenSkill: Skill | undefined,
-  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] } }> => {
+  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] }; /** B-108: the roster and the agents the flow names. */ agents?: { roster: ResolvedAgent[]; names: string[] } }> => {
     const none = { flow: null, flowDef: null };
     if (body.flow && body.flowOverride) return { ...none, reply: { error: 'send either flow or flowOverride, not both' } };
     if (!body.flow && !body.flowOverride) return none;
@@ -272,6 +290,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     }
     if (unknown.length > 0) return { ...none, reply: { error: 'the flow uses gates that are not defined', issues: unknown } };
     // B-066: every agent a step names must be in the roster (Settings defaults, built-in flow agents, agents.yaml of the working directory).
+    let agents: { roster: ResolvedAgent[]; names: string[] } | undefined;
     if (flowUsesAgents(def)) {
       let roster;
       try {
@@ -282,8 +301,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       }
       const bad = flowAgentIssues(def, roster, def.name);
       if (bad.length > 0) return { ...none, reply: { error: 'the flow uses agents that are not defined', issues: bad } };
+      agents = { roster, names: flowAgentNames(def) };
     }
-    return body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) };
+    return { ...(body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) }), ...(agents ? { agents } : {}) };
   };
 
   app.post('/api/tasks', async (req, reply) => {
@@ -308,8 +328,13 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
     // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
-    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort }, undefined, chosenSkill);
+    const sel = { implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort, ...(coordinator ? { kind: 'coordinator' } : {}) };
+    // A coordinator runs no review: only its own model is checked (B-108: Settings `defaultCoordinator` counts).
+    const blocked = unavailableAgent(sel as Record<string, string | null>, coordinator ? ['implementer'] : undefined, chosenSkill);
     if (blocked) return reply.code(422).send(blocked);
+    // B-108: so is the model of every roster agent the flow names (agents.yaml), which used to fail only mid-run.
+    const blockedAgent = flowChoice.agents && unavailableFlowAgent(flowChoice.agents, sel as Record<string, string | null>, chosenSkill);
+    if (blockedAgent) return reply.code(422).send(blockedAgent);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const taskInput = {
       projectId: body.projectId,

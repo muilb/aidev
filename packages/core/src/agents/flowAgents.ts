@@ -4,7 +4,7 @@
 import type { FlowDefinition, FlowIssue, StepKind } from '../flows/schema.js';
 import { WRITE_STEP_KINDS } from '../flows/schema.js';
 import { AgentsConfigError, loadAgents, parseAgentsYaml } from './loader.js';
-import type { AgentConfig, AgentProviderName, ResolvedAgent } from './types.js';
+import { AGENT_PROVIDER_IDS, type AgentConfig, type AgentProviderName, type ResolvedAgent } from './types.js';
 
 /** The agent phase a step runs (D-26 marker): plan, implement (every writing step) or review. */
 type StepPhase = 'plan' | 'implement' | 'review';
@@ -51,6 +51,34 @@ export async function loadRoster(opts: LoadRosterOptions = {}): Promise<Resolved
   return [...byName.values()];
 }
 
+/** What a session chose for a role itself (the task's own value, else its skill's): unset fields follow Settings. */
+export interface SessionAgentChoice {
+  provider?: string;
+  model?: string;
+  effort?: string;
+}
+
+/**
+ * B-108: `implementer` and `reviewer` of the roster stand for the session's own two agents while they come from Settings
+ * (`source: default`; a roster file that redefines the name wins as before). A flow step that names one then runs what a step
+ * without `agent` runs: the session's provider and model first (task > skill), the Settings model only when the provider is
+ * the one Settings names (a model name never crosses vendors, D-101). Before this, the Settings model of these two entries
+ * beat the session's own choice, the reverse of every other step (D-128).
+ */
+export function withSessionAgents(roster: readonly ResolvedAgent[], choice: Partial<Record<'implementer' | 'reviewer', SessionAgentChoice>>): ResolvedAgent[] {
+  return roster.map((a) => {
+    if (a.source !== 'default' || (a.name !== 'implementer' && a.name !== 'reviewer')) return a;
+    const c = choice[a.name] ?? {};
+    const known = c.provider !== undefined && (AGENT_PROVIDER_IDS as readonly string[]).includes(c.provider);
+    const provider = known ? (c.provider as AgentProviderName) : a.provider;
+    const settings = provider === a.provider;
+    const model = c.model ?? (settings ? a.model : undefined);
+    const effort = c.effort ?? (settings ? a.effort : undefined);
+    const { model: _m, effort: _e, ...rest } = a;
+    return { ...rest, provider, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
+  });
+}
+
 /** Does any step of `flow` name an agent? (Only then is the roster read.) */
 export function flowUsesAgents(flow: FlowDefinition): boolean {
   return flow.steps.some((s) => ('agent' in s && s.agent !== undefined) || (s.kind === 'review' && s.agents !== undefined));
@@ -62,6 +90,11 @@ function stepAgentNames(s: FlowDefinition['steps'][number], i: number): { name: 
   if ('agent' in s && s.agent !== undefined) out.push({ name: s.agent, path: `steps.${i}.agent` });
   if (s.kind === 'review') s.agents?.forEach((name, j) => out.push({ name, path: `steps.${i}.agents.${j}` }));
   return out;
+}
+
+/** B-108: the agents `flow` names, once each, in step order. */
+export function flowAgentNames(flow: FlowDefinition): string[] {
+  return [...new Set(flow.steps.flatMap((s, i) => stepAgentNames(s, i).map((a) => a.name)))];
 }
 
 /**

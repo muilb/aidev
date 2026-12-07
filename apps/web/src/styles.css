@@ -965,3 +965,7 @@ p.board-group-summary { margin: 0; }
 .approvals-table td { text-align: center; padding-right: 16px; }
 .approvals-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; vertical-align: middle; }
 .approvals-error { color: var(--wait); }
+
+/* B-108: the × inside the "coordinator" default badge (gives the coordinator the implementer's model again) */
+.badge-x { border: 0; background: none; color: inherit; font: inherit; line-height: 1; padding: 0 0 0 6px; cursor: pointer; opacity: 0.7; }
+.badge-x:hover, .badge-x:focus-visible { opacity: 1; }

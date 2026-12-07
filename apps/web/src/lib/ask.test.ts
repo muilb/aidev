@@ -44,6 +44,9 @@ describe('asking the agent at an approval (B-102)', () => {
   it('a question about a proposal goes to the coordinator (D-174)', () => {
     expect(askWho('proposal')).toBe('coordinator');
     expect(askWho('plan')).toBe('agent');
+    // B-108: a roster agent that answered is named; a proposal is always the coordinator's
+    expect(askWho('plan', 'planner')).toBe('@planner');
+    expect(askWho('proposal', 'planner')).toBe('coordinator');
     expect(askCoordinatorLabel(0)).toBe('Ask the coordinator');
     expect(askCoordinatorLabel(2)).toBe('Ask the coordinator · 2');
     expect(askHint('proposal')).toContain('Revise');

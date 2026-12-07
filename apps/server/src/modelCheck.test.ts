@@ -66,7 +66,7 @@ describe('model check API (fake mode, AIDEV_FAKE_UNAVAILABLE)', () => {
     tmp = mkdtempSync(join(tmpdir(), 'aidev-mc-'));
     clock = Date.UTC(2026, 0, 1);
     ({ app, ctx } = await buildApp({
-      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, AIDEV_FAKE_UNAVAILABLE: 'gpt-5.4' },
+      env: { AIDEV_HOME: join(tmp, 'home'), PATH: process.env.PATH, HOME: tmp, AIDEV_FAKE_UNAVAILABLE: 'gpt-5.4,claude-gone' },
       fakeMode: 'pass',
       fakeDelayMs: 0,
       webDist: null,
@@ -121,6 +121,89 @@ describe('model check API (fake mode, AIDEV_FAKE_UNAVAILABLE)', () => {
     const res = await post('/api/tasks', { projectId, description: 'x' });
     expect(res.statusCode).toBe(422);
     expect(res.json()).toMatchObject({ model: 'gpt-5.4', provider: 'codex' });
+  });
+
+  // B-108 (D-179): the models of the agents a flow names, and the coordinator's own model, are checked before the start too.
+  const QUICK = (agent: string) => ({
+    name: 'mine',
+    description: 'implement by a named agent',
+    steps: [
+      { id: 'implement', kind: 'implement', agent },
+      { id: 'checks', kind: 'gate', gates: ['quick', 'integrity'], on_fail: 'implement' },
+      { id: 'review', kind: 'review', on_fail: 'implement' },
+      { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'implement' },
+      { id: 'diff-size', kind: 'gate', gates: ['diff-size'], on_fail: 'implement' },
+      { id: 'approve-pr', kind: 'approval', point: 'pr' },
+      { id: 'pr', kind: 'pr' },
+    ],
+  });
+  const put = (payload: unknown) => app.inject({ method: 'PUT', url: '/api/settings', headers: LOCAL, payload: payload as object });
+
+  it('B-108: a flow agent (agents.yaml) whose model was checked unavailable blocks the session: 422 names the agent; another model → 201', async () => {
+    const projectId = await project();
+    const repo = join(tmp, 'repo');
+    mkdirSync(join(repo, '.aidev'), { recursive: true });
+    writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  fast: { provider: claude, access: write, model: claude-gone }\n  other: { provider: claude, access: write, model: claude-gone }\n');
+    await put({ enabledModels: [{ provider: 'claude', model: 'claude-sonnet-5' }] });
+    // unchecked: nothing blocks
+    expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('fast') })).statusCode).toBe(201);
+    await post('/api/models/check', { provider: 'claude', model: 'claude-gone' });
+    const blocked = await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('fast') });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ agent: 'fast', provider: 'claude', model: 'claude-gone', suggestions: ['claude-sonnet-5'], error: expect.stringMatching(/agent "fast".*\.aidev\/agents\.yaml/) });
+    // an agent of the roster the flow does not name does not block
+    expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('builder') })).statusCode).toBe(201);
+    writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  fast: { provider: claude, access: write, model: claude-sonnet-5 }\n');
+    expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('fast') })).statusCode).toBe(201);
+  });
+
+  it('B-108: `agent: implementer` in a flow follows the session: its own model is what is checked, not the Settings one', async () => {
+    const projectId = await project();
+    await put({ defaultImplementer: { provider: 'claude', model: 'claude-gone' }, enabledModels: [{ provider: 'claude', model: 'claude-sonnet-5' }] });
+    await post('/api/models/check', { provider: 'claude', model: 'claude-gone' });
+    // the Settings model is the session's model: blocked as the session's implementer (role), as before
+    const viaSettings = await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('implementer') });
+    expect(viaSettings.statusCode).toBe(422);
+    expect(viaSettings.json()).toMatchObject({ role: 'implementer', model: 'claude-gone' });
+    // the session picks a working model: the Settings entry no longer decides for `agent: implementer`
+    const own = await post('/api/tasks', { projectId, description: 'x', implementer: { model: 'claude-sonnet-5' }, flowOverride: QUICK('implementer') });
+    expect(own.statusCode).toBe(201);
+  });
+
+  it('B-108: the coordinator model: saved in Settings (Claude only), listed with the models, shown as the epic’s model, checked before an epic starts', async () => {
+    const projectId = await project();
+    expect((await put({ defaultCoordinator: { provider: 'codex', model: 'gpt-5-codex' } })).statusCode).toBe(400);
+    expect((await put({ defaultCoordinator: 'claude-x' })).statusCode).toBe(400);
+    const saved = await put({ coordinatorEnabled: true, defaultImplementer: { provider: 'claude', model: 'claude-sonnet-5', effort: 'low' }, defaultCoordinator: { provider: 'claude', model: ' claude-gone ' } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().defaultCoordinator).toEqual({ provider: 'claude', model: 'claude-gone' });
+    expect((await app.inject({ method: 'GET', url: '/api/settings' })).json().defaultCoordinator).toEqual({ provider: 'claude', model: 'claude-gone' });
+    expect(await row('claude-gone')).toMatchObject({ provider: 'claude', enabled: true });
+
+    // an epic shows the coordinator model; its effort (unset) follows the implementer default. An ordinary session is untouched.
+    const epic = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator' });
+    expect(epic.statusCode).toBe(201);
+    expect(epic.json().task.effectiveAgents.implementer).toMatchObject({ provider: 'claude', model: 'claude-gone', effort: 'low', source: { model: 'settings', effort: 'settings' } });
+    await post(`/api/tasks/${epic.json().task.id}/stop`, {});
+    const plain = await post('/api/tasks', { projectId, description: 'x' });
+    expect(plain.json().task.effectiveAgents.implementer).toMatchObject({ model: 'claude-sonnet-5' });
+    // the epic's own model wins
+    const own = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator', implementer: { model: 'claude-sonnet-5' } });
+    expect(own.json().task.effectiveAgents.implementer).toMatchObject({ model: 'claude-sonnet-5', source: { model: 'task' } });
+    await post(`/api/tasks/${own.json().task.id}/stop`, {});
+
+    // checked unavailable: an epic is refused, an ordinary session is not
+    await post('/api/models/check', { provider: 'claude', model: 'claude-gone' });
+    const blocked = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator' });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ role: 'implementer', provider: 'claude', model: 'claude-gone' });
+    expect((await post('/api/tasks', { projectId, description: 'x' })).statusCode).toBe(201);
+    // cleared: the epic follows the implementer default again
+    expect((await put({ defaultCoordinator: { provider: 'claude' } })).json().defaultCoordinator).toEqual({ provider: 'claude' });
+    const follows = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator' });
+    expect(follows.statusCode).toBe(201);
+    expect(follows.json().task.effectiveAgents.implementer).toMatchObject({ model: 'claude-sonnet-5', effort: 'low' });
+    await post(`/api/tasks/${follows.json().task.id}/stop`, {});
   });
 
   it('validates the body', async () => {

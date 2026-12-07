@@ -8,6 +8,8 @@ export interface AskEntry {
   answer?: string;
   failed?: { reason: string; detail: string };
   answeredAt?: string;
+  /** B-108: the roster agent that answered; absent = the session's implementer. */
+  agent?: string;
 }
 
 /** Where a question is asked: at a plan / PR approval, after the session ended FAILED / STOPPED (D-173), or about a coordinator's open proposal (D-174). */
@@ -103,8 +105,8 @@ export function askCost(summary: { tokens: { byTurn: readonly { role: string; in
   return turn.contextTokens && turn.contextTokens > 0 ? { tokens: turn.contextTokens, upTo: false } : { tokens: turn.inputTokens, upTo: true };
 }
 
-/** Who answers: the coordinator for a proposal, else the session's agent. */
-export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
+/** Who answers: the coordinator for a proposal, else the session's agent. B-108: with `agent`, the roster agent that answered is named ("@planner"). */
+export const askWho = (kind: AskKind, agent?: string): string => (kind === 'proposal' ? 'coordinator' : agent ? `@${agent}` : 'agent');
 /** "Ask the coordinator" / "Ask the coordinator · 2". */
 export const askCoordinatorLabel = (count: number): string => (count > 0 ? `Ask the coordinator · ${count}` : 'Ask the coordinator');
 

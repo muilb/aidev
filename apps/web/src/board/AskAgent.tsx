@@ -62,12 +62,12 @@ export function AskAgent({ taskId, proposalId, kind, cost: estimate, onBusy, onC
                 {st.tone === 'answer' ? (
                   // B-107: an answer is Markdown like a plan (lists, code, tables).
                   <div className="ask-a ask-answer" data-testid="ask-answer" data-tone={st.tone}>
-                    <span className="ask-who">{askWho(kind)}</span>
+                    <span className="ask-who" data-testid="ask-who">{askWho(kind, a.agent)}</span>
                     <Markdown text={st.text} />
                   </div>
                 ) : (
                   <p className={`ask-a ask-${st.tone}`} data-testid="ask-answer" data-tone={st.tone}>
-                    <span className="ask-who">{askWho(kind)}</span> {st.text}
+                    <span className="ask-who" data-testid="ask-who">{askWho(kind, a.agent)}</span> {st.text}
                   </p>
                 )}
               </li>

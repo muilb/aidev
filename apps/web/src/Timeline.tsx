@@ -236,6 +236,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
             <strong>{who}</strong> <span className="muted">{PHASE_NAMES[item.phase] ?? item.phase}</span>
             {!item.finished && <span className="pulse" aria-label="running" />}
             <span className="chip">{item.providerId}</span>
+            {item.agent && <span className="chip" data-testid="agent-name" title="The agent this flow step names (agents.yaml)">@{item.agent}</span>}
             {item.model && <span className="chip" data-testid="agent-model">{item.model}</span>}
             <details className="turn-steps">
               <summary className="small muted">Steps ({item.entries.length})</summary>
@@ -264,6 +265,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           }
           meta={
             <>
+              {item.agent && <span className="chip" data-testid="agent-name" title="The agent this flow step names (agents.yaml)">@{item.agent}</span>}
               <span className="chip">{item.providerId}</span>
               {item.model && <span className="chip" data-testid="agent-model">{item.model}</span>}
             </>

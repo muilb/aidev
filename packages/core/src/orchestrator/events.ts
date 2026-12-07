@@ -80,7 +80,7 @@ export type OrchestratorEventBody =
   | { type: 'flow_selected'; taskId: string; flow: string; choice: FlowChoice }
   /** `agent` (B-066): the roster agent of the flow step, only when the step names one. */
   | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string; writeScopes?: string[][]; bash?: false; agent?: string }
-  | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent }
+  | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent; /** B-108: as on `agent_prompt` */ agent?: string }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
   /** `waitedMs` (B-027): time this attempt queued for the project's gate lock; only present when it had to queue. */

@@ -49,12 +49,12 @@ const key = (m: ModelRef) => `${m.provider}\u0000${m.model}`;
 
 /** Catalog ∪ enabledModels ∪ default models of settings, grouped by provider (catalog order first within a provider). */
 export function listModels(
-  settings: Pick<AppSettings, 'enabledModels' | 'defaultImplementer' | 'defaultReviewer'>,
+  settings: Pick<AppSettings, 'enabledModels' | 'defaultImplementer' | 'defaultReviewer'> & Partial<Pick<AppSettings, 'defaultCoordinator'>>,
   /** Cached check outcome (B-010); without it every row is `unchecked`. */
   statusOf?: (m: ModelRef) => Pick<ModelView, 'status' | 'checkedAt' | 'error'>,
 ): ModelView[] {
   const enabled = new Set(settings.enabledModels.map(key));
-  const defaults: ModelRef[] = [settings.defaultImplementer, settings.defaultReviewer].flatMap((d) => (d.model ? [{ provider: d.provider, model: d.model }] : []));
+  const defaults: ModelRef[] = [settings.defaultImplementer, settings.defaultReviewer, ...(settings.defaultCoordinator ? [settings.defaultCoordinator] : [])].flatMap((d) => (d.model ? [{ provider: d.provider, model: d.model }] : []));
   for (const d of defaults) enabled.add(key(d));
   const rows = new Map<string, ModelView>();
   const add = (m: ModelRef, source: ModelView['source']) => {

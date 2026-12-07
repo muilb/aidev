@@ -210,3 +210,32 @@ export function choicesFromTask(t: RawAgents): Record<Role, AgentChoice> {
     reviewer: { provider: t.reviewerProvider ?? '', model: t.reviewerModel ?? '', effort: t.reviewerEffort ?? '' },
   };
 }
+
+/** B-108: the roles a model can be the Settings default for. */
+export type DefaultRole = 'implementer' | 'reviewer' | 'coordinator';
+
+/** Only Claude implements, and a coordinator runs as the implementer (Q15): other providers can only review. */
+export function defaultRolesFor(provider: string): DefaultRole[] {
+  return provider === 'claude' ? ['implementer', 'reviewer', 'coordinator'] : ['reviewer'];
+}
+
+type RoleDefaults = Pick<SettingsData, 'defaultImplementer' | 'defaultReviewer' | 'defaultCoordinator'>;
+
+/** The Settings default of a role. */
+export function roleDefault(settings: RoleDefaults | undefined, role: DefaultRole): AgentDefault | undefined {
+  return role === 'implementer' ? settings?.defaultImplementer : role === 'reviewer' ? settings?.defaultReviewer : settings?.defaultCoordinator;
+}
+
+/** The settings key a role's default is saved under. */
+export const ROLE_DEFAULT_KEY: Record<DefaultRole, 'defaultImplementer' | 'defaultReviewer' | 'defaultCoordinator'> = { implementer: 'defaultImplementer', reviewer: 'defaultReviewer', coordinator: 'defaultCoordinator' };
+
+/**
+ * B-108: which model the coordinator runs, said under the models table: its own, else the implementer's, else the
+ * provider's default. (An epic created with its own model still wins.)
+ */
+export function coordinatorModelNote(settings: RoleDefaults | undefined): string {
+  const own = settings?.defaultCoordinator?.model;
+  if (own) return `The coordinator (it splits an epic into sessions) runs on ${own}.`;
+  const impl = settings?.defaultImplementer?.model;
+  return `The coordinator (it splits an epic into sessions) has no model of its own: it runs on the implementer's${impl ? ` (${impl})` : ', the provider default'}. "Use as coordinator" on a Claude model gives it one.`;
+}

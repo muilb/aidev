@@ -221,6 +221,8 @@ export interface AgentDefault {
 export interface SettingsData {
   defaultImplementer: AgentDefault;
   defaultReviewer: AgentDefault;
+  /** B-108: model/effort of the coordinator's turns (always Claude); unset fields follow the implementer default. */
+  defaultCoordinator?: AgentDefault;
   /** B-006: false = not saved (reviewer follows AIDEV_REVIEWER, implementer is Claude). */
   defaultImplementerSaved?: boolean;
   defaultReviewerSaved?: boolean;

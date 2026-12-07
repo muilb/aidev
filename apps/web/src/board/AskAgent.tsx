@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { reviseDraft, answerParts, askCostNote, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
+import { inline } from '../Markdown';
+import { reviseDraft, askCostNote, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
 
 /* B-102 (D-172, D-173): ask the agent a question while a session waits for a plan / PR approval, or after it ended FAILED / STOPPED. The agent answers in one
    read-only turn; the plan, the change and the approval stay as they are. `onBusy` tells the parent an answer is on its way,
@@ -60,7 +61,7 @@ export function AskAgent({ taskId, proposalId, kind, lastTurnInput, onBusy, onCo
                 </p>
                 <p className={`ask-a ask-${st.tone}`} data-testid="ask-answer" data-tone={st.tone}>
                   <span className="ask-who">{askWho(kind)}</span>{' '}
-                  {st.tone === 'answer' ? answerParts(st.text).map((part, j) => (part.style === 'bold' ? <strong key={j}>{part.text}</strong> : part.style === 'code' ? <code key={j}>{part.text}</code> : part.text)) : st.text}
+                  {st.tone === 'answer' ? inline(st.text) : st.text}
                 </p>
               </li>
             );

@@ -96,6 +96,8 @@ export const askCoordinatorLabel = (count: number): string => (count > 0 ? `Ask 
 export interface AnswerPart {
   text: string;
   style?: 'bold' | 'code';
+  /** Code that stands inside `**bold**`. */
+  bold?: boolean;
 }
 
 /** Split an answer into plain, bold and code pieces. Unclosed markers stay as plain text. */
@@ -105,7 +107,9 @@ export function answerParts(text: string): AnswerPart[] {
   let last = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m.index > last) out.push({ text: text.slice(last, m.index) });
-    out.push(m[1] !== undefined ? { text: m[1], style: 'code' } : { text: m[2]!, style: 'bold' });
+    if (m[1] !== undefined) out.push({ text: m[1], style: 'code' });
+    // B-107: code inside bold ("**Data (`app.js`)**", a usual plan heading) is code, not backticks in bold text.
+    else for (const [i, piece] of m[2]!.split(/`([^`\n]+)`/).entries()) if (piece) out.push(i % 2 ? { text: piece, style: 'code', bold: true } : { text: piece, style: 'bold' });
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ text: text.slice(last) });

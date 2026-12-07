@@ -62,6 +62,19 @@ describe('asking the agent at an approval (B-102)', () => {
     ]);
     expect(answerParts('2 ** 3 and an open ` mark')).toEqual([{ text: '2 ** 3 and an open ` mark' }]);
     expect(answerParts('')).toEqual([]);
+    // B-107: code inside bold, as agents write plan headings.
+    expect(answerParts('**Dữ liệu (`app.js`)** và **Giao diện (`index.html`, `styles.css`)**')).toEqual([
+      { text: 'Dữ liệu (', style: 'bold' },
+      { text: 'app.js', style: 'code', bold: true },
+      { text: ')', style: 'bold' },
+      { text: ' và ' },
+      { text: 'Giao diện (', style: 'bold' },
+      { text: 'index.html', style: 'code', bold: true },
+      { text: ', ', style: 'bold' },
+      { text: 'styles.css', style: 'code', bold: true },
+      { text: ')', style: 'bold' },
+    ]);
+    expect(answerParts('**an open ` mark in bold**')).toEqual([{ text: 'an open ` mark in bold', style: 'bold' }]);
   });
   it('"Revise…" starts from the last question; the hint says an answer never changes the proposal (D-175)', () => {
     expect(reviseDraft([{ question: 'why?' }, { question: 'split it once more' }])).toBe('split it once more');

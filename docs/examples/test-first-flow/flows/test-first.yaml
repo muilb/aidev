@@ -1,0 +1,87 @@
+# A custom flow that uses every kind of step, with named agents (docs/examples/test-first-flow/README.md).
+# Copy this file to <repo>/.aidev/flows/test-first.yaml and agents.yaml to <repo>/.aidev/agents.yaml.
+name: test-first
+description: Plan, write a failing test, make it pass, update the docs, check, two reviewers, then PR
+steps:
+  # plan: a read-only agent with its own model plans; the session's implementer never sees this conversation.
+  - id: plan
+    kind: plan
+    agent: planner
+  - id: plan-gate
+    kind: gate
+    gates: [plan]
+  - id: approve-plan
+    kind: approval
+    point: plan
+  # repro: the tester may only write test files and must leave a test that fails now.
+  - id: test
+    kind: repro
+    agent: tester
+    allow_write: &test_globs
+      - '**/test/**'
+      - '**/tests/**'
+      - '**/__tests__/**'
+      - '**/*.test.*'
+      - '**/*.spec.*'
+  - id: must-fail
+    kind: gate
+    stage: g1
+    gates:
+      - name: test-scope
+        use: builtin/scope
+        with:
+          allow_write: *test_globs
+      - name: must-fail
+        use: builtin/expect-fail
+        with:
+          run: node --test {{changed_tests}}
+    on_fail: test
+  # fix: the builder changes the product code until that test passes; it must not touch the test.
+  - id: build
+    kind: fix
+    agent: builder
+  - id: test-passes
+    kind: gate
+    stage: g1
+    gates:
+      - name: test-passes
+        use: builtin/expect-pass
+        with:
+          run: node --test {{changed_tests}}
+    on_fail: build
+  # implement: no agent named, so the session's own implementer writes the docs (its model: session > skill > Settings).
+  - id: docs
+    kind: implement
+    prompt: Update the documentation (README.md or docs/) for the change above. Do not change code or tests in this step.
+    allow_write:
+      - 'README.md'
+      - 'docs/**'
+  - id: checks
+    kind: gate
+    stage: g1
+    gates: [quick, integrity]
+    on_fail: build
+  - id: checks-full
+    kind: gate
+    stage: g2
+    gates: [full]
+    on_fail: build
+  # review: the session's reviewer and a second one, in parallel; every one of them must pass.
+  - id: review
+    kind: review
+    agents: [reviewer, security]
+    merge: all-pass
+    on_fail: build
+  - id: verdict
+    kind: gate
+    gates: [verdict]
+    on_fail: build
+  - id: diff-size
+    kind: gate
+    gates: [diff-size]
+    on_fail: build
+  - id: approve-pr
+    kind: approval
+    point: pr
+  - id: pr
+    kind: pr

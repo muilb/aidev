@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { reviseDraft, answerParts, askCostNote, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
+import { Markdown } from '../Markdown';
+import { reviseDraft, askCostNote, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskCost, type AskEntry, type AskKind } from '../lib/ask';
 
 /* B-102 (D-172, D-173): ask the agent a question while a session waits for a plan / PR approval, or after it ended FAILED / STOPPED. The agent answers in one
    read-only turn; the plan, the change and the approval stay as they are. `onBusy` tells the parent an answer is on its way,
    so it can hold its Approve / Reject buttons (the server refuses a decision meanwhile). */
-export function AskAgent({ taskId, proposalId, kind, lastTurnInput, onBusy, onCount, onLast }: { taskId: string; /** D-174: set = the question goes to the coordinator, about this proposal. */ proposalId?: number; kind: AskKind; /** B-107: input tokens of the session's last turn, for the cost note. */ lastTurnInput?: number; onBusy?: (busy: boolean) => void; onCount?: (n: number) => void; /** The latest question of the thread (D-175: the draft of "Revise…"). */ onLast?: (question: string) => void }) {
-  const cost = askCostNote(kind, lastTurnInput);
+export function AskAgent({ taskId, proposalId, kind, cost: estimate, onBusy, onCount, onLast }: { taskId: string; /** D-174: set = the question goes to the coordinator, about this proposal. */ proposalId?: number; kind: AskKind; /** B-107: what a question will cost, for the cost note. */ cost?: AskCost; onBusy?: (busy: boolean) => void; onCount?: (n: number) => void; /** The latest question of the thread (D-175: the draft of "Revise…"). */ onLast?: (question: string) => void }) {
+  const cost = askCostNote(kind, estimate);
   const load = () => (proposalId !== undefined ? api.proposalAsks(proposalId) : api.asks(taskId));
   const [thread, setThread] = useState<AskEntry[]>([]);
   const [question, setQuestion] = useState('');
@@ -58,10 +59,17 @@ export function AskAgent({ taskId, proposalId, kind, lastTurnInput, onBusy, onCo
                 <p className="ask-q">
                   <span className="ask-who">you</span> {a.question}
                 </p>
-                <p className={`ask-a ask-${st.tone}`} data-testid="ask-answer" data-tone={st.tone}>
-                  <span className="ask-who">{askWho(kind)}</span>{' '}
-                  {st.tone === 'answer' ? answerParts(st.text).map((part, j) => (part.style === 'bold' ? <strong key={j}>{part.text}</strong> : part.style === 'code' ? <code key={j}>{part.text}</code> : part.text)) : st.text}
-                </p>
+                {st.tone === 'answer' ? (
+                  // B-107: an answer is Markdown like a plan (lists, code, tables).
+                  <div className="ask-a ask-answer" data-testid="ask-answer" data-tone={st.tone}>
+                    <span className="ask-who" data-testid="ask-who">{askWho(kind, a.agent)}</span>
+                    <Markdown text={st.text} />
+                  </div>
+                ) : (
+                  <p className={`ask-a ask-${st.tone}`} data-testid="ask-answer" data-tone={st.tone}>
+                    <span className="ask-who" data-testid="ask-who">{askWho(kind, a.agent)}</span> {st.text}
+                  </p>
+                )}
               </li>
             );
           })}

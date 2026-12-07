@@ -25,6 +25,7 @@ async function readSse(url: string, opts: { headers?: Record<string, string>; st
   let buf = '';
   const out: { id: number; type: string }[] = [];
   let ended = false;
+  let endEvent = false;
   outer: for (;;) {
     const { value, done } = await reader.read();
     if (done) {
@@ -37,7 +38,9 @@ async function readSse(url: string, opts: { headers?: Record<string, string>; st
       const chunk = buf.slice(0, i);
       buf = buf.slice(i + 2);
       const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-      if (line) {
+      // B-107: the server's own "this stream is complete" message; it is not an audit event
+      if (chunk.split('\n').includes('event: end')) endEvent = true;
+      else if (line) {
         const e = JSON.parse(line.slice(6));
         out.push(e);
         if (opts.stop?.(e)) break outer;
@@ -45,7 +48,7 @@ async function readSse(url: string, opts: { headers?: Record<string, string>; st
     }
   }
   ctl.abort();
-  return { events: out, ended };
+  return { events: out, ended, endEvent };
 }
 
 function makeRepo(dir: string): string {
@@ -595,8 +598,9 @@ describe('server (fake mode)', () => {
     const base = `http://127.0.0.1:${addr.port}/api/tasks/${id}/events`;
     const read = async (headers: Record<string, string> = {}, query = '') => {
       const r = await readSse(base + query, { headers });
-      // the server ends the stream by itself once the task is finished
+      // the server ends the stream by itself once the task is finished, and says so (B-107: `event: end`)
       expect(r.ended).toBe(true);
+      expect(r.endEvent).toBe(true);
       return r.events;
     };
     const full = await read();
@@ -924,8 +928,9 @@ describe('server (fake mode)', () => {
         return false;
       },
     });
-    const { events, ended } = await promise;
+    const { events, ended, endEvent } = await promise;
     expect(ended).toBe(true);
+    expect(endEvent).toBe(true);
     const ids = events.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect([...ids].sort((a, b) => a - b)).toEqual(ids);
@@ -1125,6 +1130,70 @@ describe('server (fake mode)', () => {
     expect(late.statusCode).toBe(200);
     expect(late.json().asks).toMatchObject([{ askId: 1, kind: 'ended', question: 'Why did it stop?' }]);
     expect((await getJson(`/api/tasks/${id}`)).task).toMatchObject({ state: 'STOPPED', endReason: 'user_stop' });
+  });
+
+  it('B-107: a question to an ended session is announced on /api/events; its task stream sends the turn, then `end`', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'ask after stop', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    await post(`/api/tasks/${id}/stop`);
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'STOPPED');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+
+    // the stream of the stopped task: complete after task_finished
+    const before = await readSse(`${base}/api/tasks/${id}/events`);
+    expect(before).toMatchObject({ ended: true, endEvent: true });
+    expect(before.events.at(-1)!.type).toBe('task_finished');
+    const lastId = before.events.at(-1)!.id;
+
+    // what the session page does: it watches the global stream, and on a message for this task it reconnects from the
+    // last event it has. The question is such a message.
+    const global = readSse(`${base}/api/events`, { stop: (e) => e.type === 'agent_question' });
+    const asked = post(`/api/tasks/${id}/ask`, { question: 'Why did it stop?' });
+    const seen = (await global).events as unknown as { type: string; taskId?: string }[];
+    expect(seen.at(-1)).toEqual({ type: 'agent_question', taskId: id });
+    const turn = await readSse(`${base}/api/tasks/${id}/events?since=${lastId}`);
+    expect((await asked).statusCode).toBe(200);
+    // the whole answering turn arrives (question, prompt, usage, answer), then the server says the stream is complete
+    expect(turn).toMatchObject({ ended: true, endEvent: true });
+    const types = turn.events.map((e) => e.type);
+    expect(types[0]).toBe('agent_question');
+    expect(types).toContain('agent_prompt');
+    expect(types.at(-1)).toBe('agent_answer');
+    expect(turn.events.every((e) => e.id > lastId)).toBe(true);
+    // and a reload replays everything up to the answer, then ends
+    const reload = await readSse(`${base}/api/tasks/${id}/events`);
+    expect(reload).toMatchObject({ ended: true, endEvent: true });
+    expect(reload.events.at(-1)!.type).toBe('agent_answer');
+    expect((await getJson(`/api/tasks/${id}`)).task.state).toBe('STOPPED');
+  });
+
+  it('B-107: an answer at an approval does not end the task stream', async () => {
+    const projectId = await registerProject();
+    const id = (await post('/api/tasks', { projectId, description: 'ask while waiting', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.pendingApproval === 'plan');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+    let step = 0;
+    const { events, endEvent } = await readSse(`${base}/api/tasks/${id}/events`, {
+      stop: (e) => {
+        if (e.type === 'awaiting_approval' && step === 0) {
+          step = 1;
+          void post(`/api/tasks/${id}/ask`, { question: 'Why this plan?' });
+        }
+        // the stream is still open after the answer: the approval and the rest of the run arrive on it
+        if (e.type === 'agent_answer' && step === 1) {
+          step = 2;
+          void post(`/api/tasks/${id}/plan/approve`);
+        }
+        return false;
+      },
+    });
+    const types = events.map((e) => e.type);
+    expect(types.indexOf('agent_answer')).toBeLessThan(types.indexOf('approval'));
+    expect(types.at(-1)).toBe('task_finished');
+    expect(endEvent).toBe(true);
   });
 
   describe('B-033: skills CRUD', () => {

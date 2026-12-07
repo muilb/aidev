@@ -108,6 +108,55 @@ describe('timeline reducer', () => {
   });
 });
 
+describe('the agent of a flow step (B-108)', () => {
+  it('a turn carries the roster agent its step named and the model it ran; a turn without one has no agent', () => {
+    n = 0;
+    const m = applyEvents(emptyTimeline, [
+      ev('agent_prompt', { role: 'implementer', providerId: 'claude', agent: 'tester', model: 'claude-haiku-5-5', phase: 'implement', iteration: 1, prompt: 'p' }),
+      ev('agent_prompt', { role: 'implementer', providerId: 'claude', model: 'claude-sonnet-5-5', phase: 'implement', iteration: 2, prompt: 'p' }),
+      ev('agent_prompt', { role: 'reviewer', providerId: 'claude', agent: 'security', model: 'claude-opus-5-5', phase: 'review', iteration: 2, prompt: 'p' }),
+    ]);
+    const turns = m.sections.flatMap((s) => s.items).filter((i) => i.kind === 'agent');
+    expect(turns.map((t) => (t.kind === 'agent' ? [t.agent, t.model] : []))).toEqual([
+      ['tester', 'claude-haiku-5-5'],
+      [undefined, 'claude-sonnet-5-5'],
+      ['security', 'claude-opus-5-5'],
+    ]);
+  });
+});
+
+describe('reviewers that run side by side (B-108)', () => {
+  it('each event goes to the turn of its own agent: no turn is left running, none is made up', () => {
+    n = 0;
+    const prompt = (agent: string) => ev('agent_prompt', { role: 'reviewer', providerId: 'claude', agent, model: `m-${agent}`, phase: 'review', iteration: 1, prompt: 'p' });
+    const event = (agent: string, e: Record<string, unknown>) => ev('agent_event', { role: 'reviewer', providerId: 'claude', agent, phase: 'review', iteration: 1, event: e });
+    const m = applyEvents(emptyTimeline, [
+      prompt('reviewer'),
+      prompt('security'),
+      event('reviewer', { type: 'message', text: 'r1' }),
+      event('security', { type: 'message', text: 's1' }),
+      event('reviewer', { type: 'done', sessionId: 'a', finalText: 'r-done' }),
+      ev('review_result', { iteration: 1, verdict: 'pass', findings: [], agent: 'reviewer' }),
+      event('security', { type: 'message', text: 's2' }),
+      event('security', { type: 'done', sessionId: 'b', finalText: 's-done' }),
+    ]);
+    const turns = m.sections.flatMap((s) => s.items).flatMap((i) => (i.kind === 'agent' ? [i] : []));
+    expect(turns.map((t) => [t.agent, t.finished, t.entries.length])).toEqual([
+      ['reviewer', true, 2],
+      ['security', true, 3],
+    ]);
+  });
+  it('events without an agent name (a step without one, or an older log) still join the last running turn', () => {
+    n = 0;
+    const m = applyEvents(emptyTimeline, [
+      ev('agent_prompt', { role: 'reviewer', providerId: 'codex', agent: 'reviewer', phase: 'review', iteration: 1, prompt: 'p' }),
+      ev('agent_event', { role: 'reviewer', providerId: 'codex', phase: 'review', iteration: 1, event: { type: 'done', sessionId: 'a', finalText: 'ok' } }),
+    ]);
+    const turns = m.sections.flatMap((s) => s.items).flatMap((i) => (i.kind === 'agent' ? [i] : []));
+    expect(turns.map((t) => [t.agent, t.finished, t.entries.length])).toEqual([['reviewer', true, 1]]);
+  });
+});
+
 describe('diff parser', () => {
   it('splits files and classifies lines', () => {
     const patch = ['diff --git a/src/a.txt b/src/a.txt', 'new file mode 100644', '--- /dev/null', '+++ b/src/a.txt', '@@ -0,0 +1,2 @@', '+one', '+two', ' ctx', '-gone', ''].join('\n');

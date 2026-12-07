@@ -1,4 +1,4 @@
-import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowUsesAgents, loadRoster, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowAgentNames, flowUsesAgents, loadRoster, withSessionAgents, type ResolvedAgent, loadFlow, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
@@ -82,7 +82,14 @@ const ApprovalsBody = z.object({ approvePlan: z.boolean().optional(), approvePR:
 const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created', 'approvals_changed']);
+// `agent_question` (B-107): a question to an ended session starts a turn; the page of that session reconnects its stream on it.
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created', 'approvals_changed', 'agent_question']);
+
+/**
+ * B-107: after which event an ended task has nothing more to send: its `task_finished`, or the end of a question asked
+ * while it was ended (B-102). The task stream ends there (`event: end`) when the task is in a terminal state.
+ */
+const STREAM_END_TYPES = new Set(['task_finished', 'agent_answer', 'agent_answer_failed']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -230,6 +237,24 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
 
   /**
+   * B-108: the first roster agent a flow names whose model is cached `unavailable`, as a 422 body. `implementer` / `reviewer`
+   * from Settings stand for the session's own agents (`withSessionAgents`), which `unavailableAgent` has already checked.
+   */
+  const unavailableFlowAgent = (agents: { roster: ResolvedAgent[]; names: string[] }, sel: Record<string, string | null>, skill?: Skill) => {
+    const eff = effectiveAgents(sel as never, settings, ctx.env, skill);
+    const pick = (e: { provider: string; model: string | null; effort: string | null }) => ({ provider: e.provider, ...(e.model ? { model: e.model } : {}), ...(e.effort ? { effort: e.effort } : {}) });
+    const roster = new Map(withSessionAgents(agents.roster, { implementer: pick(eff.implementer), reviewer: pick(eff.reviewer) }).map((a) => [a.name, a]));
+    for (const name of agents.names) {
+      const a = roster.get(name);
+      if (!a?.model || modelCheck.get({ provider: a.provider, model: a.model }).status !== 'unavailable') continue;
+      const where = a.source === 'default' ? 'Settings' : a.source === 'global' ? '~/.aidev/agents.yaml' : '.aidev/agents.yaml';
+      const suggestions = listModels(settings.get(), cachedStatus).filter((m) => m.provider === a.provider && m.model !== a.model && m.status !== 'unavailable' && (m.status === 'available' || m.enabled)).map((m) => m.model);
+      return { error: `model "${a.model}" is not available for ${a.provider} (agent "${name}" of the flow, from ${where}); give that agent another model`, agent: name, provider: a.provider, model: a.model, suggestions };
+    }
+    return null;
+  };
+
+  /**
    * B-054: the flow a new task asked for. `flow` (a name) is loaded from the repo's working directory (D-102: built-in, global,
    * project), `flowOverride` is validated with parseFlow; both are then checked for gate names gates.yaml does not know.
    * Neither: nothing stored, the Decider chooses when the task runs. Problems are a 400 body `{error, issues?}`.
@@ -238,7 +263,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     body: { flow?: string | null; flowOverride?: Record<string, unknown> | null },
     repoPath: string,
     chosenSkill: Skill | undefined,
-  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] } }> => {
+  ): Promise<{ flow: string | null; flowDef: string | null; reply?: { error: string; issues?: FlowIssue[] }; /** B-108: the roster and the agents the flow names. */ agents?: { roster: ResolvedAgent[]; names: string[] } }> => {
     const none = { flow: null, flowDef: null };
     if (body.flow && body.flowOverride) return { ...none, reply: { error: 'send either flow or flowOverride, not both' } };
     if (!body.flow && !body.flowOverride) return none;
@@ -265,6 +290,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     }
     if (unknown.length > 0) return { ...none, reply: { error: 'the flow uses gates that are not defined', issues: unknown } };
     // B-066: every agent a step names must be in the roster (Settings defaults, built-in flow agents, agents.yaml of the working directory).
+    let agents: { roster: ResolvedAgent[]; names: string[] } | undefined;
     if (flowUsesAgents(def)) {
       let roster;
       try {
@@ -275,8 +301,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       }
       const bad = flowAgentIssues(def, roster, def.name);
       if (bad.length > 0) return { ...none, reply: { error: 'the flow uses agents that are not defined', issues: bad } };
+      agents = { roster, names: flowAgentNames(def) };
     }
-    return body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) };
+    return { ...(body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) }), ...(agents ? { agents } : {}) };
   };
 
   app.post('/api/tasks', async (req, reply) => {
@@ -301,8 +328,13 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const impl = parseTaskAgent(body.implementer, 'implementer', 'claude');
     const rev = parseTaskAgent(body.reviewer, 'reviewer', defaultReviewerProvider(settings));
     // B-010: a model whose last check said `unavailable` blocks creation; `unchecked` never does.
-    const blocked = unavailableAgent({ implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort }, undefined, chosenSkill);
+    const sel = { implementerProvider: impl.provider, implementerModel: impl.model, implementerEffort: impl.effort, reviewerProvider: rev.provider, reviewerModel: rev.model, reviewerEffort: rev.effort, ...(coordinator ? { kind: 'coordinator' } : {}) };
+    // A coordinator runs no review: only its own model is checked (B-108: Settings `defaultCoordinator` counts).
+    const blocked = unavailableAgent(sel as Record<string, string | null>, coordinator ? ['implementer'] : undefined, chosenSkill);
     if (blocked) return reply.code(422).send(blocked);
+    // B-108: so is the model of every roster agent the flow names (agents.yaml), which used to fail only mid-run.
+    const blockedAgent = flowChoice.agents && unavailableFlowAgent(flowChoice.agents, sel as Record<string, string | null>, chosenSkill);
+    if (blockedAgent) return reply.code(422).send(blockedAgent);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const taskInput = {
       projectId: body.projectId,
@@ -618,8 +650,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (e.taskId !== taskId || e.auditId <= last) return;
       last = e.auditId;
       sse.send({ id: e.auditId, data: liveToWire(e) });
-      // The stream is complete once the task is finished (the client does not reconnect after it).
-      if (e.type === 'task_finished') sse.close();
+      // The stream is complete once the task is finished, or once a question to an ended task is answered (B-107); the
+      // client then watches `/api/events` and reconnects when the task does something again.
+      if (e.type === 'task_finished' || (STREAM_END_TYPES.has(e.type) && isTerminalState(getTask(taskId).state))) sse.end();
     });
     sse.onClose(unsubscribe);
     const replay = audit.list({ taskId, afterId: last });
@@ -627,9 +660,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       last = e.id;
       sse.send({ id: e.id, data: { id: e.id, ts: e.ts, type: e.type, data: e.payload } satisfies WireEvent });
     }
-    // B-021: close only when the replay ends with task_finished and the task is still terminal; a resumed task
-    // has an earlier task_finished in its history but keeps streaming (its live task_finished closes below).
-    if (replay.at(-1)?.type === 'task_finished' && isTerminalState(getTask(taskId).state)) sse.close();
+    // B-021: end only when the replay ends with task_finished (B-107: or with the answer to a question asked after it)
+    // and the task is still terminal; a resumed task has an earlier task_finished in its history but keeps streaming
+    // (its live task_finished ends it above). A question being answered right now keeps it open until the answer.
+    if (STREAM_END_TYPES.has(replay.at(-1)?.type ?? '') && isTerminalState(getTask(taskId).state)) sse.end();
   });
 
   app.get('/api/events', async (req, reply) => {

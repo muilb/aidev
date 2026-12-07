@@ -46,8 +46,14 @@ export function effectiveAgents(task: Task, settings: SettingsStore, env: NodeJS
     const [effort, es] = pick(taskSel.effort, sk.effort, def.effort);
     return { provider, model, effort, source: { provider: ps, model: ms, effort: es } };
   };
+  // B-108: a coordinator runs as the implementer role with its own Settings default (`defaultCoordinator`), whose unset
+  // fields follow the implementer default.
+  const co = task.kind === 'coordinator' ? s.defaultCoordinator : undefined;
+  const coModel = co?.model ?? s.defaultImplementer.model;
+  const coEffort = co?.effort ?? s.defaultImplementer.effort;
+  const implDefault = co ? { provider: 'claude', ...(coModel ? { model: coModel } : {}), ...(coEffort ? { effort: coEffort } : {}) } : s.defaultImplementer;
   return {
-    implementer: role({ provider: task.implementerProvider, model: task.implementerModel, effort: task.implementerEffort }, s.defaultImplementer, saved.defaultImplementer, 'claude', skill?.agents?.implementer),
+    implementer: role({ provider: task.implementerProvider, model: task.implementerModel, effort: task.implementerEffort }, implDefault, saved.defaultImplementer || !!(co?.model || co?.effort), 'claude', skill?.agents?.implementer),
     reviewer: role({ provider: task.reviewerProvider, model: task.reviewerModel, effort: task.reviewerEffort }, s.defaultReviewer, saved.defaultReviewer, null, skill?.agents?.reviewer),
   };
 }

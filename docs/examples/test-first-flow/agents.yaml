@@ -1,0 +1,29 @@
+# The agents the `test-first` flow names. `reviewer` is not listed here: it comes from Settings and stands for the
+# session's own reviewer (its provider and model: session > skill > Settings).
+agents:
+  # Plans only: reads the repository, writes nothing.
+  planner:
+    provider: claude
+    access: read
+    model: claude-opus-5-5
+  # Writes the failing test. A small model is enough for one test file.
+  tester:
+    provider: claude
+    access: write
+    model: claude-haiku-5-5
+    allow_write:
+      - '**/test/**'
+      - '**/tests/**'
+      - '**/__tests__/**'
+      - '**/*.test.*'
+      - '**/*.spec.*'
+  # Makes the test pass. No model: it runs on the session's implementer model (session > skill > Settings).
+  builder:
+    provider: claude
+    access: write
+  # Second reviewer, with its own instructions.
+  security:
+    provider: claude
+    access: read
+    model: claude-opus-5-5
+    prompt: Review only for security problems (injection, unsafe handling of user input, secrets). Ignore style.

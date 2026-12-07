@@ -5,6 +5,8 @@ export interface SseConnection {
   /** Resolves callbacks registered with onClose(). */
   onClose(fn: () => void): void;
   close(): void;
+  /** B-107: tell the client the stream is complete (`event: end`), then close. A close without it is a dropped connection. */
+  end(): void;
 }
 
 const HEARTBEAT_MS = 15_000;
@@ -52,6 +54,11 @@ export function openSse(req: FastifyRequest, reply: FastifyReply, heartbeatMs = 
       else closers.push(fn);
     },
     close() {
+      cleanup();
+      raw.end();
+    },
+    end() {
+      if (!closed) raw.write('event: end\ndata: {}\n\n');
       cleanup();
       raw.end();
     },

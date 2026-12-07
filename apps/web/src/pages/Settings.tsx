@@ -7,7 +7,7 @@ import { api } from '../lib/api';
 import { parseBudgetCap } from '../lib/budget';
 import { agentFormDirty, changedAgentDefaults, EFFORT_OPTIONS, PROVIDER_IDS, PROVIDER_LABEL, providersFor, reviewerSourceNote, toAgentForm, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
 import { authView, LOGIN_COMMAND } from '../lib/authStatus';
-import { checkAllLabel, checkAllWarning, checkedText, modelKey, modelsFor, STATUS_LABEL, STATUS_TONE, toggledEnabled, validateNewModel } from '../lib/models';
+import { checkAllLabel, checkAllWarning, checkedText, coordinatorModelNote, defaultRolesFor, modelKey, modelsFor, roleDefault, ROLE_DEFAULT_KEY, STATUS_LABEL, STATUS_TONE, toggledEnabled, validateNewModel, type DefaultRole } from '../lib/models';
 import type { AuthStatus, ModelView, SettingsData } from '../lib/types';
 
 function AgentFields({ role, form, onChange, note, models }: { role: 'implementer' | 'reviewer'; form: AgentForm; onChange: (f: AgentForm) => void; note?: string; models: ModelView[] }) {
@@ -58,7 +58,7 @@ function AgentFields({ role, form, onChange, note, models }: { role: 'implemente
   );
 }
 
-type Role = 'implementer' | 'reviewer';
+type Role = DefaultRole;
 
 function StatusBadge({ m }: { m: ModelView }) {
   return (
@@ -125,9 +125,15 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
     });
   const setDefault = (role: Role, m: ModelView) =>
     run(async () => {
-      const cur = role === 'implementer' ? settings?.defaultImplementer : settings?.defaultReviewer;
+      const cur = roleDefault(settings, role);
       const effort = cur?.provider === m.provider && cur.effort && EFFORT_OPTIONS[m.provider].includes(cur.effort) ? cur.effort : '';
-      await api.saveSettings({ [role === 'implementer' ? 'defaultImplementer' : 'defaultReviewer']: { provider: m.provider, model: m.model, effort } });
+      await api.saveSettings({ [ROLE_DEFAULT_KEY[role]]: { provider: m.provider, model: m.model, effort } });
+      onSaved();
+    });
+  // B-108: the coordinator's own model is optional; without one it follows the implementer.
+  const clearCoordinator = () =>
+    run(async () => {
+      await api.saveSettings({ defaultCoordinator: { provider: 'claude', effort: settings?.defaultCoordinator?.effort ?? '' } });
       onSaved();
     });
   const add = () =>
@@ -140,7 +146,7 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
     });
 
   const isDefault = (role: Role, m: ModelView) => {
-    const d = role === 'implementer' ? settings?.defaultImplementer : settings?.defaultReviewer;
+    const d = roleDefault(settings, role);
     return d?.provider === m.provider && d.model === m.model;
   };
   const anyBusy = checkingAll || checking.size > 0;
@@ -191,10 +197,15 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
                       <td className="small muted">{checkedText(m.checkedAt, now)}</td>
                       <td>
                         <div className="model-actions">
-                          {(['implementer', 'reviewer'] as const).map((role) =>
-                            role === 'implementer' && m.provider !== 'claude' ? null : isDefault(role, m) ? (
+                          {defaultRolesFor(m.provider).map((role) =>
+                            isDefault(role, m) ? (
                               <span key={role} className="badge tone-ok" data-testid={`model-default-${role}-${k}`}>
                                 {role}
+                                {role === 'coordinator' && (
+                                  <button type="button" className="badge-x" data-testid={`model-clear-coordinator-${k}`} aria-label="Coordinator: follow the implementer again" title="Follow the implementer again" onClick={clearCoordinator}>
+                                    ×
+                                  </button>
+                                )}
                               </span>
                             ) : (
                               <button key={role} type="button" className="btn small" data-testid={`model-set-${role}-${k}`} onClick={() => setDefault(role, m)}>
@@ -223,6 +234,9 @@ function ModelsSection({ settings, onSaved }: { settings: SettingsData | undefin
             </table>
           </div>
         ))}
+        <p className="hint" data-testid="coordinator-model-note">
+          {coordinatorModelNote(settings)}
+        </p>
         <div className="form-row">
           <label>
             <span>Provider</span>

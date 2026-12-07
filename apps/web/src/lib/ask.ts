@@ -8,6 +8,8 @@ export interface AskEntry {
   answer?: string;
   failed?: { reason: string; detail: string };
   answeredAt?: string;
+  /** B-108: the roster agent that answered; absent = the session's implementer. */
+  agent?: string;
 }
 
 /** Where a question is asked: at a plan / PR approval, after the session ended FAILED / STOPPED (D-173), or about a coordinator's open proposal (D-174). */
@@ -68,27 +70,43 @@ export const askPlaceholder = (kind: AskKind): string => ASK_PLACEHOLDER[kind];
 export const askHint = (kind: AskKind): string =>
   kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · an answer never changes the proposal: use "Revise…" to get a new one' : kind === 'plan' ? 'Ctrl+Enter sends · an answer never changes the plan: use "Revise plan…" to have it planned again' : 'Ctrl+Enter sends · an answer never changes the code: use "Request changes…" to have it changed';
 /**
- * B-107: what a question costs, said before it is sent. To answer, the session's agent is given its whole conversation
- * again, so one question uses about as many input tokens as the session's last turn (seen with a real provider: a
- * one-line question to a stopped session used 100k). `lastTurnInput` = that turn's input tokens when the page knows them.
- * Undefined for a coordinator (its turns start from a short summary, D-154).
+ * B-107: what the next question to a session will cost, in input tokens. `upTo`: the number is everything its last turn
+ * read (the conversation once per model call), so the question costs less than that; else it is the size of the
+ * conversation after that turn, which is what a question reads.
  */
-export function askCostNote(kind: AskKind, lastTurnInput?: number): string | undefined {
+export interface AskCost {
+  tokens: number;
+  upTo: boolean;
+}
+
+/**
+ * B-107: what a question costs, said before it is sent. To answer, the session's agent is given its whole conversation
+ * again, so one question uses about as many input tokens as the conversation is long (seen with a real provider: 37k
+ * for a one-line question to a session whose plan turn had read 24k). Undefined for a coordinator (its turns start from
+ * a short summary, D-154).
+ */
+export function askCostNote(kind: AskKind, cost?: AskCost): string | undefined {
   if (kind === 'proposal') return undefined;
-  const size = lastTurnInput && lastTurnInput > 0 ? `about ${compactTokens(lastTurnInput)} input tokens (the size of its last turn)` : 'about as many input tokens as its last turn, often tens of thousands';
+  const size = !cost || cost.tokens <= 0 ? 'about as many input tokens as its last turn, often tens of thousands' : cost.upTo ? `up to ${compactTokens(cost.tokens)} input tokens (what its last turn read in all)` : `about ${compactTokens(cost.tokens)} input tokens (the size of the session after its last turn)`;
   return `Each question makes the agent read the whole session again: ${size}. They count in the session's tokens and its token budget.`;
 }
 
 const compactTokens = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 
-/** Input tokens of the session's last agent turn (the implementer's), from the summary; undefined when none ran. */
-export function lastTurnInput(summary: { tokens: { byTurn: readonly { role: string; inputTokens: number }[] } } | undefined): number | undefined {
+/**
+ * The estimate for `askCostNote`, from the summary: the session's last agent turn (the implementer's) that reported
+ * tokens. Its `contextTokens` when the provider gives them; else its total input, as an upper bound (a turn with many
+ * tool calls reads the conversation many times: 320k in a real run whose conversation was a fraction of that).
+ * Undefined when no turn ran. A turn that was interrupted reports nothing, so the estimate can be low after a Stop.
+ */
+export function askCost(summary: { tokens: { byTurn: readonly { role: string; inputTokens: number; contextTokens?: number }[] } } | undefined): AskCost | undefined {
   const turn = summary?.tokens.byTurn.filter((t) => t.role === 'implementer' && t.inputTokens > 0).at(-1);
-  return turn?.inputTokens;
+  if (!turn) return undefined;
+  return turn.contextTokens && turn.contextTokens > 0 ? { tokens: turn.contextTokens, upTo: false } : { tokens: turn.inputTokens, upTo: true };
 }
 
-/** Who answers: the coordinator for a proposal, else the session's agent. */
-export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
+/** Who answers: the coordinator for a proposal, else the session's agent. B-108: with `agent`, the roster agent that answered is named ("@planner"). */
+export const askWho = (kind: AskKind, agent?: string): string => (kind === 'proposal' ? 'coordinator' : agent ? `@${agent}` : 'agent');
 /** "Ask the coordinator" / "Ask the coordinator · 2". */
 export const askCoordinatorLabel = (count: number): string => (count > 0 ? `Ask the coordinator · ${count}` : 'Ask the coordinator');
 
@@ -96,6 +114,8 @@ export const askCoordinatorLabel = (count: number): string => (count > 0 ? `Ask 
 export interface AnswerPart {
   text: string;
   style?: 'bold' | 'code';
+  /** Code that stands inside `**bold**`. */
+  bold?: boolean;
 }
 
 /** Split an answer into plain, bold and code pieces. Unclosed markers stay as plain text. */
@@ -105,7 +125,9 @@ export function answerParts(text: string): AnswerPart[] {
   let last = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m.index > last) out.push({ text: text.slice(last, m.index) });
-    out.push(m[1] !== undefined ? { text: m[1], style: 'code' } : { text: m[2]!, style: 'bold' });
+    if (m[1] !== undefined) out.push({ text: m[1], style: 'code' });
+    // B-107: code inside bold ("**Data (`app.js`)**", a usual plan heading) is code, not backticks in bold text.
+    else for (const [i, piece] of m[2]!.split(/`([^`\n]+)`/).entries()) if (piece) out.push(i % 2 ? { text: piece, style: 'code', bold: true } : { text: piece, style: 'bold' });
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ text: text.slice(last) });

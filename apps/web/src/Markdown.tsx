@@ -4,8 +4,14 @@ import { markdownBlocks, type MdBlock } from './lib/markdown';
 
 /* B-107: an agent's plan laid out as the Markdown it is written in (headings, lists, tables, code). Parsing: lib/markdown.ts. */
 
-function inline(text: string): ReactNode {
-  return answerParts(text).map((part, i) => (part.style === 'bold' ? <strong key={i}>{part.text}</strong> : part.style === 'code' ? <code key={i}>{part.text}</code> : <Fragment key={i}>{part.text}</Fragment>));
+/** Text with its inline marks: `**bold**`, `` `code` `` and code inside bold (`answerParts`). */
+export function inline(text: string): ReactNode {
+  return answerParts(text).map((part, i) => {
+    if (part.style === 'bold') return <strong key={i}>{part.text}</strong>;
+    if (part.style !== 'code') return <Fragment key={i}>{part.text}</Fragment>;
+    const code = <code key={i}>{part.text}</code>;
+    return part.bold ? <strong key={i}>{code}</strong> : code;
+  });
 }
 
 function block(b: MdBlock, key: number): ReactNode {

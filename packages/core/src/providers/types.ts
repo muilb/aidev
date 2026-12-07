@@ -49,6 +49,11 @@ export type AgentEvent =
   | { type: 'message'; text: string }
   | { type: 'tool_call'; name: string; input: unknown }
   | { type: 'file_change'; path: string }
-  | { type: 'usage'; inputTokens: number; outputTokens: number }
+  /**
+   * Tokens of one turn, summed over its model calls (a turn with 60 tool calls reads its conversation 60 times).
+   * `contextTokens` (B-107): input tokens of the turn's last model call = the size of the conversation at the end of
+   * the turn, i.e. about what one more call costs. Only from providers that report usage per model call.
+   */
+  | { type: 'usage'; inputTokens: number; outputTokens: number; contextTokens?: number }
   | { type: 'done'; sessionId: string; finalText: string }
   | { type: 'error'; message: string };

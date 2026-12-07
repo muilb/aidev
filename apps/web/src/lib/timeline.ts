@@ -45,7 +45,7 @@ interface Base {
 export type TimelineItem =
   | (Base & { kind: 'info'; title: string; detail?: string })
   | (Base & { kind: 'state'; from: string; to: string; reason?: string; detail?: string; pr?: { kind: string; url: string } })
-  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number } })
+  | (Base & { kind: 'agent'; role: string; phase: string; providerId: string; model?: string; /** B-108: the roster agent a flow step named (`agents.yaml`) */ agent?: string; prompt?: string; entries: AgentEntry[]; finished: boolean; /** the task ended (Stop, failure) before this turn finished */ interrupted?: boolean; /** B-097: a coordinate turn whose reply failed validation (the coordinator was asked again) */ rejected?: { issues: string[]; attempt: number } })
   | (Base & { kind: 'gate'; stage: string; attempt: number; results: GateResultView[]; status: 'pass' | 'fail' | 'env_error' })
   | (Base & { kind: 'restored'; stage: string; discarded: string[] })
   /** B-070: a writing step broke a guard of its agent (read-only, allow_write, or the locked reproduction files) and failed (D-149). */
@@ -142,11 +142,6 @@ function addItem(model: TimelineModel, iteration: number, item: TimelineItem): T
 }
 
 /** Replace the last item of a section. */
-function replaceLast(model: TimelineModel, iteration: number, item: TimelineItem): TimelineModel {
-  const sections = model.sections.map((s) => (s.iteration === iteration ? { ...s, items: [...s.items.slice(0, -1), item] } : s));
-  return { ...model, sections };
-}
-
 /** The task ended: no agent turn is still running (a turn cut off by Stop or a failure never sends `done`). */
 function closeOpenAgents(model: TimelineModel): TimelineModel {
   const sections = model.sections.map((s) =>
@@ -157,10 +152,23 @@ function closeOpenAgents(model: TimelineModel): TimelineModel {
   return { ...model, sections };
 }
 
-function lastOpenAgent(model: TimelineModel, iteration: number, role: string, phase: string): TimelineItem | undefined {
+/**
+ * The running turn an agent event belongs to. An event that names its roster agent (B-108) goes to that agent's newest
+ * running turn, wherever it stands: several reviewers run side by side and their events arrive mixed. Without a name
+ * (no agent on the step, or a log from before B-108) it is the last item, as it always was.
+ */
+function lastOpenAgent(model: TimelineModel, iteration: number, role: string, phase: string, agent?: string): TimelineItem | undefined {
   const items = model.sections.find((s) => s.iteration === iteration)?.items;
+  const open = (i: TimelineItem | undefined) => !!i && i.kind === 'agent' && !i.finished && i.role === role && i.phase === phase;
+  if (agent) return items?.findLast((i) => open(i) && i.kind === 'agent' && i.agent === agent);
   const last = items?.at(-1);
-  return last && last.kind === 'agent' && !last.finished && last.role === role && last.phase === phase ? last : undefined;
+  return open(last) ? last : undefined;
+}
+
+/** Replaces the item with the same id (see `lastOpenAgent`: not always the last one). */
+function replaceItem(model: TimelineModel, iteration: number, item: TimelineItem): TimelineModel {
+  const sections = model.sections.map((s) => (s.iteration === iteration ? { ...s, items: s.items.map((i) => (i.id === item.id ? item : i)) } : s));
+  return { ...model, sections };
 }
 
 const findings = (v: unknown): FindingView[] => (Array.isArray(v) ? (v as FindingView[]) : []);
@@ -193,6 +201,7 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
         phase: d.phase,
         providerId: d.providerId,
         ...(typeof d.model === 'string' && d.model ? { model: d.model } : {}),
+        ...(typeof d.agent === 'string' && d.agent ? { agent: d.agent } : {}),
         prompt: d.prompt,
         entries: [],
         finished: false,
@@ -200,12 +209,13 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
     case 'agent_event': {
       const entry = toEntry(d.event ?? {});
       if (!entry) return m;
-      const open = lastOpenAgent(m, it, d.role, d.phase);
+      const agent = typeof d.agent === 'string' && d.agent ? d.agent : undefined;
+      const open = lastOpenAgent(m, it, d.role, d.phase, agent);
       const finished = entry.kind === 'done' || entry.kind === 'error';
       if (open && open.kind === 'agent') {
-        return replaceLast(m, it, { ...open, entries: [...open.entries, entry], finished });
+        return replaceItem(m, it, { ...open, entries: [...open.entries, entry], finished });
       }
-      return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, entries: [entry], finished });
+      return addItem(m, it, { ...base, kind: 'agent', role: d.role, phase: d.phase, providerId: d.providerId, ...(agent ? { agent } : {}), entries: [entry], finished });
     }
     case 'coordinator_output_invalid': {
       // B-097: the reply of the newest coordinate turn was rejected; the coordinator is asked again in the same session.

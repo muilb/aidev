@@ -24,6 +24,11 @@ export interface AppSettings {
    * was never saved, `provider` is the server's fallback (AIDEV_REVIEWER, else codex), see SettingsStore.
    */
   defaultReviewer: AgentDefault;
+  /**
+   * B-108: model/effort of the coordinator's turns (splitting an epic, answering about a proposal). The provider is always
+   * Claude (a coordinator runs as the implementer role, Q15). Unset fields follow `defaultImplementer`.
+   */
+  defaultCoordinator: AgentDefault;
   /** App-wide default for `max_iterations` (D-23: task > gates.yaml > this). */
   defaultMaxIterations: number;
   /** App-wide token cap (input + output, B-072; task > skill > this); null = no limit (default). */
@@ -53,6 +58,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enabledModels: [],
   defaultImplementer: { provider: 'claude' },
   defaultReviewer: { provider: 'codex' },
+  defaultCoordinator: { provider: 'claude' },
   maxParallel: 2,
   maxPerProject: 1,
   providerConcurrency: {},
@@ -158,6 +164,12 @@ export function validateSettingsPatch(patch: unknown): { value?: Partial<AppSett
     if (implErr) return { error: `defaultImplementer.provider: ${implErr}` };
     out[key] = r.value!;
   }
+  if (p.defaultCoordinator !== undefined) {
+    const r = parseAgentDefault(p.defaultCoordinator, 'defaultCoordinator');
+    if (r.error) return { error: r.error };
+    if (r.value!.provider !== 'claude') return { error: 'defaultCoordinator.provider must be claude (the coordinator runs as the implementer)' };
+    out.defaultCoordinator = r.value!;
+  }
   if (p.enabledModels !== undefined) {
     const r = parseEnabledModels(p.enabledModels);
     if (r.error) return { error: r.error };
@@ -234,7 +246,7 @@ export class SettingsStore {
   private read(): { settings: AppSettings; saved: { defaultImplementer: boolean; defaultReviewer: boolean } } {
     const saved = { defaultImplementer: false, defaultReviewer: false };
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], providerConcurrency: {}, defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
+    const s: AppSettings = { ...DEFAULT_SETTINGS, denylist: [], enabledModels: [], providerConcurrency: {}, defaultImplementer: { ...DEFAULT_SETTINGS.defaultImplementer }, defaultCoordinator: { ...DEFAULT_SETTINGS.defaultCoordinator }, defaultReviewer: { provider: this.options.defaultReviewerProvider ?? DEFAULT_SETTINGS.defaultReviewer.provider } };
     for (const r of rows) {
       try {
         const v: unknown = JSON.parse(r.value);
@@ -247,6 +259,10 @@ export class SettingsStore {
             s[r.key] = parsed.value;
             saved[r.key] = true;
           }
+        }
+        if (r.key === 'defaultCoordinator') {
+          const parsed = parseAgentDefault(v, r.key);
+          if (parsed.value?.provider === 'claude') s.defaultCoordinator = parsed.value;
         }
         if (r.key === 'enabledModels') {
           const parsed = parseEnabledModels(v);

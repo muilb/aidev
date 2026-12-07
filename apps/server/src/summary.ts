@@ -25,6 +25,8 @@ export interface TurnUsage extends Tokens {
   role: Role;
   phase: string;
   iteration: number;
+  /** B-107: size of the conversation at the end of the turn (input tokens of its last model call), when the provider reports it. */
+  contextTokens?: number;
 }
 
 export interface TaskSummary {
@@ -212,11 +214,13 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
           into[p.role as Role].outputTokens += ev.outputTokens ?? 0;
         }
         const turn = byTurn.find((t) => t.role === p.role && t.phase === p.phase && t.iteration === p.iteration);
+        const context = typeof ev.contextTokens === 'number' && ev.contextTokens > 0 ? { contextTokens: ev.contextTokens } : {};
         if (turn) {
           turn.inputTokens += ev.inputTokens ?? 0;
           turn.outputTokens += ev.outputTokens ?? 0;
+          Object.assign(turn, context);
         } else {
-          byTurn.push({ role: p.role, phase: p.phase, iteration: p.iteration, inputTokens: ev.inputTokens ?? 0, outputTokens: ev.outputTokens ?? 0 });
+          byTurn.push({ role: p.role, phase: p.phase, iteration: p.iteration, inputTokens: ev.inputTokens ?? 0, outputTokens: ev.outputTokens ?? 0, ...context });
         }
         break;
       }

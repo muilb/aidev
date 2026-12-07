@@ -20,6 +20,7 @@ import {
   type FakeProviderOptions,
   type FakeWorkspaceOptions,
   type OrchestratorConfig,
+  type OrchestratorDeps,
   type OrchestratorEvent,
   type ResolveProvider,
   type Skill,
@@ -42,6 +43,8 @@ export interface HarnessOptions {
   config?: OrchestratorConfig;
   /** OrchestratorDeps.resolveProvider (B-006); absent = fixed implementer/reviewer. */
   resolveProvider?: ResolveProvider;
+  /** B-108: Settings-side deps (`agentDefaults`, `coordinatorDefault`). */
+  deps?: Pick<OrchestratorDeps, 'agentDefaults' | 'coordinatorDefault'>;
 }
 
 export function createHarness(opts: HarnessOptions = {}) {
@@ -60,7 +63,7 @@ export function createHarness(opts: HarnessOptions = {}) {
   const decider = new FakeDecider(opts.decider);
   const skills = new InMemorySkillRegistry(opts.skills ?? []);
   const orchestrator = new Orchestrator(
-    { tasks, projects, audit, crossEvents, taskDeps, proposals, transaction: (fn) => db.transaction(fn)(), implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}) },
+    { tasks, projects, audit, crossEvents, taskDeps, proposals, transaction: (fn) => db.transaction(fn)(), implementer, reviewer, gates, workspace, decider, skills, ...(opts.resolveProvider ? { resolveProvider: opts.resolveProvider } : {}), ...opts.deps },
     { agentTimeoutMs: 5_000, ...opts.config },
   );
   const events: OrchestratorEvent[] = [];

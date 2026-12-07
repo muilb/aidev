@@ -19,6 +19,16 @@ describe('askThread (B-102)', () => {
       { askId: 3, kind: 'plan', question: 'and now?', askedAt: 't5' },
     ]);
   });
+  it('B-108: an answer names the roster agent that gave it; the session’s implementer has no name', () => {
+    const t = askThread([
+      ev('awaiting_approval', { kind: 'plan' }),
+      ev('agent_question', { kind: 'plan', askId: 1, question: 'why?' }, 't1'),
+      ev('agent_answer', { kind: 'plan', askId: 1, answer: 'because', agent: 'planner', providerId: 'claude' }, 't2'),
+      ev('agent_question', { kind: 'plan', askId: 2, question: 'sure?' }, 't3'),
+      ev('agent_answer', { kind: 'plan', askId: 2, answer: 'yes', providerId: 'claude' }, 't4'),
+    ]);
+    expect(t.map((a) => a.agent)).toEqual(['planner', undefined]);
+  });
   it('a new approval wait starts a new thread (ids start again at 1)', () => {
     const t = askThread([
       ev('awaiting_approval', { kind: 'plan' }),

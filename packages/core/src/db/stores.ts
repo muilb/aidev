@@ -107,6 +107,12 @@ export type TaskPatch = Partial<
   >
 >;
 
+/** B-108: see TaskStore.getAgentSessions. */
+export interface StoredAgentSessions {
+  last: string | null;
+  sessions: Record<string, string>;
+}
+
 /** Short, sortable, branch-safe id. */
 export function newId(): string {
   return `${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
@@ -339,6 +345,28 @@ export class TaskStore {
     const t = this.get(id);
     if (!t) throw new Error(`task not found: ${id}`);
     return t;
+  }
+
+  /**
+   * B-108: the roster agents of the task's flow steps: `sessions` = SDK session id of each named agent's last turn, `last` = the
+   * agent that ran the last plan/writing turn (null = the default implementer, whose session is `implementerSessionId`).
+   */
+  getAgentSessions(id: string): StoredAgentSessions {
+    const r = this.db.prepare('SELECT agent_sessions FROM tasks WHERE id = ?').get(id) as { agent_sessions: string | null } | undefined;
+    const none: StoredAgentSessions = { last: null, sessions: {} };
+    if (!r?.agent_sessions) return none;
+    try {
+      const v = JSON.parse(r.agent_sessions) as { last?: unknown; sessions?: unknown };
+      const sessions: Record<string, string> = {};
+      if (v.sessions && typeof v.sessions === 'object') for (const [k, s] of Object.entries(v.sessions)) if (typeof s === 'string') sessions[k] = s;
+      return { last: typeof v.last === 'string' ? v.last : null, sessions };
+    } catch {
+      return none;
+    }
+  }
+
+  setAgentSessions(id: string, value: StoredAgentSessions): void {
+    this.db.prepare('UPDATE tasks SET agent_sessions = ? WHERE id = ?').run(JSON.stringify(value), id);
   }
 
   /** Gate baselines captured at task start (GateSession.exportBaseline), or null (B-018). */

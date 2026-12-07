@@ -933,6 +933,8 @@ p.board-group-summary { margin: 0; }
 .ask-turn { display: flex; flex-direction: column; gap: 2px; }
 .ask-q, .ask-a { margin: 0; font-size: 0.85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-a { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+.ask-a .md { font-size: inherit; white-space: normal; }
+.entry-message .md { font-size: inherit; white-space: normal; }
 .ask-a.ask-failed { border-color: color-mix(in srgb, var(--wait) 50%, var(--border)); background: var(--wait-bg); }
 .ask-a.ask-pending { color: var(--muted); font-style: italic; }
 .ask-who { font-family: var(--mono, ui-monospace, monospace); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-right: 4px; }
@@ -963,3 +965,7 @@ p.board-group-summary { margin: 0; }
 .approvals-table td { text-align: center; padding-right: 16px; }
 .approvals-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; vertical-align: middle; }
 .approvals-error { color: var(--wait); }
+
+/* B-108: the × inside the "coordinator" default badge (gives the coordinator the implementer's model again) */
+.badge-x { border: 0; background: none; color: inherit; font: inherit; line-height: 1; padding: 0 0 0 6px; cursor: pointer; opacity: 0.7; }
+.badge-x:hover, .badge-x:focus-visible { opacity: 1; }

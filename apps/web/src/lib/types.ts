@@ -221,6 +221,8 @@ export interface AgentDefault {
 export interface SettingsData {
   defaultImplementer: AgentDefault;
   defaultReviewer: AgentDefault;
+  /** B-108: model/effort of the coordinator's turns (always Claude); unset fields follow the implementer default. */
+  defaultCoordinator?: AgentDefault;
   /** B-006: false = not saved (reviewer follows AIDEV_REVIEWER, implementer is Claude). */
   defaultImplementerSaved?: boolean;
   defaultReviewerSaved?: boolean;
@@ -265,7 +267,7 @@ export interface TaskSummary {
   iterations: number;
   steps: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
   tokens: {
-    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number }[];
+    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number; contextTokens?: number }[];
     byRole: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }>;
     total: { inputTokens: number; outputTokens: number };
   };

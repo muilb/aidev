@@ -50,6 +50,15 @@ describe('buildSummary', () => {
     expect(statuses([created(), state('AWAITING_PR_APPROVAL', 1), state('STOPPED', 1)])[5]).toBe('failed');
   });
 
+  it('B-107: a turn carries the conversation size its provider reported (the latest one when a turn is retried)', () => {
+    const withContext = (i: number, c?: number): SummaryEvent => ({ type: 'agent_event', payload: { role: 'implementer', phase: 'implement', iteration: 1, event: { type: 'usage', inputTokens: i, outputTokens: 1, ...(c !== undefined ? { contextTokens: c } : {}) } } });
+    const s = buildSummary([created(), usage('implementer', 'plan', 0, 10, 5), withContext(300, 40), withContext(200, 55)]);
+    expect(s.tokens.byTurn).toEqual([
+      { role: 'implementer', phase: 'plan', iteration: 0, inputTokens: 10, outputTokens: 5 },
+      { role: 'implementer', phase: 'implement', iteration: 1, inputTokens: 500, outputTokens: 2, contextTokens: 55 },
+    ]);
+  });
+
   it('tokens: per turn (retries merge), per role, task_finished wins', () => {
     const evs = [created(), usage('implementer', 'plan', 0, 10, 5), usage('reviewer', 'review', 1, 7, 3), usage('reviewer', 'review', 1, 1, 1)];
     const s = buildSummary(evs);

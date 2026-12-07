@@ -146,6 +146,11 @@ const MIGRATIONS: string[] = [
   `
   CREATE INDEX audit_events_type_ts ON audit_events(type, ts);
   `,
+  // 13: roster agents of flow steps (B-108): JSON `{last, sessions}` — the SDK session id of each named agent's last turn
+  // and the name of the agent that ran the last plan/writing turn (null = the default implementer). Read for "Ask the agent".
+  `
+  ALTER TABLE tasks ADD COLUMN agent_sessions TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

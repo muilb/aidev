@@ -14,8 +14,8 @@ import { api, ApiError } from '../lib/api';
 import { AskAgent } from '../board/AskAgent';
 import { askButtonLabel, askCost, canAskEnded, type AskCost } from '../lib/ask';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
-import { budgetBar, roleTokens } from '../lib/budget';
-import { buildStepper, totalTokens } from '../lib/stepper';
+import { BUDGET_HINT, budgetBar, roleTokens } from '../lib/budget';
+import { budgetUsed, buildStepper, totalTokens } from '../lib/stepper';
 import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
 import { Markdown } from '../Markdown';
@@ -153,7 +153,7 @@ function BudgetMeter({ used, cap }: { used: number; cap: number | null | undefin
   const bar = budgetBar(used, cap);
   if (!bar) return null;
   return (
-    <span data-testid="task-budget" data-exhausted={bar.exhausted} data-near={bar.near}>
+    <span data-testid="task-budget" data-exhausted={bar.exhausted} data-near={bar.near} title={BUDGET_HINT}>
       <span className="muted">Budget</span> <progress value={bar.pct} max={100} style={{ width: 80, verticalAlign: 'middle' }} /> <span className={bar.exhausted ? 'danger' : bar.near ? 'warn' : undefined}>{bar.text}</span>
     </span>
   );
@@ -317,9 +317,15 @@ export function TaskDetailPage() {
                 · {r.label} {formatTokens(r.tokens)}
               </span>
             ))}
+            {(summary.data?.tokens.cache?.readTokens ?? 0) > 0 && (
+              <span className="muted" data-testid="task-tokens-cached" title="Input the agents re-read from the prompt cache: every model call reads the conversation so far again. It counts a tenth in the token budget.">
+                {' '}
+                · {formatTokens(summary.data!.tokens.cache!.readTokens)} read from cache
+              </span>
+            )}
           </span>
         )}
-        {budgetBar(totalTokens(summary.data), t.effectiveBudgetCap) && <BudgetMeter used={totalTokens(summary.data)} cap={t.effectiveBudgetCap} />}
+        {budgetBar(budgetUsed(summary.data), t.effectiveBudgetCap) && <BudgetMeter used={budgetUsed(summary.data)} cap={t.effectiveBudgetCap} />}
         {!coordinator && (
         <span>
           <span className="muted">Approvals</span> <SessionApprovals task={t} onChanged={task.reload} />
@@ -366,7 +372,7 @@ export function TaskDetailPage() {
           {t.state === 'FAILED' ? 'Failed' : 'Stopped'}: {reasonLabel(t.endReason)}
           {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
-          {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />}
+          {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={budgetUsed(summary.data)} />}
         </div>
       )}
       {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} cost={askCost(summary.data)} onAnswered={summary.reload} />}

@@ -1299,7 +1299,7 @@ export class Orchestrator {
     const used = tokensUsedBy(this.deps.audit, task.id);
     if (budgetCap !== undefined) {
       if (!Number.isInteger(budgetCap) || budgetCap <= used) {
-        throw new ResumeError('invalid_budget_cap', `budgetCap must be an integer above the ${used} token(s) already used`);
+        throw new ResumeError('invalid_budget_cap', `budgetCap must be an integer above the ${used} budget token(s) already used`);
       }
       return;
     }

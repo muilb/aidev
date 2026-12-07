@@ -5,7 +5,7 @@ import { useLoad, useMeta } from '../hooks';
 import { PROVIDER_LABEL, type ProviderId } from '../lib/agentDefaults';
 import { ApiError, api } from '../lib/api';
 import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
-import { budgetCapPlaceholder, parseBudgetCap } from '../lib/budget';
+import { BUDGET_HINT, budgetCapPlaceholder, parseBudgetCap } from '../lib/budget';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
 import { draftFrom, flowBody, flowChips, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
@@ -393,9 +393,10 @@ export function NewTaskPage() {
               />
             </label>
             <label className="narrow">
-              <span>Token budget</span>
+              <span title={BUDGET_HINT}>Token budget</span>
               <input
                 data-testid="task-budget-cap"
+                title={BUDGET_HINT}
                 type="text"
                 inputMode="numeric"
                 aria-invalid={!!budget.error}

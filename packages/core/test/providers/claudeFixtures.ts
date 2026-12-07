@@ -47,7 +47,7 @@ export function assistant(
   sessionId: string,
   content: Block[],
   error?: SDKAssistantMessage['error'],
-  opts: { id?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number } } = {},
+  opts: { id?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } } = {},
 ): SDKAssistantMessage {
   return {
     type: 'assistant',

@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ErrorNote, Page } from '../components';
 import { useLoad, useMeta } from '../hooks';
 import { api } from '../lib/api';
-import { parseBudgetCap } from '../lib/budget';
+import { BUDGET_HINT, parseBudgetCap } from '../lib/budget';
 import { agentFormDirty, changedAgentDefaults, EFFORT_OPTIONS, PROVIDER_IDS, PROVIDER_LABEL, providersFor, reviewerSourceNote, toAgentForm, withProvider, type AgentForm, type ProviderId } from '../lib/agentDefaults';
 import { authView, LOGIN_COMMAND } from '../lib/authStatus';
 import { checkAllLabel, checkAllWarning, checkedText, coordinatorModelNote, defaultRolesFor, modelKey, modelsFor, roleDefault, ROLE_DEFAULT_KEY, STATUS_LABEL, STATUS_TONE, toggledEnabled, validateNewModel, type DefaultRole } from '../lib/models';
@@ -416,7 +416,7 @@ export function SettingsPage() {
         <label className="narrow">
           <span>Default token budget</span>
           <input data-testid="setting-budget-cap" type="text" inputMode="numeric" value={budgetCap} onChange={(e) => setBudgetCap(e.target.value)} placeholder="empty = no limit (e.g. 500k)" />
-          <small className="muted">Input + output tokens of a whole session. Used when neither the session nor its skill sets one. A session that reaches it stops between agent turns and can be resumed with a higher budget.</small>
+          <small className="muted">Budget tokens of a whole session. {BUDGET_HINT} Used when neither the session nor its skill sets one. A session that reaches it stops between agent turns and can be resumed with a higher budget.</small>
         </label>
         <label className="check">
           <input data-testid="setting-allow-no-review" type="checkbox" checked={noReview} onChange={(e) => setNoReview(e.target.checked)} />

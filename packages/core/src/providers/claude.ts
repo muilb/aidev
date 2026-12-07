@@ -125,8 +125,10 @@ interface RunState {
   writes: Map<string, string>;
   /** tool_use_ids denied by G0 (never produce file_change). */
   blocked: Set<string>;
-  /** assistant message id → its usage (streamed messages repeat the id). */
-  usage: Map<string, { input: number; output: number }>;
+  /** Assistant message ids whose usage has been reported (streamed messages repeat the id). */
+  usage: Set<string>;
+  /** What the usage events of this run add up to so far (B-109), to settle against the result's totals. */
+  reported: CallUsage;
   hint?: AgentErrorKind;
 }
 
@@ -256,7 +258,7 @@ export class ClaudeProvider implements AgentProvider {
     const pending: AgentEvent[] = [];
     const stderr = new OutputTail();
     const abortController = new AbortController();
-    const st: RunState = { cwd: input.cwd, writes: new Map(), blocked: new Set(), usage: new Map() };
+    const st: RunState = { cwd: input.cwd, writes: new Map(), blocked: new Set(), usage: new Set(), reported: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } };
     const onBlocked = (b: G0BlockedCall) => {
       if (b.toolUseId) st.blocked.add(b.toolUseId);
       pending.push(blockedToolCallEvent(b));
@@ -327,14 +329,6 @@ export class ClaudeProvider implements AgentProvider {
       case 'assistant': {
         if (msg.error && ASSISTANT_ERROR_HINT[msg.error]) st.hint = ASSISTANT_ERROR_HINT[msg.error];
         const m = msg.message as unknown as { id?: string; usage?: Record<string, unknown> } | undefined;
-        if (m?.usage) {
-          const n = (k: string) => (typeof m.usage![k] === 'number' ? (m.usage![k] as number) : 0);
-          // Streamed messages repeat the same id; keep one usage per message id (D-66).
-          st.usage.set(m.id ?? msg.uuid, {
-            input: n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens'),
-            output: n('output_tokens'),
-          });
-        }
         for (const b of blocksOf(msg.message?.content)) {
           if (b.type === 'text' && b.text?.trim()) out.push({ type: 'message', text: b.text });
           else if (b.type === 'tool_use' && b.name) {
@@ -342,6 +336,18 @@ export class ClaudeProvider implements AgentProvider {
             const p = fileWriteToolPath(b.name, b.input);
             if (p && b.id) st.writes.set(b.id, p);
           }
+        }
+        // B-109: one usage event per model call, at the first message of the call (streamed messages repeat the id,
+        // D-66). The input counts are final by then; `output_tokens` is only what had streamed when the message began
+        // (a few tokens), so the result settles the output at the end of the turn (`settleUsage`). A turn that is
+        // stopped or times out never gets there: it keeps the input of its calls and undercounts their output.
+        const id = m?.id ?? msg.uuid;
+        if (m?.usage && !st.usage.has(id)) {
+          st.usage.add(id);
+          const u = callUsage(m.usage);
+          addUsage(st.reported, u);
+          // After the message's own events, so the timeline reads: what the agent did, then what it cost.
+          if (u.input > 0 || u.output > 0) out.push(usageEvent(u, true));
         }
         break;
       }
@@ -363,7 +369,8 @@ export class ClaudeProvider implements AgentProvider {
         if (msg.error) st.hint = 'auth';
         break;
       case 'result': {
-        out.push({ type: 'usage', ...runUsage(msg, st) });
+        const rest = settleUsage(msg, st);
+        if (rest) out.push(rest);
         if (msg.subtype === 'success' && !msg.is_error) {
           // With `outputFormat`, the validated JSON arrives in `structured_output` (D-95).
           const finalText = msg.structured_output !== undefined ? JSON.stringify(msg.structured_output) : (msg.result ?? '');
@@ -381,26 +388,52 @@ export class ClaudeProvider implements AgentProvider {
   }
 }
 
-/**
- * Tokens of this run only. `modelUsage` / `total_cost_usd` are cumulative over a resumed session,
- * so the per-message usage of this run's assistant messages is summed; without any, the result's
- * `usage` (main loop of this query) is used. Cache tokens count as input.
- */
-function runUsage(msg: Extract<SDKMessage, { type: 'result' }>, st: RunState): { inputTokens: number; outputTokens: number; contextTokens?: number } {
-  if (st.usage.size > 0) {
-    let inputTokens = 0;
-    let outputTokens = 0;
-    for (const u of st.usage.values()) {
-      inputTokens += u.input;
-      outputTokens += u.output;
-    }
-    // B-107: the last model call read the whole conversation as it stands now (a Map keeps insertion order).
-    const contextTokens = [...st.usage.values()].at(-1)!.input;
-    return { inputTokens, outputTokens, ...(contextTokens > 0 ? { contextTokens } : {}) };
-  }
-  const u = msg.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } | undefined;
+/** Token counts of one model call or a sum of them; `input` is all input, the two cache parts included. */
+interface CallUsage {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+}
+
+function callUsage(usage: Record<string, unknown> | undefined): CallUsage {
+  const n = (k: string) => (typeof usage?.[k] === 'number' && (usage[k] as number) > 0 ? (usage[k] as number) : 0);
+  const cacheRead = n('cache_read_input_tokens');
+  const cacheWrite = n('cache_creation_input_tokens');
+  return { input: n('input_tokens') + cacheRead + cacheWrite, cacheRead, cacheWrite, output: n('output_tokens') };
+}
+
+function addUsage(into: CallUsage, u: CallUsage): void {
+  into.input += u.input;
+  into.cacheRead += u.cacheRead;
+  into.cacheWrite += u.cacheWrite;
+  into.output += u.output;
+}
+
+/** `call`: the usage of one model call, whose input is the size of the conversation at that point (B-107). */
+function usageEvent(u: CallUsage, call: boolean): Extract<AgentEvent, { type: 'usage' }> {
   return {
-    inputTokens: (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0),
-    outputTokens: u?.output_tokens ?? 0,
+    type: 'usage',
+    inputTokens: u.input,
+    outputTokens: u.output,
+    ...(u.cacheRead > 0 ? { cacheReadTokens: u.cacheRead } : {}),
+    ...(u.cacheWrite > 0 ? { cacheWriteTokens: u.cacheWrite } : {}),
+    ...(call && u.input > 0 ? { contextTokens: u.input } : {}),
   };
+}
+
+/**
+ * B-109: what the result's `usage` has beyond the usage events already sent for this run, as one more usage event (or
+ * none). `usage` is the main loop of this `query()` call only, not cumulative over a resumed session (`modelUsage` and
+ * `total_cost_usd` are, D-66), and it is the only place with the real output tokens: the per-message `output_tokens`
+ * are a snapshot taken when each message began. So the output is settled against it, never downwards (messages of
+ * subagents are not in `usage`). The input of the messages is already final; the result's input is used only when no
+ * message carried any usage.
+ */
+function settleUsage(msg: Extract<SDKMessage, { type: 'result' }>, st: RunState): Extract<AgentEvent, { type: 'usage' }> | undefined {
+  const total = callUsage(msg.usage as unknown as Record<string, unknown> | undefined);
+  const r = st.reported;
+  const rest: CallUsage = r.input > 0 ? { input: 0, cacheRead: 0, cacheWrite: 0, output: Math.max(0, total.output - r.output) } : { ...total, output: Math.max(0, total.output - r.output) };
+  addUsage(r, rest);
+  return rest.input > 0 || rest.output > 0 ? usageEvent(rest, false) : undefined;
 }

@@ -117,7 +117,7 @@ export function ResumePanel({ task, onResumed, tokensUsed = 0 }: { task: Task; o
               <span>New token budget{budgetUsedUp ? ' (required: the budget is used up)' : ' (optional)'}</span>
               <input data-testid="resume-budget-cap" type="text" inputMode="numeric" value={budgetCap} onChange={(e) => setBudgetCap(e.target.value)} placeholder={bar ? `empty = keep ${formatTokens(bar.cap)}` : 'e.g. 500k'} />
               <span className="small muted" data-testid="resume-budget-used">
-                {bar ? `Used ${bar.text}.` : `Used ${formatTokens(tokensUsed)} tokens.`} The new budget must be above what was used.
+                {bar ? `Used ${bar.text}.` : `Used ${formatTokens(tokensUsed)} budget tokens.`} The new budget must be above what was used.
               </span>
             </label>
           )}

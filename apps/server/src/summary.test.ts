@@ -50,6 +50,36 @@ describe('buildSummary', () => {
     expect(statuses([created(), state('AWAITING_PR_APPROVAL', 1), state('STOPPED', 1)])[5]).toBe('failed');
   });
 
+  it('B-109: cache parts are summed per turn and in all; `budget` weighs each kind (plain 1, cache read 0.1, cache write 1.25, output 5)', () => {
+    const call = (i: number, o: number, read?: number, write?: number, context?: number): SummaryEvent => ({
+      type: 'agent_event',
+      payload: { role: 'implementer', phase: 'implement', iteration: 1, event: { type: 'usage', inputTokens: i, outputTokens: o, ...(read ? { cacheReadTokens: read } : {}), ...(write ? { cacheWriteTokens: write } : {}), ...(context ? { contextTokens: context } : {}) } },
+    });
+    const s = buildSummary([
+      created(),
+      usage('implementer', 'plan', 0, 100, 10), // no cache parts: all plain → 100 + 50
+      call(10_005, 1, 9_000, 1_000, 10_005), // 5 + 900 + 1250 + 5
+      call(10_305, 2, 10_000, 300, 10_305), // 5 + 1000 + 375 + 10
+      call(0, 2_597), // the settled output: 12985
+      usage('reviewer', 'review', 1, 500, 20), // 500 + 100
+    ]);
+    expect(s.tokens.byTurn).toEqual([
+      { role: 'implementer', phase: 'plan', iteration: 0, inputTokens: 100, outputTokens: 10 },
+      // the settling event has no contextTokens: the last model call's stays
+      { role: 'implementer', phase: 'implement', iteration: 1, inputTokens: 20_310, outputTokens: 2_600, cacheReadTokens: 19_000, cacheWriteTokens: 1_300, contextTokens: 10_305 },
+      { role: 'reviewer', phase: 'review', iteration: 1, inputTokens: 500, outputTokens: 20 },
+    ]);
+    expect(s.tokens.total).toEqual({ inputTokens: 20_910, outputTokens: 2_630 });
+    expect(s.tokens.cache).toEqual({ readTokens: 19_000, writeTokens: 1_300 });
+    expect(s.tokens.budget).toBe(150 + 2_160 + 1_390 + 12_985 + 600);
+  });
+
+  it('B-109: a log from before B-109 (no cache parts) has a budget of input + five times output, and no cached tokens', () => {
+    const s = buildSummary([created(), usage('implementer', 'implement', 1, 1_000, 10)]);
+    expect(s.tokens.cache).toEqual({ readTokens: 0, writeTokens: 0 });
+    expect(s.tokens.budget).toBe(1_050);
+  });
+
   it('B-107: a turn carries the conversation size its provider reported (the latest one when a turn is retried)', () => {
     const withContext = (i: number, c?: number): SummaryEvent => ({ type: 'agent_event', payload: { role: 'implementer', phase: 'implement', iteration: 1, event: { type: 'usage', inputTokens: i, outputTokens: 1, ...(c !== undefined ? { contextTokens: c } : {}) } } });
     const s = buildSummary([created(), usage('implementer', 'plan', 0, 10, 5), withContext(300, 40), withContext(200, 55)]);

@@ -64,3 +64,11 @@ export const stepMark = (s: SummaryStepStatus): string => STATUS_MARK[s];
 export function totalTokens(summary: TaskSummary | undefined): number {
   return summary ? summary.tokens.total.inputTokens + summary.tokens.total.outputTokens : 0;
 }
+
+/**
+ * B-109: what the task has used of its token budget: the server's weighted figure (`tokens.budget`); a server from before
+ * B-109 sends none, and its budget was the plain total.
+ */
+export function budgetUsed(summary: TaskSummary | undefined): number {
+  return summary ? (summary.tokens.budget ?? totalTokens(summary)) : 0;
+}

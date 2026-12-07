@@ -150,7 +150,7 @@ export class AuditLog {
 
   /**
    * D-163: input + output tokens of every `usage` agent event of these tasks, summed in SQL (no payload is parsed in JS).
-   * Gives the same number as summing `tokensUsedBy` over the tasks; used where many tasks are counted per request (board).
+   * Plain totals (the budget weighs token kinds, `budgetTokens`); used where many tasks are counted per request (board).
    */
   usageTokens(taskIds: readonly string[]): number {
     if (taskIds.length === 0) return 0;

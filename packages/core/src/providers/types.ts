@@ -50,10 +50,13 @@ export type AgentEvent =
   | { type: 'tool_call'; name: string; input: unknown }
   | { type: 'file_change'; path: string }
   /**
-   * Tokens of one turn, summed over its model calls (a turn with 60 tool calls reads its conversation 60 times).
-   * `contextTokens` (B-107): input tokens of the turn's last model call = the size of the conversation at the end of
-   * the turn, i.e. about what one more call costs. Only from providers that report usage per model call.
+   * Tokens of a turn. A provider may send several per turn (Claude: one per model call, so a turn that is stopped keeps
+   * what its finished calls used, B-109); consumers add them up. A turn with 60 tool calls reads its conversation 60 times.
+   * `inputTokens` is all input: plain + `cacheReadTokens` + `cacheWriteTokens` (B-109: the two cache parts, when the
+   * provider reports them; absent = all of it counts as plain input).
+   * `contextTokens` (B-107): input tokens of one model call = the size of the conversation at that point, i.e. about what
+   * one more call costs; the last one of a turn is the one that counts. Only from providers that report usage per call.
    */
-  | { type: 'usage'; inputTokens: number; outputTokens: number; contextTokens?: number }
+  | { type: 'usage'; inputTokens: number; outputTokens: number; contextTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   | { type: 'done'; sessionId: string; finalText: string }
   | { type: 'error'; message: string };

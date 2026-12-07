@@ -78,9 +78,9 @@ export type OrchestratorEventBody =
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
   /** B-054: the Decider chose the flow (only recorded when it was really asked, or chose something other than `standard`). */
   | { type: 'flow_selected'; taskId: string; flow: string; choice: FlowChoice }
-  /** `agent` (B-066): the roster agent of the flow step, only when the step names one. */
-  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; prompt: string; model?: string; writeScopes?: string[][]; bash?: false; agent?: string }
-  | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; event: AgentEvent; /** B-108: as on `agent_prompt` */ agent?: string }
+  /** `agent` (B-066): the roster agent of the flow step, only when the step names one. `step` (B-113): id of the flow step that runs the turn. */
+  | { type: 'agent_prompt'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; step?: string; prompt: string; model?: string; writeScopes?: string[][]; bash?: false; agent?: string }
+  | { type: 'agent_event'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; step?: string; event: AgentEvent; /** B-108: as on `agent_prompt` */ agent?: string }
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
   /** `waitedMs` (B-027): time this attempt queued for the project's gate lock; only present when it had to queue. */
@@ -105,7 +105,7 @@ export type OrchestratorEventBody =
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
   /** B-112 (D-183): an agent turn ended with a temporary provider error and is run again after `waitMs` (`attempt` of `retries`). */
-  | { type: 'agent_retry'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; agent?: string; attempt: number; retries: number; waitMs: number; error: string }
+  | { type: 'agent_retry'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; step?: string; agent?: string; attempt: number; retries: number; waitMs: number; error: string }
   | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved' | 'isSameFinding'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
   | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; agent?: string; /** B-067: one reviewer's vote of a `review_merged` step. */ vote?: true; review?: ReviewResult; parseError?: string }

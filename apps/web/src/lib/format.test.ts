@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { taskToFormValues, fromParam } from './cloneTask';
-import { cloneRoute, errorHint, extractModelName, auditTypeOptions, isTemporaryProviderError, waitText } from './format';
+import { cloneRoute, errorHint, extractModelName, auditTypeOptions, isTemporaryProviderError, turnLabel, waitText } from './format';
 
 const REAL = 'model: codex: Project `proj_TEST` does not have access to model `gpt-5.4`';
 
@@ -83,6 +83,14 @@ describe('temporary provider errors (B-112)', () => {
     expect(errorHint(OVERLOADED)).toEqual({ kind: 'temporary', text: 'The provider was overloaded or could not be reached. This is usually temporary.', actions: [] });
     // the classified errors keep their own hint
     expect(errorHint('quota: usage limit reached (503)')!.kind).toBe('quota');
+  });
+  it('turnLabel (B-113): a step named after its turn type keeps the plain word; any other step is named', () => {
+    expect(turnLabel('implement')).toEqual({ text: 'implementing' });
+    expect(turnLabel('implement', 'implement')).toEqual({ text: 'implementing' });
+    expect(turnLabel('plan', 'plan')).toEqual({ text: 'planning' });
+    expect(turnLabel('implement', 'test')).toEqual({ text: 'step test', title: 'Flow step "test": a writing turn' });
+    expect(turnLabel('review', 'security-review')).toEqual({ text: 'step security-review', title: 'Flow step "security-review": a review turn' });
+    expect(turnLabel('ask')).toEqual({ text: 'ask' });
   });
   it('waitText', () => {
     expect([30_000, 90_000, 180_000, 120_000, 1].map(waitText)).toEqual(['30 s', '90 s', '3 min', '2 min', '0 s']);

@@ -292,6 +292,8 @@ interface RunContext {
   /** B-066: provider of each roster agent used in this run, keyed `${role}:${name}` (the same agent may plan and review); session (writing/plan steps) by name. */
   agentProviders?: Record<string, AgentProvider>;
   agentSessions?: Record<string, string>;
+  /** B-113: id of the flow step whose agent turn is running (plan / writing / review step); recorded on the turn's events. */
+  turnStep?: string;
   /**
    * B-108: the roster agent that ran the last plan/writing turn of this run (null = the default implementer; unset = no such
    * turn in this run yet, the stored one counts). It is the one "Ask the agent" asks.
@@ -342,6 +344,11 @@ function skillAwareAgent(ctx: RunContext, role: AgentRole, providerId: string): 
   const sk = ctx.skill?.agents?.[role];
   const skillApplies = sk !== undefined && (sk.provider ?? (taskProvider ? undefined : providerId)) === providerId;
   return { model: taskModel ?? (skillApplies ? sk.model : undefined) ?? undefined, effort: taskEffort ?? (skillApplies ? sk.effort : undefined) ?? undefined };
+}
+
+/** B-113: `{ step }` for the events of an agent turn that a flow step runs (plan, writing or review); nothing for other turns. */
+function turnStepOf(ctx: { turnStep?: string }, phase: AgentPhase): { step?: string } {
+  return ctx.turnStep && (phase === 'plan' || phase === 'implement' || phase === 'review') ? { step: ctx.turnStep } : {};
 }
 
 /** Write scope / shell switch of one agent turn (B-035); fields are set only when restricting. */
@@ -1070,14 +1077,23 @@ export class TaskRunner {
     const restoreAfter = restorePoints(flow);
     // B-066: the step's roster agent (checked when the flow was loaded).
     const agentOf = (step: FlowStep): ResolvedAgent | undefined => ('agent' in step && step.agent !== undefined ? ctx.roster?.get(step.agent) : undefined);
+    // B-113: the agent turns of a step carry the step's id, so the UI can name the step ("test", "build") and not only the turn type.
+    const inStep = async <T>(step: FlowStep, run: () => Promise<T>): Promise<T> => {
+      ctx.turnStep = step.id;
+      try {
+        return await run();
+      } finally {
+        ctx.turnStep = undefined;
+      }
+    };
     return {
       iteration: () => ctx.iteration,
       findingSetKey,
       end: (end) => this.endWith(end),
-      plan: (step, input) => this.stepPlan({ ...input, forkedFrom, agent: agentOf(step) }),
+      plan: (step, input) => inStep(step, () => this.stepPlan({ ...input, forkedFrom, agent: agentOf(step) })),
       approval: (step) => this.stepApproval(step.point),
       implement: (step, input) =>
-        this.stepImplement({
+        inStep(step, () => this.stepImplement({
           plan: planOf(input.plan),
           findings: input.findings,
           note: input.note,
@@ -1089,7 +1105,7 @@ export class TaskRunner {
           reproFiles: input.reproFiles,
           stepId: step.id,
           agent: agentOf(step),
-        }),
+        })),
       roundDiff: (reviewOnly) => this.roundDiff(reviewOnly),
       // Each stage gets exactly the inputs it always got (the gate context and the fakes see them).
       gate: (step, { stage, gates, plan, diff, review, reproFiles }) =>
@@ -1100,14 +1116,14 @@ export class TaskRunner {
           restoreAfter.has(step.id),
         ),
       review: (step, input) =>
-        this.stepReview({
+        inStep(step, () => this.stepReview({
           ...input,
           plan: planOf(input.plan),
           agent: agentOf(step),
           stepId: step.id,
           // B-067: several reviewers (checked against the roster when the flow was loaded).
           ...(step.agents ? { reviewers: step.agents.map((n) => this.rosterAgent(n)), merge: reviewMerge(step) } : {}),
-        }),
+        })),
       pr: (_step, input) => this.stepPr({ plan: planOf(input.plan) }),
       lockReproFiles: (files) => this.lockReproFiles(files),
     };
@@ -2246,7 +2262,7 @@ export class TaskRunner {
       }
       const waitMs = delays[attempt]!;
       this.record(
-        { type: 'agent_retry', taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration, ...(agent ? { agent: agent.name } : {}), attempt: attempt + 1, retries: delays.length, waitMs, error: failed.detail ?? '' },
+        { type: 'agent_retry', taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration, ...(agent ? { agent: agent.name } : {}), ...turnStepOf(ctx, phase), attempt: attempt + 1, retries: delays.length, waitMs, error: failed.detail ?? '' },
         'system',
       );
       await new Promise<void>((resolve) => {
@@ -2276,7 +2292,8 @@ export class TaskRunner {
   ): Promise<{ finalText: string; sessionId: string }> {
     const actor = agentActor(role, provider);
     // B-108: every event of the turn names the roster agent too, so turns that run side by side (several reviewers) stay apart.
-    const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration, ...(agent ? { agent: agent.name } : {}) };
+    // B-113: a turn of a flow step names the step (an "ask" turn belongs to no step).
+    const base = { taskId: ctx.task.id, role, providerId: provider.id, phase, iteration: ctx.iteration, ...(agent ? { agent: agent.name } : {}), ...turnStepOf(ctx, phase) };
     // Model/effort of this turn (`turnModel`): task (B-005) > skill (B-031) > Settings; none → not passed, the provider
     // keeps its own default. A roster agent's own values win (B-066, `agentModel`).
     const { model, effort } = this.turnModel(ctx, role, provider, agent);

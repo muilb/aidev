@@ -574,6 +574,10 @@ describe('integration: flow bugfix (B-053)', () => {
     expect(mustFail.summary).toMatch(/fails as expected/);
     const files = sh(env.repo, 'diff', '--name-only', `${env.tasks.get(t.id)!.baseRef}..aidev/${t.id}`).split('\n').sort();
     expect(files).toEqual(['src/greeting.txt', 'test/greeting.test.cjs']);
+    // B-113: each agent turn names the flow step that ran it; `repro` and `fix` are both writing (`implement`) turns.
+    const turns = ofType(env.events, 'agent_prompt').filter((e) => e.taskId === t.id);
+    expect(turns.map((e) => [e.phase, e.step])).toEqual([['implement', 'repro'], ['implement', 'fix'], ['review', 'review']]);
+    expect(ofType(env.events, 'agent_event').filter((e) => e.taskId === t.id && e.phase === 'implement' && e.event.type === 'done').map((e) => e.step)).toEqual(['repro', 'fix']);
   });
 
   it('a reproduction that passes is sent back to repro (round 2), then the flow completes', async () => {

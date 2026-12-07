@@ -235,3 +235,17 @@ export function waitText(ms: number): string {
   const s = Math.round(ms / 1000);
   return s >= 120 && s % 60 === 0 ? `${s / 60} min` : `${s} s`;
 }
+
+const PHASE_NAMES: Record<string, string> = { plan: 'planning', implement: 'implementing', review: 'reviewing', coordinate: 'coordinating' };
+/** What kind of turn each phase is, for the tooltip of a turn named after its flow step. */
+const PHASE_KINDS: Record<string, string> = { plan: 'a planning turn', implement: 'a writing turn', review: 'a review turn' };
+
+/**
+ * B-113: what an agent turn is doing, for its card. A flow step named after the turn type (`plan`, `implement`, `review`) keeps
+ * the plain word ("implementing"). Any other step is named: the `test` step of flow test-first is a writing turn like
+ * `implement`, and "implementing" was wrong for it. `title` says which turn type the step is.
+ */
+export function turnLabel(phase: string, step?: string): { text: string; title?: string } {
+  if (!step || step === phase) return { text: PHASE_NAMES[phase] ?? phase };
+  return { text: `step ${step}`, title: `Flow step "${step}": ${PHASE_KINDS[phase] ?? `a ${phase} turn`}` };
+}

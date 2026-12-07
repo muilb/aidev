@@ -75,7 +75,7 @@ describe('a turn that hits a temporary provider error is run again', () => {
     const t = x.orchestrator.createTask({ projectId: x.project.id, description: 'Add hello' });
     await x.orchestrator.whenIdle();
     expect(x.tasks.get(t.id)).toMatchObject({ state: 'PR_CREATED', endReason: null });
-    expect(of(x, 'agent_retry', t.id)).toEqual([expect.objectContaining({ role: 'implementer', phase: 'plan', iteration: 0, attempt: 1, retries: 2, waitMs: 7, error: OVERLOADED })]);
+    expect(of(x, 'agent_retry', t.id)).toEqual([expect.objectContaining({ role: 'implementer', phase: 'plan', step: 'plan', iteration: 0, attempt: 1, retries: 2, waitMs: 7, error: OVERLOADED })]);
     // The same plan prompt ran twice (a read-only turn gets no note); the failed attempt is still in the audit, with its tokens.
     const plans = of(x, 'agent_prompt', t.id).filter((e) => e.phase === 'plan');
     expect(plans).toHaveLength(2);

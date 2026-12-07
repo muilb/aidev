@@ -147,6 +147,7 @@ describe('log and locks', () => {
     expect(logLine({ ...base, seq: 2, type: 'task_state', payload: { from: 'A', to: 'B' } })).toBe('#2 task state: A → B');
     expect(logLine({ ...base, seq: null, type: 'flow_selected', payload: {} })).toBe('flow selected');
     expect(logLine({ ...base, seq: 76, type: 'agent_retry', payload: { phase: 'plan', attempt: 2, retries: 3, waitMs: 90_000, error: 'API Error: 529 Overloaded' } })).toBe('#76 agent retry: plan, retry 2 of 3 in 90 s');
+    expect(logLine({ ...base, seq: 77, type: 'agent_retry', payload: { phase: 'implement', step: 'test', attempt: 1, retries: 3, waitMs: 30_000 } })).toBe('#77 agent retry: test, retry 1 of 3 in 30 s');
     expect(logLine({ ...base, seq: 1, type: 'overlap_detected', payload: { files: ['x', 'y'] } })).toBe('#1 overlap detected: x, y');
   });
   it('lock text', () => {

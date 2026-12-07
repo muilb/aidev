@@ -29,7 +29,7 @@ import { sessionTitle } from './lib/sessions';
    Logic lives in lib/board.ts, lib/boardFlow.ts and lib/coordinator.ts. */
 
 /** `approvals` (B-106): the epic's setting, what the sessions of a split ask to approve unless changed here; undefined = an older server. */
-export function ProposalCard({ p, known, approvals, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; approvals?: Approvals; onDecided: () => void }) {
+export function ProposalCard({ p, known, approvals, sessionFlow, onDecided }: { p: BoardProposal; known: { taskId: string; seq: number }[]; approvals?: Approvals; /** B-110: the flow chosen for the epic's sessions. */ sessionFlow?: string | null; onDecided: () => void }) {
   // B-106 (D-177): approvals of the sessions this split creates, chosen before it is approved.
   const partKeys = p.kind === 'split' && approvals ? splitPartKeys(p.payload) : [];
   // Until the user changes something here, the card follows the epic's setting (it can change while the card is open).
@@ -61,7 +61,7 @@ export function ProposalCard({ p, known, approvals, onDecided }: { p: BoardPropo
       setBusy(false);
     }
   };
-  const lines = proposalSummary(p.kind, p.payload, known);
+  const lines = proposalSummary(p.kind, p.payload, known, sessionFlow);
   return (
     <li className="board-event" data-testid="coordinator-proposal" data-proposal-id={p.id} data-kind={p.kind}>
       <div className="board-event-head">
@@ -363,7 +363,7 @@ export function CoordinatorSessionPanel({
       {open.length > 0 ? (
         <ul className="board-events" data-testid="coordinator-proposals">
           {open.map((p) => (
-            <ProposalCard key={p.id} p={p} known={known} approvals={epicApprovals(c)} onDecided={onDecided} />
+            <ProposalCard key={p.id} p={p} known={known} approvals={epicApprovals(c)} sessionFlow={c?.sessionFlow} onDecided={onDecided} />
           ))}
         </ul>
       ) : (

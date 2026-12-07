@@ -8,7 +8,7 @@ import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
 import { BUDGET_HINT, budgetCapPlaceholder, parseBudgetCap } from '../lib/budget';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
-import { draftFrom, flowBody, flowChips, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
+import { draftFrom, flowChips, kindAndFlowBody, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
 import { agentSummary, flowAgentsView, flowAgentWarnings, MERGE_LABEL, type AgentStep, type RosterAgent } from '../lib/agents';
 import { FlowEditor } from './FlowEditor';
 import { CoordinatorOption } from '../CoordinatorOption';
@@ -331,7 +331,8 @@ export function NewTaskPage() {
         ...(cap.value !== undefined ? { budgetCap: cap.value } : {}),
         implementer: choicePayload(agents.implementer),
         reviewer: choicePayload(agents.reviewer),
-        ...(asCoordinator ? { kind: 'coordinator' as const } : flowBody(draft, flowChoice)),
+        // B-110 (D-181): the flow chosen for an epic is the flow of the sessions it creates.
+        ...kindAndFlowBody(asCoordinator, draft, flowChoice),
       });
       nav(`/tasks/${task.id}`);
     } catch (err) {
@@ -427,7 +428,12 @@ export function NewTaskPage() {
               </button>
             ))}
           </div>
-          {chosen && (
+          {asCoordinator && (
+            <p className="hint" data-testid="epic-unused-note">
+              Not used for an epic: Skill, Max iterations and the reviewer. The coordinator names a skill for each session or leaves it to Auto; the implementer below is the coordinator&apos;s own model.
+            </p>
+          )}
+          {chosen && !asCoordinator && (
             <p className="hint" data-testid="task-skill-note">
               {chosen.whenToUse ?? chosen.description}
               {skillDefaultsText(chosen) && <> (Skill defaults: {skillDefaultsText(chosen)}.)</>}
@@ -435,7 +441,12 @@ export function NewTaskPage() {
           )}
 
           <fieldset className="stack" data-testid="task-flow">
-            <legend>Flow</legend>
+            <legend>{asCoordinator ? 'Flow of the sessions of this epic' : 'Flow'}</legend>
+            {asCoordinator && (
+              <p className="hint" data-testid="epic-flow-note">
+                The coordinator itself runs no flow. Every session it creates runs the flow you pick here, unless the coordinator names another flow for a part of a split. With Auto the flow is chosen for each session when it starts.
+              </p>
+            )}
             {flowWarn.length > 0 && (
               <div className="alert alert-wait" data-testid="flow-warnings">
                 {flowWarn.map((w) => (

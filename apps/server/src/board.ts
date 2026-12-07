@@ -1,4 +1,4 @@
-import { gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedByAll, type CoordinatorSlot, type Proposal, type Task } from '@aidev/core';
+import { epicSessionFlow, gateLocks, isTerminalState, loadFlow, parseFlow, parseGateLockKey, splitOrder, tokensUsedByAll, type CoordinatorSlot, type Proposal, type Task } from '@aidev/core';
 import type { AppContext } from './app.js';
 import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
@@ -187,6 +187,8 @@ export interface BoardCoordinator {
   /** B-106 (D-177): what a session of a later split asks to approve unless the user chooses otherwise at the split. */
   approvePlan: boolean;
   approvePR: boolean;
+  /** B-110 (D-181): the flow the sessions of this epic run unless a part of a split names its own; null = chosen per session. */
+  sessionFlow: string | null;
   /** `approvePlan` / `approvePR` (B-106): what this session asks to approve, as stored now. */
   children: { taskId: string; seq: number; state: string; approvePlan: boolean; approvePR: boolean; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
   openProposals: { id: number; kind: string; payload: unknown; rationale?: string }[];
@@ -314,7 +316,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
       description: v.description,
       state: v.state,
       iteration: v.iteration,
-      flow: v.flow,
+      flow: v.flow ?? 'standard',
       currentStep: cur?.key ?? null,
       steps: v.steps,
       agents: { implementer: agentOf(v.effectiveAgents.implementer), reviewer: agentOf(v.effectiveAgents.reviewer) },
@@ -468,6 +470,7 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         maxTurns,
         approvePlan: t.approvePlan,
         approvePR: t.approvePR,
+        sessionFlow: epicSessionFlow(t) ?? null,
         children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
         openProposals: proposals.filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
         queued: queued.has(t.id),

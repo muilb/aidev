@@ -157,6 +157,28 @@ describe('model check API (fake mode, AIDEV_FAKE_UNAVAILABLE)', () => {
     expect((await post('/api/tasks', { projectId, description: 'x', flowOverride: QUICK('fast') })).statusCode).toBe(201);
   });
 
+  it('B-110: the flow of an epic is checked the same way, against the agents its sessions will have (Settings, not the coordinator’s own model)', async () => {
+    const projectId = await project();
+    const repo = join(tmp, 'repo');
+    mkdirSync(join(repo, '.aidev'), { recursive: true });
+    writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  fast: { provider: claude, access: write, model: claude-gone }\n');
+    await put({ coordinatorEnabled: true, enabledModels: [{ provider: 'claude', model: 'claude-sonnet-5' }] });
+    await post('/api/models/check', { provider: 'claude', model: 'claude-gone' });
+    const blocked = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator', flowOverride: QUICK('fast') });
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json()).toMatchObject({ agent: 'fast', model: 'claude-gone' });
+    // `agent: implementer` stands for the implementer of each session: Settings, whatever model the coordinator itself runs on.
+    await put({ defaultImplementer: { provider: 'claude', model: 'claude-gone' }, defaultCoordinator: { provider: 'claude', model: 'claude-sonnet-5' } });
+    const viaSettings = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator', implementer: { model: 'claude-sonnet-5' }, flowOverride: QUICK('implementer') });
+    expect(viaSettings.statusCode).toBe(422);
+    expect(viaSettings.json()).toMatchObject({ agent: 'implementer', model: 'claude-gone' });
+    await put({ defaultImplementer: { provider: 'claude', model: 'claude-sonnet-5' } });
+    const ok = await post('/api/tasks', { projectId, description: 'Epic', kind: 'coordinator', flowOverride: QUICK('implementer') });
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().task).toMatchObject({ kind: 'coordinator', flow: 'mine' });
+    await post(`/api/tasks/${ok.json().task.id}/stop`, {});
+  });
+
   it('B-108: `agent: implementer` in a flow follows the session: its own model is what is checked, not the Settings one', async () => {
     const projectId = await project();
     await put({ defaultImplementer: { provider: 'claude', model: 'claude-gone' }, enabledModels: [{ provider: 'claude', model: 'claude-sonnet-5' }] });

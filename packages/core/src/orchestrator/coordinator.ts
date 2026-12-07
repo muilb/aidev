@@ -102,6 +102,8 @@ export function proposalLine(p: Proposal): string {
 export interface CoordinatorLoopHost {
   readonly taskId: string;
   readonly epic: string;
+  /** B-110 (D-181): the name of the flow the user chose for the sessions of this epic, if any. */
+  readonly sessionFlow?: string;
   /** Read at the start of every turn (Settings may change it). */
   maxTurns(): number;
   /** Prompt lines for the child sessions (`childLine`). */
@@ -188,7 +190,7 @@ async function settleAtCap(h: CoordinatorLoopHost, turn: number): Promise<void> 
 }
 
 async function coordinatorTurn(h: CoordinatorLoopHost, turn: number, maxTurns: number): Promise<void> {
-  const prompt = coordinatePrompt({ epic: h.epic, turn, maxTurns, children: h.childLines(), proposals: h.proposals().map(proposalLine), revisions: h.takeRevisions?.() });
+  const prompt = coordinatePrompt({ epic: h.epic, ...(h.sessionFlow ? { sessionFlow: h.sessionFlow } : {}), turn, maxTurns, children: h.childLines(), proposals: h.proposals().map(proposalLine), revisions: h.takeRevisions?.() });
   let sessionId: string | undefined;
   let lastIssues: string[] = [];
   for (let attempt = 1; attempt <= 2; attempt++) {

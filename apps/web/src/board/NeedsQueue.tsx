@@ -154,7 +154,7 @@ export function NeedsQueue({ b, onSelect, onDecided }: { b: BoardData; onSelect:
             <li key={it.key} className="needsq-item needsq-wrap" data-testid="needsq-item" data-kind="proposal">
               <span className="needsq-from mono small">@coordinator{several ? ` · epic #${it.coordinator.seq}` : ''}</span>
               <ul className="needsq-inner">
-                <ProposalCard p={it.proposal} known={coordinatorKnown(it.coordinator)} approvals={epicApprovals(it.coordinator)} onDecided={onDecided} />
+                <ProposalCard p={it.proposal} known={coordinatorKnown(it.coordinator)} approvals={epicApprovals(it.coordinator)} sessionFlow={it.coordinator.sessionFlow} onDecided={onDecided} />
               </ul>
             </li>
           ) : it.kind === 'event' ? (

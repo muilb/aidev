@@ -306,18 +306,23 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { ...(body.flow ? { flow: body.flow, flowDef: null } : { flow: null, flowDef: JSON.stringify(def) }), ...(agents ? { agents } : {}) };
   };
 
+  /** B-110: a session created without agents of its own (what a coordinator's split creates): Settings decide. */
+  const NO_TASK_AGENTS = { implementerProvider: null, implementerModel: null, implementerEffort: null, reviewerProvider: null, reviewerModel: null, reviewerEffort: null };
+
   app.post('/api/tasks', async (req, reply) => {
     const body = parseBody(CreateTaskBody, req.body);
     if (!projects.get(body.projectId)) throw new HttpError(400, 'project not found');
     const coordinator = body.kind === 'coordinator';
-    // B-064 (Q24): off by default; a coordinator runs no flow, so it takes no flow, skill or dependencies.
+    // B-064 (Q24): off by default; a coordinator runs no flow itself, so it takes no skill or dependencies.
     if (coordinator && !settings.get().coordinatorEnabled) {
       return reply.code(409).send({ error: 'the coordinator is turned off; enable it in Settings (coordinatorEnabled) first', code: 'coordinator_disabled' });
     }
     // B-091 (D-164): no cap on active coordinators any more — a waiting coordinator holds no maxParallel slot, so it can
     // never keep its own sessions from starting (the old `maxParallel − 1` limit, 409 coordinator_slots, is gone).
-    if (coordinator && (body.flow || body.flowOverride || body.dependsOn?.length || (body.skill && body.skill.trim().toLowerCase() !== 'auto'))) {
-      throw new HttpError(400, 'a coordinator task takes no flow, flowOverride, skill or dependsOn');
+    // B-110 (D-181): `flow` / `flowOverride` of a coordinator is the flow of the sessions it creates (a part of a split that
+    // names its own flow keeps it). It is checked here like a session's flow, so a wrong name fails now, not in every session.
+    if (coordinator && (body.dependsOn?.length || (body.skill && body.skill.trim().toLowerCase() !== 'auto'))) {
+      throw new HttpError(400, 'a coordinator task takes no skill or dependsOn');
     }
     const wanted = body.skill?.trim();
     const skill = !wanted || wanted.toLowerCase() === 'auto' ? null : wanted;
@@ -333,7 +338,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const blocked = unavailableAgent(sel as Record<string, string | null>, coordinator ? ['implementer'] : undefined, chosenSkill);
     if (blocked) return reply.code(422).send(blocked);
     // B-108: so is the model of every roster agent the flow names (agents.yaml), which used to fail only mid-run.
-    const blockedAgent = flowChoice.agents && unavailableFlowAgent(flowChoice.agents, sel as Record<string, string | null>, chosenSkill);
+    // B-110: the sessions of an epic are created without agents of their own, so its flow is checked against Settings.
+    const blockedAgent = flowChoice.agents && unavailableFlowAgent(flowChoice.agents, (coordinator ? NO_TASK_AGENTS : sel) as Record<string, string | null>, chosenSkill);
     if (blockedAgent) return reply.code(422).send(blockedAgent);
     const warnings = await aidevWarnings(projects.get(body.projectId)!.path).catch(() => []);
     const taskInput = {

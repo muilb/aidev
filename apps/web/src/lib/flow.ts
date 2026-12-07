@@ -514,6 +514,14 @@ export function flowBody(draft: FlowDraft | undefined, choice: string): { flow?:
   return draft ? { flowOverride: clone(draft) } : flowPayload(choice);
 }
 
+/**
+ * B-110 (D-181): the kind and flow fields of `POST /api/tasks`. An epic (coordinator) sends the chosen flow too: it is
+ * the flow of the sessions the coordinator creates (it used to be dropped, so every session fell to Auto).
+ */
+export function kindAndFlowBody(asCoordinator: boolean, draft: FlowDraft | undefined, choice: string): { kind?: 'coordinator'; flow?: string; flowOverride?: FlowDraft } {
+  return { ...(asCoordinator ? { kind: 'coordinator' as const } : {}), ...flowBody(draft, choice) };
+}
+
 const q = JSON.stringify;
 /** The YAML text of a flow (JSON scalars and flow sequences are YAML). `POST /api/flows` `{yaml}` writes it verbatim. */
 export function flowToYaml(flow: FlowDraft): string {

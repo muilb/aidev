@@ -282,9 +282,14 @@ export function TaskDetailPage() {
           <span className="muted">Repo</span> {t.projectName}
         </span>
         {coordinator ? (
-          <span className="chip" data-testid="task-kind">
-            Coordinator (epic)
-          </span>
+          <>
+            <span className="chip" data-testid="task-kind">
+              Coordinator (epic)
+            </span>
+            <span title="A session of this epic runs this flow unless the coordinator named another one for it.">
+              <span className="muted">Flow of its sessions</span> <span data-testid="epic-session-flow">{t.flow ?? 'chosen per session'}</span>
+            </span>
+          </>
         ) : (
           <span>
             <span className="muted">Skill</span> {t.resolvedSkill ?? t.skill ?? (t.skill === null ? 'Auto' : 'none')}

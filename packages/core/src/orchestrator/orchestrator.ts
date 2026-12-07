@@ -875,7 +875,9 @@ export class Orchestrator {
                   projectId: coordinator.projectId,
                   description: part.description,
                   skill: part.skill ?? null,
-                  flow: part.flow ?? null,
+                  // B-110 (D-181): a part without a flow of its own runs the flow chosen for the epic (name or edited definition).
+                  flow: part.flow ?? coordinator.flow ?? null,
+                  flowDef: part.flow ? null : (coordinator.flowDef ?? null),
                   approvePlan: approvalsOf(part.key).plan,
                   approvePR: approvalsOf(part.key).pr,
                   parentTaskId: coordinator.id,

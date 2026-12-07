@@ -4,9 +4,10 @@
  * stream (from the last event id it has) when anything but task_finished is reported for this task.
  */
 /**
- * B-107: what the task stream does when its connection ends. `lastType` = type of the last event received.
- * The server closes the stream itself only after the task's last `task_finished` (D-76) → `complete`: stop and watch
- * for a resume. Anything else is a dropped connection → `retry` (EventSource reconnects on its own).
+ * B-107: what the task stream does when its connection ends without the server's `end` event (the server sends one when
+ * it closes a finished stream; this is the fallback for a server that does not). `lastType` = type of the last event
+ * received. A close right after `task_finished` (D-76) → `complete`: stop and watch for a resume. Anything else is a
+ * dropped connection → `retry` (EventSource reconnects on its own).
  *
  * A `task_finished` in the middle of the replay is not the end: a resumed task (B-019) has one per run, and a question
  * asked while it was ended (B-102) adds events after it. Closing on the first one cut the page off there on reload.

@@ -82,7 +82,14 @@ const ApprovalsBody = z.object({ approvePlan: z.boolean().optional(), approvePR:
 const AskBody = z.object({ question: z.string().trim().min(1).max(4000) });
 
 /** Events that make the task list worth refreshing (global stream). */
-const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created', 'approvals_changed']);
+// `agent_question` (B-107): a question to an ended session starts a turn; the page of that session reconnects its stream on it.
+const LIST_EVENTS = new Set(['task_created', 'task_state', 'task_finished', 'awaiting_approval', 'approval', 'pr_created', 'task_resumed', 'slots_changed', 'overlap_detected', 'deps_changed', 'task_paused', 'task_unpaused', 'cross_event_decided', 'proposal_decided', 'handoff_proposed', 'handoff_applied', 'proposals_created', 'approvals_changed', 'agent_question']);
+
+/**
+ * B-107: after which event an ended task has nothing more to send: its `task_finished`, or the end of a question asked
+ * while it was ended (B-102). The task stream ends there (`event: end`) when the task is in a terminal state.
+ */
+const STREAM_END_TYPES = new Set(['task_finished', 'agent_answer', 'agent_answer_failed']);
 
 /** Wire format shared by the SSE streams and the history endpoint. */
 interface WireEvent {
@@ -618,8 +625,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (e.taskId !== taskId || e.auditId <= last) return;
       last = e.auditId;
       sse.send({ id: e.auditId, data: liveToWire(e) });
-      // The stream is complete once the task is finished (the client does not reconnect after it).
-      if (e.type === 'task_finished') sse.close();
+      // The stream is complete once the task is finished, or once a question to an ended task is answered (B-107); the
+      // client then watches `/api/events` and reconnects when the task does something again.
+      if (e.type === 'task_finished' || (STREAM_END_TYPES.has(e.type) && isTerminalState(getTask(taskId).state))) sse.end();
     });
     sse.onClose(unsubscribe);
     const replay = audit.list({ taskId, afterId: last });
@@ -627,9 +635,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       last = e.id;
       sse.send({ id: e.id, data: { id: e.id, ts: e.ts, type: e.type, data: e.payload } satisfies WireEvent });
     }
-    // B-021: close only when the replay ends with task_finished and the task is still terminal; a resumed task
-    // has an earlier task_finished in its history but keeps streaming (its live task_finished closes below).
-    if (replay.at(-1)?.type === 'task_finished' && isTerminalState(getTask(taskId).state)) sse.close();
+    // B-021: end only when the replay ends with task_finished (B-107: or with the answer to a question asked after it)
+    // and the task is still terminal; a resumed task has an earlier task_finished in its history but keeps streaming
+    // (its live task_finished ends it above). A question being answered right now keeps it open until the answer.
+    if (STREAM_END_TYPES.has(replay.at(-1)?.type ?? '') && isTerminalState(getTask(taskId).state)) sse.end();
   });
 
   app.get('/api/events', async (req, reply) => {

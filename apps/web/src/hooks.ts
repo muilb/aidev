@@ -173,12 +173,21 @@ export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream 
       // task has one per run): only the server closing the stream right after one is (`streamEnd`).
       let lastType: string | undefined;
       source.onopen = () => setStatus('live');
+      const complete = () => {
+        if (es !== source) return;
+        source.close();
+        clearTimeout(timer);
+        flush();
+        setStatus('complete');
+        watchForResume();
+      };
+      // The server says so when it closes a finished stream (after task_finished, or after the answer to a question
+      // asked while the task was ended).
+      source.addEventListener('end', complete);
       source.onerror = () => {
         if (es !== source) return;
         if (streamEnd(lastType) === 'retry') return setStatus('retrying');
-        source.close();
-        setStatus('complete');
-        watchForResume();
+        complete();
       };
       source.onmessage = (m) => {
         let ev: WireEvent;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { inline } from '../Markdown';
+import { Markdown } from '../Markdown';
 import { reviseDraft, askCostNote, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
 
 /* B-102 (D-172, D-173): ask the agent a question while a session waits for a plan / PR approval, or after it ended FAILED / STOPPED. The agent answers in one
@@ -59,10 +59,17 @@ export function AskAgent({ taskId, proposalId, kind, lastTurnInput, onBusy, onCo
                 <p className="ask-q">
                   <span className="ask-who">you</span> {a.question}
                 </p>
-                <p className={`ask-a ask-${st.tone}`} data-testid="ask-answer" data-tone={st.tone}>
-                  <span className="ask-who">{askWho(kind)}</span>{' '}
-                  {st.tone === 'answer' ? inline(st.text) : st.text}
-                </p>
+                {st.tone === 'answer' ? (
+                  // B-107: an answer is Markdown like a plan (lists, code, tables).
+                  <div className="ask-a ask-answer" data-testid="ask-answer" data-tone={st.tone}>
+                    <span className="ask-who">{askWho(kind)}</span>
+                    <Markdown text={st.text} />
+                  </div>
+                ) : (
+                  <p className={`ask-a ask-${st.tone}`} data-testid="ask-answer" data-tone={st.tone}>
+                    <span className="ask-who">{askWho(kind)}</span> {st.text}
+                  </p>
+                )}
               </li>
             );
           })}

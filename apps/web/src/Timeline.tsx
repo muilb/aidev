@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
-import { inline } from './Markdown';
+import { inline, Markdown } from './Markdown';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
@@ -123,8 +123,9 @@ function AgentEntryView({ e, worktree }: { e: AgentEntry; worktree?: string }) {
   switch (e.kind) {
     case 'message':
       return (
+        // B-107: agents write Markdown (a plan, a summary of the round); shown as such, like the plan panels
         <div className="entry entry-message" data-testid="agent-message">
-          {relativeText(e.text, worktree)}
+          <Markdown text={relativeText(e.text, worktree)} />
         </div>
       );
     case 'tool_call':

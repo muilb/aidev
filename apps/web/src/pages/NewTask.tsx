@@ -8,7 +8,7 @@ import { skillDefaults, skillDefaultsText } from '../lib/skillYaml';
 import { BUDGET_HINT, budgetCapPlaceholder, parseBudgetCap } from '../lib/budget';
 import { fromParam, taskToFormValues } from '../lib/cloneTask';
 import { canSubmit, checkRole, choicePayload, describePreview, effortChoices, EMPTY_CHOICE, isModelBlock, modelsFor, previewAgent, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, withChoiceProvider, type AgentChoice, type EffectivePreview, type Role, type RoleCheck } from '../lib/models';
-import { draftFrom, flowChips, kindAndFlowBody, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
+import { draftFrom, flowChips, kindAndFlowBody, flowToYaml, flowWarnings, issuesOf, mapIssues, suggestedFlow, uncommittedWarnings, validateDraft, type FlowDraft, type FlowIssueWire, type FlowWire, type IssueMap } from '../lib/flow';
 import { agentSummary, flowAgentsView, flowAgentWarnings, MERGE_LABEL, type AgentStep, type RosterAgent } from '../lib/agents';
 import { FlowEditor } from './FlowEditor';
 import { CoordinatorOption } from '../CoordinatorOption';
@@ -255,10 +255,13 @@ export function NewTaskPage() {
   const flowsLoad = useLoad(() => api.flows(selected || undefined), [selected]);
   const flowList = flowsLoad.data?.flows ?? [];
   const rosterLoad = useLoad(() => api.agents(selected || undefined), [selected]);
-  const roster = rosterLoad.error ? [] : (rosterLoad.data ?? []);
+  const roster = rosterLoad.error ? [] : (rosterLoad.data?.agents ?? []);
   const flowWarn = flowWarnings(flowsLoad.data?.errors ?? []);
   const suggested = suggestedFlow(chosen, flowList);
   const shownFlow = flowList.find((f) => f.name === flowChoice);
+  // B-111 (D-182): a session runs on the last commit; say so when the picked flow or its agents are only in the working directory.
+  const flowSteps = draft ? draft.steps : (shownFlow?.steps ?? []);
+  const notCommitted = uncommittedWarnings(draft ? undefined : shownFlow, flowSteps.some((st) => !!st.agent || !!st.agents?.length), rosterLoad.error ? undefined : rosterLoad.data?.uncommitted);
   const allowNoReview = !!settings.data?.allowFlowsWithoutReview;
   // The client checks an edited flow with the server's rules; server issues (e.g. an unknown gate) join them until the next edit.
   const draftIssues = draft ? validateDraft(draft, { allowFlowsWithoutReview: allowNoReview }) : [];
@@ -464,6 +467,11 @@ export function NewTaskPage() {
                   <span className="skill-item-head">
                     <strong>{f.name}</strong>
                     {f.source !== 'builtin' && <span className="badge tone-idle">{f.source}</span>}
+                    {f.uncommitted === 'new' && (
+                      <span className="badge tone-wait" data-testid="task-flow-uncommitted">
+                        not committed
+                      </span>
+                    )}
                     {suggested === f.name && (
                       <span className="badge tone-wait" data-testid="task-flow-suggested">
                         suggested by skill
@@ -489,6 +497,13 @@ export function NewTaskPage() {
               <p className="hint" data-testid="flow-auto-note">
                 {suggested ? `The skill suggests the "${suggested}" flow; with Auto the Decider can still choose another.` : 'Steps are shown once you pick a flow.'}
               </p>
+            )}
+            {notCommitted.length > 0 && (
+              <div className="alert alert-wait" role="status" data-testid="flow-uncommitted">
+                {notCommitted.map((w) => (
+                  <div key={w}>{w}</div>
+                ))}
+              </div>
             )}
             {(draft || shownFlow) && <FlowAgents steps={draft ? draft.steps : shownFlow!.steps} roster={roster} error={rosterLoad.error} />}
             <RosterList roster={roster} />

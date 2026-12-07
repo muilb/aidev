@@ -284,6 +284,74 @@ describe('server (fake mode)', () => {
       writeFileSync(join(repo, '.aidev', 'flows', `${name}.yaml`), text);
     };
     const done = (id: string) => until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'PR_CREATED');
+    /** Commit everything in the repo (a session runs on the last commit, B-111). */
+    const commitAll = (message: string) => {
+      execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-q', '-m', message], { cwd: repo, stdio: 'ignore' });
+    };
+
+    it('B-111: a flow, its agents or a skill that is only in the working directory is refused at creation with "commit .aidev"; once committed it runs', async () => {
+      const projectId = await registerProject();
+      const mk = (extra: object) => post('/api/tasks', { projectId, description: 'x', ...extra });
+      const yaml = (name: string, agent?: string) =>
+        `name: ${name}\ndescription: project flow\nsteps:\n${OVERRIDE.steps.map((x) => `  - ${JSON.stringify(agent && x.kind === 'implement' ? { ...x, agent } : x)}`).join('\n')}\n`;
+      const listed = async (name: string) => ((await getJson(`/api/flows?projectId=${projectId}`)).flows as { name: string; source: string; uncommitted?: string }[]).find((f) => f.name === name);
+
+      // 1. The flow file itself is not committed: listed (so the form can show it) but flagged, and creation says what to do.
+      writeFlow('mine', yaml('mine'));
+      expect(await listed('mine')).toMatchObject({ source: 'project', uncommitted: 'new' });
+      expect(await listed('standard')).not.toHaveProperty('uncommitted');
+      const early = await mk({ flow: 'mine' });
+      expect(early.statusCode).toBe(400);
+      expect(early.json()).toEqual({ error: expect.stringMatching(/^flow "mine" is not committed yet: .*a session runs on the last commit\. Commit the \.aidev folder \(git add \.aidev, then git commit\) and create the session again\.$/), code: 'not_committed' });
+      // An epic is checked the same way: its sessions would all fail otherwise.
+      await app.inject({ method: 'PUT', url: '/api/settings', payload: { coordinatorEnabled: true }, headers: LOCAL });
+      expect((await mk({ kind: 'coordinator', flow: 'mine' })).json()).toMatchObject({ code: 'not_committed' });
+      expect((await getJson('/api/tasks')).tasks).toHaveLength(0);
+      // The edited definition itself (flowOverride) travels with the session: it needs no commit.
+      expect((await mk({ flowOverride: { ...OVERRIDE, name: 'mine' } })).statusCode).toBe(201);
+      commitAll('flow');
+      expect(await listed('mine')).not.toHaveProperty('uncommitted');
+      const ok = await mk({ flow: 'mine' });
+      expect(ok.statusCode).toBe(201);
+      await done(ok.json().task.id);
+
+      // 2. Edited after the commit: flagged `changed`, still accepted; the session runs the committed version.
+      writeFlow('mine', yaml('mine').replace('project flow', 'edited'));
+      expect(await listed('mine')).toMatchObject({ uncommitted: 'changed' });
+      expect((await mk({ flow: 'mine' })).statusCode).toBe(201);
+      // An edit that breaks the working copy is the existing error (nothing to do with commits).
+      writeFlow('mine', BROKEN);
+      expect((await mk({ flow: 'mine' })).json()).not.toHaveProperty('code');
+      writeFlow('mine', yaml('mine'));
+
+      // 3. The flow is committed but the agents.yaml it needs is not.
+      writeFlow('agentic', yaml('agentic', 'ghost'));
+      commitAll('agentic');
+      writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  ghost: { provider: claude, access: write }\n');
+      expect(await getJson(`/api/agents?projectId=${projectId}`)).toMatchObject({ uncommitted: 'new' });
+      const noAgents = await mk({ flow: 'agentic' });
+      expect(noAgents.statusCode).toBe(400);
+      expect(noAgents.json()).toMatchObject({ code: 'not_committed', error: expect.stringMatching(/agents that are not committed yet/) });
+      commitAll('agents');
+      expect(await getJson(`/api/agents?projectId=${projectId}`)).not.toHaveProperty('uncommitted');
+      const withAgents = await mk({ flow: 'agentic' });
+      expect(withAgents.statusCode).toBe(201);
+      await done(withAgents.json().task.id);
+
+      // 4. A project skill that is not committed (a global skill of that name would run instead, so that one is fine).
+      const skillDir = (name: string) => join(repo, '.aidev', 'skills', name);
+      for (const name of ['repo-only', 'fix-bug']) {
+        mkdirSync(skillDir(name), { recursive: true });
+        writeFileSync(join(skillDir(name), 'skill.yaml'), 'description: project skill\nimplementPrompt: i\nreviewCriteria: r\n');
+      }
+      const noSkill = await mk({ skill: 'repo-only' });
+      expect(noSkill.statusCode).toBe(400);
+      expect(noSkill.json()).toMatchObject({ code: 'not_committed', error: expect.stringMatching(/^skill "repo-only" is not committed yet/) });
+      expect((await mk({ skill: 'fix-bug' })).statusCode).toBe(201);
+      commitAll('skills');
+      expect((await mk({ skill: 'repo-only' })).statusCode).toBe(201);
+    });
 
     it('GET /api/flows lists built-in + project flows with step summaries, and the invalid files as errors', async () => {
       const projectId = await registerProject();
@@ -367,21 +435,31 @@ describe('server (fake mode)', () => {
       }
       mkdirSync(join(repo, '.aidev'), { recursive: true });
       writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  ghost: { provider: claude, access: write }\n');
+      // B-111 (D-182): the run reads the roster of the last commit, where ghost is not yet. This used to be accepted and the
+      // session then failed at its first step (config_error); now creation says that only a commit is missing.
+      const early = await mk({ flowOverride: withAgent('ghost') });
+      expect(early.statusCode).toBe(400);
+      expect(early.json()).toMatchObject({ code: 'not_committed', error: expect.stringMatching(/agents that are not committed yet.*Commit the \.aidev folder/), issues: [expect.objectContaining({ message: expect.stringMatching(/unknown agent "ghost"/) })] });
+      commitAll('agents');
       const now = await mk({ flowOverride: withAgent('ghost') });
       expect(now.statusCode).toBe(201);
-      // Creation reads the working directory (D-102); the run reads the roster committed in the worktree, where ghost is not.
-      const ran = await until(async () => {
-        const t = (await getJson(`/api/tasks/${now.json().task.id}`)).task;
-        return t.state === 'FAILED' ? t : undefined;
-      });
-      expect(ran).toMatchObject({ endReason: 'config_error', endDetail: expect.stringContaining('unknown agent "ghost"') });
+      await done(now.json().task.id);
+      expect((await getJson(`/api/tasks/${now.json().task.id}`)).task.endReason).not.toBe('config_error');
+      // An edit that is not committed does not count either way: the committed roster (with ghost) is the one that runs.
       writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  ghost: { provider: nope, access: write }\n');
+      expect((await mk({ flowOverride: withAgent('ghost') })).statusCode).toBe(201);
+      commitAll('broken agents');
       const broken = await mk({ flowOverride: withAgent('ghost') });
       expect(broken.statusCode).toBe(400);
+      expect(broken.json()).not.toHaveProperty('code');
       expect(broken.json().issues[0]).toMatchObject({ path: 'agents.ghost.provider' });
       // A broken agents.yaml only matters to a flow that names agents.
       expect((await mk({ flowOverride: OVERRIDE })).statusCode).toBe(201);
+      // Fixed in the working directory but not committed: the message says a commit is what is missing.
+      writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents:\n  ghost: { provider: claude, access: write }\n');
+      expect((await mk({ flowOverride: withAgent('ghost') })).json()).toMatchObject({ code: 'not_committed', error: expect.stringMatching(/committed version of \.aidev\/agents\.yaml is not valid/) });
       writeFileSync(join(repo, '.aidev', 'agents.yaml'), 'agents: {}\n');
+      commitAll('empty agents');
       // The built-in bugfix flow names tester/builder: accepted by name.
       expect((await mk({ flow: 'bugfix' })).statusCode).toBe(201);
     });
@@ -472,8 +550,9 @@ describe('server (fake mode)', () => {
       expect(keys((await getJson(`/api/tasks/${overId}/summary`)).steps)).toEqual(['implement', 'gates', 'review', 'pr']);
       expect(keys((await getJson(`/api/tasks/${overId}`)).task.steps)).toEqual(['implement', 'gates', 'review', 'pr']);
       expect(keys((await getJson('/api/tasks')).tasks.find((t: any) => t.id === overId).steps)).toEqual(['implement', 'gates', 'review', 'pr']);
-      // A named flow is loaded from the project (queued/working-directory copy).
+      // A named flow of the project: it must be committed (B-111), because the session reads the last commit.
       writeFlow('quickish', `name: quickish\ndescription: d\nsteps:\n${quickShape.steps.map((x) => `  - ${JSON.stringify(x)}`).join('\n')}\n`);
+      commitAll('quickish');
       const named = await post('/api/tasks', { projectId, description: 'x', flow: 'quickish' });
       expect(named.statusCode).toBe(201);
       expect(keys((await getJson(`/api/tasks/${named.json().task.id}/summary`)).steps)).toEqual(['implement', 'gates', 'review', 'pr']);
@@ -494,7 +573,10 @@ describe('server (fake mode)', () => {
     expect(merged.map((s) => [s.name, s.source, s.kind])).toEqual([['fix-bug', 'project', 'custom'], ['implement-feature', 'global', 'built-in'], ['repo-only', 'project', 'draft']]);
     expect(merged[0]!.description).toBe('project fix');
     expect((await app.inject({ method: 'GET', url: '/api/skills?projectId=nope' })).statusCode).toBe(404);
-    // an explicit project-only skill is accepted when creating a task
+    // an explicit project-only skill is accepted when creating a task, once it is committed (B-111: a session reads the last commit)
+    expect((await post('/api/tasks', { projectId, description: 'x', skill: 'repo-only' })).json()).toMatchObject({ code: 'not_committed' });
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-q', '-m', 'skills'], { cwd: repo, stdio: 'ignore' });
     expect((await post('/api/tasks', { projectId, description: 'x', skill: 'repo-only' })).statusCode).toBe(201);
   });
 

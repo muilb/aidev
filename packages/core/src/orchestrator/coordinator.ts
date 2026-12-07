@@ -88,6 +88,9 @@ export function childLine(t: Task, dependsOn: Task[], extra?: string): string {
   if (t.iteration > 0) parts.push(`round=${t.iteration}`);
   if (dependsOn.length) parts.push(`after=${dependsOn.map((d) => `#${d.seq}`).join(',')}`);
   if (extra) parts.push(extra);
+  // B-111: why a session failed (the harness's own one-line reason), so the coordinator can say what to fix instead of guessing.
+  const why = t.state === 'FAILED' && t.endDetail ? t.endDetail.replace(/\s+/g, ' ').trim().slice(0, 400) : '';
+  if (why) parts.push(`why=${JSON.stringify(why)}`);
   return `${parts.join(' ')} — ${title}`;
 }
 

@@ -7,7 +7,7 @@ export function CoordinatorOption({ enabled, checked, onChange }: { enabled: boo
       <span>
         Coordinator (epic)
         <small>
-          Describe an epic. The coordinator only reads the repository and proposes how to split it into sessions, with their order; nothing runs until you approve a proposal on the Live board. It ignores the skill and flow above.
+          Describe an epic. The coordinator only reads the repository and proposes how to split it into sessions, with their order; nothing runs until you approve a proposal on the Live board. The flow above is the flow of the sessions it creates; the skill above is not used.
         </small>
       </span>
     </label>

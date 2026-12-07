@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyEvent, emptyTimeline } from './timeline';
-import { addStep, changeKind, draftFrom, flowBody, flowChips, kindAndFlowBody, flowPayload, flowToYaml, flowWarnings, gatesFromText, gatesToText, issueStepIndex, issuesOf, mapIssues, moveStep, needsNoReviewSwitch, onFailOptions, patchStep, removeStep, suggestedFlow, validateDraft, withoutReview, type FlowDraft, type FlowStepWire, type FlowWire } from './flow';
+import { addStep, changeKind, draftFrom, flowBody, flowChips, kindAndFlowBody, flowPayload, flowToYaml, flowWarnings, gatesFromText, gatesToText, issueStepIndex, issuesOf, mapIssues, moveStep, needsNoReviewSwitch, onFailOptions, patchStep, removeStep, suggestedFlow, uncommittedWarnings, validateDraft, withoutReview, type FlowDraft, type FlowStepWire, type FlowWire } from './flow';
 
 const quick: FlowStepWire[] = [
   { id: 'implement', kind: 'implement' },
@@ -210,6 +210,20 @@ describe('validateDraft (D-123, same rules as the server)', () => {
 });
 
 describe('payloads', () => {
+  it('B-111: says when the picked flow or its agents.yaml is not in the last commit', () => {
+    const mine = { name: 'test-first', uncommitted: 'new' as const };
+    expect(uncommittedWarnings(mine, false)).toEqual(['Flow "test-first" is not committed yet. A session runs on the last commit, so it cannot use this flow: commit the .aidev folder first.']);
+    expect(uncommittedWarnings({ name: 'mine', uncommitted: 'changed' }, false)).toEqual(['Flow "mine" has changes that are not committed. A session runs the committed version.']);
+    // agents.yaml only matters to a flow that names agents
+    expect(uncommittedWarnings({ name: 'quick' }, false, 'new')).toEqual([]);
+    expect(uncommittedWarnings({ name: 'quick' }, true, 'new')).toEqual(['.aidev/agents.yaml is not committed yet. A session runs on the last commit, so the agents of this flow may be missing: commit the .aidev folder first.']);
+    expect(uncommittedWarnings(undefined, true, 'changed')).toEqual(['.aidev/agents.yaml has changes that are not committed. A session uses the committed version.']);
+    expect(uncommittedWarnings(mine, true, 'new')).toHaveLength(2);
+    // Auto, or everything committed: nothing
+    expect(uncommittedWarnings(undefined, false)).toEqual([]);
+    expect(uncommittedWarnings({ name: 'standard' }, true)).toEqual([]);
+  });
+
   it('B-110: an epic sends the chosen flow too (the flow of its sessions); Auto sends none', () => {
     expect(kindAndFlowBody(true, undefined, 'test-first')).toEqual({ kind: 'coordinator', flow: 'test-first' });
     expect(kindAndFlowBody(true, undefined, 'auto')).toEqual({ kind: 'coordinator' });

@@ -265,7 +265,7 @@ export interface TaskSummary {
   iterations: number;
   steps: { key: SummaryStepKey; status: SummaryStepStatus; iteration: number | null }[];
   tokens: {
-    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number }[];
+    byTurn: { role: 'implementer' | 'reviewer'; phase: string; iteration: number; inputTokens: number; outputTokens: number; contextTokens?: number }[];
     byRole: Record<'implementer' | 'reviewer', { inputTokens: number; outputTokens: number }>;
     total: { inputTokens: number; outputTokens: number };
   };

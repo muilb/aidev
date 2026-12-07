@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { reviseDraft, answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, askCostNote, lastTurnInput } from './ask';
+import { reviseDraft, answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, askCostNote, askCost } from './ask';
 
 describe('asking the agent at an approval (B-102)', () => {
   it('explains a refused or failed question by its code', () => {
@@ -84,24 +84,27 @@ describe('asking the agent at an approval (B-102)', () => {
 });
 
 describe('askCostNote (B-107)', () => {
-  it('says what a question costs, with the size of the last turn when known', () => {
-    expect(askCostNote('ended', 100_000)).toBe("Each question makes the agent read the whole session again: about 100k input tokens (the size of its last turn). They count in the session's tokens and its token budget.");
-    expect(askCostNote('plan', 8200)).toContain('about 8.2k input tokens');
+  it('says what a question costs: the size of the session when known, else an upper bound', () => {
+    expect(askCostNote('ended', { tokens: 100_000, upTo: false })).toBe("Each question makes the agent read the whole session again: about 100k input tokens (the size of the session after its last turn). They count in the session's tokens and its token budget.");
+    expect(askCostNote('plan', { tokens: 8200, upTo: false })).toContain('about 8.2k input tokens');
+    expect(askCostNote('ended', { tokens: 319_800, upTo: true })).toContain('up to 320k input tokens (what its last turn read in all)');
     expect(askCostNote('pr')).toContain('about as many input tokens as its last turn, often tens of thousands');
-    expect(askCostNote('ended', 0)).toContain('often tens of thousands');
+    expect(askCostNote('ended', { tokens: 0, upTo: false })).toContain('often tens of thousands');
   });
   it('no note for a coordinator: its turns start from a short summary', () => {
-    expect(askCostNote('proposal', 50_000)).toBeUndefined();
+    expect(askCostNote('proposal', { tokens: 50_000, upTo: false })).toBeUndefined();
   });
-  it('lastTurnInput: the last implementer turn that used input tokens', () => {
+  it('askCost: the last implementer turn that reported tokens; its conversation size when the provider gives it', () => {
     const byTurn = [
-      { role: 'implementer', inputTokens: 40_000 },
-      { role: 'implementer', inputTokens: 90_000 },
-      { role: 'reviewer', inputTokens: 30_000 },
+      { role: 'implementer', inputTokens: 40_000, contextTokens: 9000 },
+      { role: 'implementer', inputTokens: 319_800, contextTokens: 61_000 },
+      { role: 'reviewer', inputTokens: 30_000, contextTokens: 30_000 },
       { role: 'implementer', inputTokens: 0 },
     ];
-    expect(lastTurnInput({ tokens: { byTurn } })).toBe(90_000);
-    expect(lastTurnInput({ tokens: { byTurn: [] } })).toBeUndefined();
-    expect(lastTurnInput(undefined)).toBeUndefined();
+    expect(askCost({ tokens: { byTurn } })).toEqual({ tokens: 61_000, upTo: false });
+    // a provider (or an older session) without the conversation size: everything the turn read, as an upper bound
+    expect(askCost({ tokens: { byTurn: [{ role: 'implementer', inputTokens: 319_800 }] } })).toEqual({ tokens: 319_800, upTo: true });
+    expect(askCost({ tokens: { byTurn: [] } })).toBeUndefined();
+    expect(askCost(undefined)).toBeUndefined();
   });
 });

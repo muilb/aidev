@@ -112,7 +112,8 @@ describe('ClaudeProvider event mapping', () => {
       { type: 'tool_call', name: 'Bash', input: { command: 'npm test' } },
       { type: 'file_change', path: 'src/a.ts' },
       { type: 'message', text: 'Done.' },
-      { type: 'usage', inputTokens: 130, outputTokens: 50 },
+      // B-107: contextTokens = input of the last model call (m2)
+      { type: 'usage', inputTokens: 130, outputTokens: 50, contextTokens: 10 },
       { type: 'done', sessionId: 'sess-1', finalText: 'All done' },
     ]);
     expect(sdk.calls[0]!.prompt).toContain('Do it');
@@ -129,7 +130,7 @@ describe('ClaudeProvider event mapping', () => {
       yield fx.success('sess-r', 'ok', fx.modelUsage(50_000, 9_000, 200_000));
     };
     const events = await run({ sessionId: 'sess-r' });
-    expect(events).toContainEqual({ type: 'usage', inputTokens: 200, outputTokens: 20 });
+    expect(events).toContainEqual({ type: 'usage', inputTokens: 200, outputTokens: 20, contextTokens: 160 });
   });
 
   it('falls back to result.usage when no assistant usage was seen', async () => {

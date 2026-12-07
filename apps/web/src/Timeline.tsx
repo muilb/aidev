@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { inlineCode } from './components';
+import { inline } from './Markdown';
 import { parseDiff } from './lib/diff';
 import { agentName, errorHint, truncate, formatDuration, formatTime, outcomeLabel, plural, formatTokens, iterationTitle, reasonLabel, stateLabel, summarizeToolInput } from './lib/format';
 import { compactItems, GUARD_LABEL, findingSources, relativePath, relativeText, resumedTitle, reviewTitle, reviewerOverrideText, summarizeTurn } from './lib/timeline';
@@ -268,7 +269,8 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
           }
         >
           <div className="turn-summary" data-testid="turn-summary">
-            {(tools.length > 0 || sum.blockedCount > 0) && (
+            {/* B-107: the token count shows for a turn that used no tool too (a question answered from the session's context) */}
+            {(tools.length > 0 || sum.blockedCount > 0 || sum.usage.inputTokens > 0 || sum.usage.outputTokens > 0) && (
               <div className="turn-chips">
                 {tools.map(([name, count]) => (
                   <span key={name} className="chip" data-testid="turn-tool-chip" data-tool={name}>
@@ -281,7 +283,7 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
                   </span>
                 )}
                 {(sum.usage.inputTokens > 0 || sum.usage.outputTokens > 0) && (
-                  <span className="muted small">
+                  <span className="muted small" data-testid="turn-usage">
                     {formatTokens(sum.usage.inputTokens)} in · {formatTokens(sum.usage.outputTokens)} out
                   </span>
                 )}
@@ -303,7 +305,8 @@ function ItemView({ item, latestDiffId, reviewer, worktree, onInspect }: { item:
                   </div>
                 );
               const proposals = item.phase === 'coordinate' ? readableCoordinatorOutput(summaryText) : null;
-              if (!proposals) return <p className="turn-text small">{truncate(relativeText(summaryText.replace(/\s+/g, ' ').trim(), worktree), 280)}</p>;
+              // B-107: agents answer in Markdown; the one-paragraph preview shows its bold and code as such, not as `**` and backticks
+              if (!proposals) return <p className="turn-text small" data-testid="turn-text">{inline(truncate(relativeText(summaryText.replace(/\s+/g, ' ').trim(), worktree), 280))}</p>;
               if (proposals.length === 0) return <p className="turn-text small muted">No proposals this turn.</p>;
               return (
                 <ul className="turn-text small" data-testid="coordinator-turn-proposals">

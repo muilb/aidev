@@ -12,7 +12,7 @@ import { stepsFromFlowDef } from '../lib/swimlane';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { AskAgent } from '../board/AskAgent';
-import { askButtonLabel, canAskEnded, lastTurnInput } from '../lib/ask';
+import { askButtonLabel, askCost, canAskEnded, type AskCost } from '../lib/ask';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
 import { budgetBar, roleTokens } from '../lib/budget';
 import { buildStepper, totalTokens } from '../lib/stepper';
@@ -23,7 +23,7 @@ import { ResumePanel } from '../ResumePanel';
 import { ErrorCard, Timeline } from '../Timeline';
 
 /** B-102 (D-173): ask the agent about a session that ended FAILED / STOPPED, before deciding to resume or fork it. */
-function EndedAsk({ task, lastTurnInput, onAnswered }: { task: Task; lastTurnInput?: number; /** B-107: an answer came in: the tokens changed. */ onAnswered: () => void }) {
+function EndedAsk({ task, cost, onAnswered }: { task: Task; cost?: AskCost; /** B-107: an answer came in: the tokens changed. */ onAnswered: () => void }) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState(0);
   return (
@@ -34,12 +34,12 @@ function EndedAsk({ task, lastTurnInput, onAnswered }: { task: Task; lastTurnInp
         </button>
         <span className="muted small">Ask why it ended or what is left. The agent only reads; nothing changes until you resume.</span>
       </div>
-      {open && <AskAgent taskId={task.id} kind="ended" lastTurnInput={lastTurnInput} onBusy={(busy) => !busy && onAnswered()} onCount={setAsked} />}
+      {open && <AskAgent taskId={task.id} kind="ended" cost={cost} onBusy={(busy) => !busy && onAnswered()} onCount={setAsked} />}
     </div>
   );
 }
 
-function Approvals({ task, onDone, lastTurnInput, onAnswered }: { task: Task; onDone: () => void; lastTurnInput?: number; /** B-107: an answer came in: the tokens changed. */ onAnswered: () => void }) {
+function Approvals({ task, onDone, cost, onAnswered }: { task: Task; onDone: () => void; cost?: AskCost; /** B-107: an answer came in: the tokens changed. */ onAnswered: () => void }) {
   const [rejecting, setRejecting] = useState(false);
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string>();
@@ -142,7 +142,7 @@ function Approvals({ task, onDone, lastTurnInput, onAnswered }: { task: Task; on
           {asking ? 'Hide questions' : askButtonLabel(asked)}
         </button>
       </div>
-      {asking && <AskAgent taskId={task.id} kind={kind} lastTurnInput={lastTurnInput} onBusy={(busy) => { setAnswering(busy); if (!busy) onAnswered(); }} onCount={setAsked} onLast={setLastQuestion} />}
+      {asking && <AskAgent taskId={task.id} kind={kind} cost={cost} onBusy={(busy) => { setAnswering(busy); if (!busy) onAnswered(); }} onCount={setAsked} onLast={setLastQuestion} />}
       {!isPlan && <p className="hint">Rejecting stops the session and keeps the branch and worktree.</p>}
     </div>
   );
@@ -369,7 +369,7 @@ export function TaskDetailPage() {
           {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />}
         </div>
       )}
-      {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} lastTurnInput={lastTurnInput(summary.data)} onAnswered={summary.reload} />}
+      {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} cost={askCost(summary.data)} onAnswered={summary.reload} />}
       {model.warnings.length > 0 && (
         <div className="alert alert-wait" data-testid="task-warnings">
           {model.warnings.map((w, i) => (
@@ -385,7 +385,7 @@ export function TaskDetailPage() {
       )}
       {t.queued && <div className="alert alert-wait">{queuedNote(t)}</div>}
 
-      {coordinator ? <CoordinatorSessionPanel c={boardCoord} task={t} sessions={t.children ?? []} onDecided={() => { reloadBoard(); task.reload(); }} /> : <Approvals task={t} onDone={task.reload} lastTurnInput={lastTurnInput(summary.data)} onAnswered={summary.reload} />}
+      {coordinator ? <CoordinatorSessionPanel c={boardCoord} task={t} sessions={t.children ?? []} onDecided={() => { reloadBoard(); task.reload(); }} /> : <Approvals task={t} onDone={task.reload} cost={askCost(summary.data)} onAnswered={summary.reload} />}
 
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />

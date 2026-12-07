@@ -386,7 +386,7 @@ export class ClaudeProvider implements AgentProvider {
  * so the per-message usage of this run's assistant messages is summed; without any, the result's
  * `usage` (main loop of this query) is used. Cache tokens count as input.
  */
-function runUsage(msg: Extract<SDKMessage, { type: 'result' }>, st: RunState): { inputTokens: number; outputTokens: number } {
+function runUsage(msg: Extract<SDKMessage, { type: 'result' }>, st: RunState): { inputTokens: number; outputTokens: number; contextTokens?: number } {
   if (st.usage.size > 0) {
     let inputTokens = 0;
     let outputTokens = 0;
@@ -394,7 +394,9 @@ function runUsage(msg: Extract<SDKMessage, { type: 'result' }>, st: RunState): {
       inputTokens += u.input;
       outputTokens += u.output;
     }
-    return { inputTokens, outputTokens };
+    // B-107: the last model call read the whole conversation as it stands now (a Map keeps insertion order).
+    const contextTokens = [...st.usage.values()].at(-1)!.input;
+    return { inputTokens, outputTokens, ...(contextTokens > 0 ? { contextTokens } : {}) };
   }
   const u = msg.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } | undefined;
   return {

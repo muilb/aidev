@@ -106,6 +106,8 @@ export const api = {
     /** B-064b: `coordinator` = an epic (409 `coordinator_disabled`). */
     kind?: 'session' | 'coordinator';
   }) => post<{ task: Task; warnings: string[] }>('/api/tasks', body),
+  /** B-115: run a failed or stopped session again from the start (a new session takes its place). */
+  rerun: (id: string) => post<{ task: Task }>(`/api/tasks/${id}/rerun`, {}).then((r) => r.task),
   fork: (id: string, body: { at: 'last_commit' | 'base'; description?: string }) => post<{ task: Task }>(`/api/tasks/${id}/fork`, body).then((r) => r.task),
   approvePlan: (id: string) => post(`/api/tasks/${id}/plan/approve`),
   /** B-102: ask the agent a question at an approval; resolves with the answer and the whole thread. */

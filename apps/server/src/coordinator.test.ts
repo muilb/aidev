@@ -102,10 +102,67 @@ describe('coordinator tasks (B-064)', () => {
     expect((await post(`/api/tasks/${child!.id}/stop`)).statusCode).toBe(200);
     await until(() => ctx.audit.list({ taskId: id }).filter((e) => e.type === 'agent_prompt').length >= 2);
     const prompt = (ctx.audit.list({ taskId: id }).filter((e) => e.type === 'agent_prompt')[1]!.payload as { prompt: string }).prompt;
-    expect(prompt).toMatch(/steps=plan:\w+/);
+    // B-114: the fixed six stages are called `progress` (not the flow's steps), the line names the session's flow, and the
+    // prompt says how to read both.
+    expect(prompt).toMatch(/ flow=\S+ .*progress=plan:\w+/);
+    expect(prompt).not.toMatch(/steps=/);
+    expect(prompt).toContain('Do not report a wrong flow because of "progress"');
     await until(() => ctx.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL');
     expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(200);
     await until(() => ctx.tasks.get(id)!.state === 'STOPPED');
+    for (const k of ctx.orchestrator.children(id)) ctx.orchestrator.stop(k.id);
+    await ctx.orchestrator.whenIdle();
+  });
+
+  it('B-115: a stopped session of an epic is run again from the start; the new session takes its place', async () => {
+    await put('/api/settings', { coordinatorEnabled: true, coordinatorMaxTurns: 3 });
+    const id = (await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true })).json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}/proposals`)).proposals.length === 2);
+    const { proposals } = await getJson(`/api/tasks/${id}/proposals`);
+    expect((await post(`/api/proposals/${proposals[1].id}/approve`)).statusCode).toBe(200);
+    const [child] = ctx.orchestrator.children(id);
+    await until(() => ctx.tasks.get(child!.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    // a running session cannot be run again; the view says so
+    const running = await post(`/api/tasks/${child!.id}/rerun`);
+    expect([running.statusCode, running.json().code]).toEqual([409, 'not_ended']);
+    expect((await getJson(`/api/tasks/${child!.id}`)).task).toMatchObject({ rerunBlocker: 'not_ended', replacedBy: null, rerunOfSeq: null });
+    expect((await post(`/api/tasks/${child!.id}/stop`)).statusCode).toBe(200);
+    await until(() => ctx.tasks.get(child!.id)!.state === 'STOPPED');
+    expect((await getJson(`/api/tasks/${child!.id}`)).task.rerunBlocker).toBeNull();
+
+    const r = await post(`/api/tasks/${child!.id}/rerun`);
+    expect(r.statusCode).toBe(201);
+    const again = r.json().task;
+    expect(again).toMatchObject({ rerunOf: child!.id, rerunOfSeq: child!.seq, parentTaskId: id, description: child!.description, approvePlan: child!.approvePlan, kind: 'session', replacedBy: null });
+    expect(again.id).not.toBe(child!.id);
+    // the old session is not touched; it names the session that replaced it and cannot be run again a second time
+    const old = (await getJson(`/api/tasks/${child!.id}`)).task;
+    expect(old).toMatchObject({ state: 'STOPPED', replacedBy: { id: again.id, seq: again.seq }, rerunBlocker: 'already_rerun' });
+    const twice = await post(`/api/tasks/${child!.id}/rerun`);
+    expect([twice.statusCode, twice.json().code]).toEqual([409, 'already_rerun']);
+    expect((await post('/api/tasks/nope/rerun')).statusCode).toBe(404);
+    // the epic lists both; the old one is marked, so the board does not count it
+    const epic = (await getJson(`/api/tasks/${id}`)).task;
+    expect(epic.children.map((c: { id: string; replacedBy?: number }) => [c.id, c.replacedBy ?? null])).toEqual([
+      [child!.id, again.seq],
+      [again.id, null],
+    ]);
+    const board = await getJson(`/api/board?projectId=${projectId}`);
+    const onBoard = board.coordinators.find((c: { taskId: string }) => c.taskId === id).children;
+    expect(onBoard.map((c: { taskId: string; replacedBy?: number }) => [c.taskId, c.replacedBy ?? null])).toEqual([
+      [child!.id, again.seq],
+      [again.id, null],
+    ]);
+    // the new session runs like any session of the epic
+    await until(() => ctx.tasks.get(again.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    const types = ctx.audit.list({ taskId: child!.id }).map((e) => e.type);
+    expect(types).toContain('task_rerun');
+    expect(ctx.audit.list({ taskId: again.id }).map((e) => e.type)).toContain('task_rerun_of');
+    // an epic itself is not run again
+    expect((await post(`/api/tasks/${id}/stop`)).statusCode).toBe(200);
+    await until(() => ctx.tasks.get(id)!.state === 'STOPPED');
+    const epicAgain = await post(`/api/tasks/${id}/rerun`);
+    expect([epicAgain.statusCode, epicAgain.json().code]).toEqual([409, 'coordinator']);
     for (const k of ctx.orchestrator.children(id)) ctx.orchestrator.stop(k.id);
     await ctx.orchestrator.whenIdle();
   });

@@ -151,6 +151,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN agent_sessions TEXT;
   `,
+  // 14: run again (B-115): the session this one replaces (it was started with "Run again from the start" on that one).
+  `
+  ALTER TABLE tasks ADD COLUMN rerun_of TEXT;
+  CREATE INDEX tasks_rerun_of ON tasks(rerun_of);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

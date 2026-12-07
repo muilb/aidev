@@ -1,4 +1,4 @@
-import { effectiveBudgetCap, epicSessionFlow, loadFlow, resumedRunMaxIterations, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
+import { effectiveBudgetCap, epicSessionFlow, loadFlow, resumedRunMaxIterations, loadGatesConfig, parseFlow, parseGatesConfig, type Orchestrator, type Project, type RerunBlocker, type ResumeBlocker, type Skill, type Task, type TaskDepRef, type TaskState, type WaitingOn } from '@aidev/core';
 
 import { committedGatesConfig } from './projects.js';
 import { flowStepKeys, guessLastActive, stepsFor, type StepKey, type SummaryStep } from './summary.js';
@@ -93,9 +93,15 @@ export interface TaskView extends Task {
   waitingOn: WaitingOn[];
   /** B-058: running but held at a step boundary until `waitingOn` is empty. */
   paused: boolean;
+  /** B-115: `#seq` of the ended session this one was started for with "Run again from the start" (`rerunOf` is its id); null otherwise. */
+  rerunOfSeq: number | null;
+  /** B-115: the session the user started to run this one again; null = none. */
+  replacedBy: { id: string; seq: number } | null;
+  /** B-115: why this session cannot be run again from the start (a RerunBlocker code); null = it can. */
+  rerunBlocker: RerunBlocker | null;
   /** B-063: the tasks a coordinator created (its `split` approvals); empty for other tasks. */
   /** B-107: `approvePlan` / `approvePR` of each one, so the epic's approvals can still be changed after the coordinator ended. */
-  children: { id: string; seq: number; state: TaskState; approvePlan: boolean; approvePR: boolean }[];
+  children: { id: string; seq: number; state: TaskState; approvePlan: boolean; approvePR: boolean; /** B-115: `#seq` of the session that replaced it */ replacedBy?: number }[];
 }
 
 /**
@@ -116,7 +122,7 @@ export async function taskStepKeys(task: Task, project: Project | undefined, env
   }
 }
 
-export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined; skillOf?: (task: Task, project: Project | undefined) => Promise<Skill | undefined>; lastResumed?: (taskId: string) => { to: string; iteration: number } | undefined }): Promise<TaskView> {
+export async function toTaskView(task: Task, project: Project | undefined, orch: Orchestrator, defaultMax: number, agentCtx: { settings: SettingsStore; env: NodeJS.ProcessEnv; seqOf?: (id: string) => number | undefined; skillOf?: (task: Task, project: Project | undefined) => Promise<Skill | undefined>; /** B-115 */ replacedBy?: (taskId: string) => { id: string; seq: number } | undefined; lastResumed?: (taskId: string) => { to: string; iteration: number } | undefined }): Promise<TaskView> {
   const skill = await agentCtx.skillOf?.(task, project).catch(() => undefined);
   // B-025: several tasks can wait for an approval at the same time.
   const p = orch.pendingApprovals().find((a) => a.taskId === task.id);
@@ -154,6 +160,12 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     dependsOn: orch.dependencies(task.id),
     waitingOn: orch.waitingOn(task.id),
     paused: orch.pausedTaskIds().includes(task.id),
-    children: orch.children(task.id).map((c) => ({ id: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR })),
+    rerunOfSeq: (task.rerunOf && agentCtx.seqOf?.(task.rerunOf)) || null,
+    replacedBy: agentCtx.replacedBy?.(task.id) ?? null,
+    rerunBlocker: orch.rerunCheck(task.id),
+    children: orch.children(task.id).map((c) => {
+      const by = agentCtx.replacedBy?.(c.id);
+      return { id: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR, ...(by ? { replacedBy: by.seq } : {}) };
+    }),
   };
 }

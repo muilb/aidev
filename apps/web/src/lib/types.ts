@@ -61,6 +61,15 @@ export interface Task {
   forkedFromSeq: number | null;
   forkPoint: string | null;
   baseRef: string | null;
+  /** B-115: the ended session this one was started for with "Run again from the start" (id, `#seq`); null / absent = none. */
+  rerunOf?: string | null;
+  rerunOfSeq?: number | null;
+  /** B-115: the session the user started to run this one again. */
+  replacedBy?: { id: string; seq: number } | null;
+  /** B-115: why this session cannot be run again from the start (code); null = it can; absent = an older server. */
+  rerunBlocker?: string | null;
+  /** B-063: the coordinator (epic) this session belongs to. */
+  parentTaskId?: string | null;
   /** B-058: tasks this one depends on (`after` = start after their PR; `stack` = based on their commits). */
   dependsOn?: { dependsOn: string; kind: 'after' | 'stack' }[];
   /** B-058: dependencies that have not reached PR_CREATED yet: why a queued task has not started or a running one is paused. */

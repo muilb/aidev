@@ -414,3 +414,14 @@ describe('flow step of a turn (B-113)', () => {
     expect(late[0]).toMatchObject({ kind: 'agent', step: 'test' });
   });
 });
+
+describe('run again from the start (B-115)', () => {
+  it('the old session gets one line naming the new session; the new session says which one it runs again and who now waits for it', () => {
+    n = 0;
+    const items = (events: ReturnType<typeof ev>[]) => applyEvents(emptyTimeline, events).sections.flatMap((x) => x.items);
+    expect(items([ev('task_rerun', { by: 't9', bySeq: 81 })])[0]).toMatchObject({ kind: 'info', title: 'Run again from the start as session #81' });
+    expect(items([ev('task_rerun_of', { of: 't1', ofSeq: 76, moved: [{ taskId: 'a', seq: 77 }, { taskId: 'b', seq: 78 }] })])[0]).toMatchObject({ kind: 'info', title: 'Started to run session #76 again from the start', detail: '#77, #78 now wait for this session' });
+    expect(items([ev('task_rerun_of', { of: 't1', ofSeq: 76, moved: [{ taskId: 'a', seq: 77 }] })])[0]).toMatchObject({ detail: '#77 now waits for this session' });
+    expect(items([ev('task_rerun_of', { of: 't1', ofSeq: 76, moved: [] })])[0]).not.toHaveProperty('detail');
+  });
+});

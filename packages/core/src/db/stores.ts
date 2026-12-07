@@ -58,6 +58,8 @@ export interface Task {
   parentTaskId: string | null;
   /** `coordinator` = a task that only proposes work (B-063/B-064); `session` = everything else. */
   kind: TaskKind;
+  /** B-115: id of the ended session this one was started for with "Run again from the start"; null for every other task. */
+  rerunOf: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -88,6 +90,8 @@ export interface NewTaskInput {
   parentTaskId?: string | null;
   /** B-063: default `session`. */
   kind?: TaskKind;
+  /** B-115: the ended session this one replaces. */
+  rerunOf?: string | null;
 }
 
 export type TaskPatch = Partial<
@@ -152,6 +156,7 @@ interface TaskRow {
   flow_def: string | null;
   parent_task_id: string | null;
   kind: string;
+  rerun_of: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -191,6 +196,7 @@ function toTask(r: TaskRow): Task {
     flowDef: r.flow_def,
     parentTaskId: r.parent_task_id,
     kind: r.kind as TaskKind,
+    rerunOf: r.rerun_of,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -203,7 +209,7 @@ function toTask(r: TaskRow): Task {
 const TASK_COLUMNS = `id, seq, project_id, description, skill, resolved_skill, approve_plan, approve_pr, max_iterations, budget_cap,
   state, iteration, end_reason, end_detail, plan, branch, worktree_path, pr_url, pr_kind,
   implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-  implementer_session_id, base_ref, forked_from, fork_point, flow, flow_def, parent_task_id, kind, created_at, updated_at`;
+  implementer_session_id, base_ref, forked_from, fork_point, flow, flow_def, parent_task_id, kind, rerun_of, created_at, updated_at`;
 
 const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
   state: 'state',
@@ -276,8 +282,8 @@ export class TaskStore {
       .prepare(
         `INSERT INTO tasks (id, seq, project_id, description, skill, approve_plan, approve_pr, max_iterations, budget_cap,
            implementer_provider, implementer_model, implementer_effort, reviewer_provider, reviewer_model, reviewer_effort,
-           forked_from, fork_point, flow, flow_def, parent_task_id, kind, state, iteration, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
+           forked_from, fork_point, flow, flow_def, parent_task_id, kind, rerun_of, state, iteration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', 0, ?, ?)`,
       )
       .run(
         id,
@@ -301,6 +307,7 @@ export class TaskStore {
         input.flowDef ?? null,
         input.parentTaskId ?? null,
         input.kind ?? 'session',
+        input.rerunOf ?? null,
         now,
         now,
       );
@@ -312,7 +319,7 @@ export class TaskStore {
     return r && toTask(r);
   }
 
-  list(filter: { projectId?: string; states?: TaskState[]; parentTaskId?: string } = {}): Task[] {
+  list(filter: { projectId?: string; states?: TaskState[]; parentTaskId?: string; /** B-115: the sessions started to replace this one */ rerunOf?: string } = {}): Task[] {
     const where: string[] = [];
     const params: unknown[] = [];
     if (filter.projectId) {
@@ -322,6 +329,10 @@ export class TaskStore {
     if (filter.parentTaskId) {
       where.push('parent_task_id = ?');
       params.push(filter.parentTaskId);
+    }
+    if (filter.rerunOf) {
+      where.push('rerun_of = ?');
+      params.push(filter.rerunOf);
     }
     if (filter.states?.length) {
       where.push(`state IN (${filter.states.map(() => '?').join(', ')})`);

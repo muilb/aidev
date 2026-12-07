@@ -45,6 +45,8 @@ export interface BoardFinished {
   flow: string;
   prUrl: string | null;
   endedAt: string;
+  /** B-115: `#seq` of the session the user started to run this one again; it no longer counts for its epic. */
+  replacedBy?: number;
   epic?: BoardSession['epic'];
 }
 
@@ -306,6 +308,8 @@ export interface BoardCoordinatorChild {
   /** B-106 (absent from an older server): what this session asks the user to approve. */
   approvePlan?: boolean;
   approvePR?: boolean;
+  /** B-115: `#seq` of the session the user started to run this one again; such a session no longer counts for the epic. */
+  replacedBy?: number;
   waitingOn: { taskId: string; seq: number; state: string; kind: 'after' | 'stack' | string }[];
 }
 
@@ -379,7 +383,9 @@ export function isChildRunning(state: string): boolean {
 }
 
 /** Done / running / waiting / ended counts of a coordinator's child sessions. */
-export function childCounts(children: readonly Pick<BoardCoordinatorChild, 'state'>[]): ChildCounts {
+export function childCounts(all: readonly Pick<BoardCoordinatorChild, 'state' | 'replacedBy'>[]): ChildCounts {
+  // B-115: a session that was run again is history; the session that replaced it is the one that counts.
+  const children = all.filter((k) => !k.replacedBy);
   const c: ChildCounts = { done: 0, running: 0, waiting: 0, ended: 0, total: children.length };
   for (const k of children) {
     if (k.state === 'PR_CREATED') c.done++;
@@ -481,8 +487,10 @@ export type StatusTone = 'ok' | 'run' | 'wait' | 'bad' | 'idle';
  * "PR created", "failed", "stopped", "needs you", "waiting for #3, #5" (not started, held by a dependency), "queued"
  * (not started, waits for a slot), else "running".
  */
-export function childStatus(k: Pick<BoardCoordinatorChild, 'state' | 'waitingOn'>): { text: string; tone: StatusTone } {
+export function childStatus(k: Pick<BoardCoordinatorChild, 'state' | 'waitingOn' | 'replacedBy'>): { text: string; tone: StatusTone } {
   if (k.state === 'PR_CREATED') return { text: 'PR created', tone: 'ok' };
+  // B-115: the failure is history once the session was run again.
+  if (k.replacedBy) return { text: `${k.state === 'FAILED' ? 'failed' : 'stopped'} · run again as #${k.replacedBy}`, tone: 'idle' };
   if (k.state === 'FAILED') return { text: 'failed', tone: 'bad' };
   if (k.state === 'STOPPED') return { text: 'stopped', tone: 'idle' };
   if (k.state === 'AWAITING_PLAN_APPROVAL' || k.state === 'AWAITING_PR_APPROVAL') return { text: 'needs you', tone: 'wait' };
@@ -527,10 +535,18 @@ export function epicSessionRows(c: Pick<BoardCoordinator, 'children'> & { split?
   const rows: EpicSessionRow[] = [...c.children]
     .sort((a, b) => a.seq - b.seq)
     .map((k) => {
-      const i = parts.findIndex((p) => p.taskId === k.taskId);
+      // B-115: a session that runs another one again carries the name of that one's split part.
+      let src = k;
+      for (let hop = 0; hop < 20 && !parts.some((p) => p.taskId === src.taskId); hop++) {
+        const replaced = c.children.find((o) => o.replacedBy === src.seq);
+        if (!replaced) break;
+        src = replaced;
+      }
+      const i = src === k ? parts.findIndex((p) => p.taskId === k.taskId) : -1;
+      const named = src === k ? i : parts.findIndex((p) => p.taskId === src.taskId);
       if (i >= 0) used.add(i);
       const st = childStatus(k);
-      return { key: k.taskId, taskId: k.taskId, seq: k.seq, name: i >= 0 ? parts[i]!.key : '', status: st.text, tone: st.tone, state: k.state, dep: depNote(st.text, (i >= 0 ? notes[i] : '') || childDepLabel(k)) };
+      return { key: k.taskId, taskId: k.taskId, seq: k.seq, name: named >= 0 ? parts[named]!.key : '', status: st.text, tone: st.tone, state: k.state, dep: depNote(st.text, (i >= 0 ? notes[i] : '') || childDepLabel(k)) };
     });
   parts.forEach((p, i) => {
     if (!used.has(i)) rows.push({ key: `part:${p.proposalId ?? ''}:${p.key}`, taskId: null, seq: p.seq, name: p.key, status: 'no session', tone: 'idle', state: '', dep: notes[i]! });

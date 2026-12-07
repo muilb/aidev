@@ -74,6 +74,13 @@ export type OrchestratorEventBody =
     }
   /** A task was created by forking another (B-023): `from` = source task id, `sha` = the commit its worktree starts from. */
   | { type: 'task_forked'; taskId: string; from: string; fromSeq: number | null; sha: string }
+  /**
+   * B-115: the user ran an ended session again from the start. `task_rerun` is recorded on the old session (`by` = the new
+   * one), `task_rerun_of` on the new one (`of` = the old one; `moved` = sessions that waited for the old one and now wait for
+   * the new one).
+   */
+  | { type: 'task_rerun'; taskId: string; by: string; bySeq: number }
+  | { type: 'task_rerun_of'; taskId: string; of: string; ofSeq: number; moved: { taskId: string; seq: number }[] }
   | { type: 'workspace_created'; taskId: string; branch: string; cwd: string; baseRef: string; baseBranch?: string }
   | { type: 'skill_selected'; taskId: string; skill: string | null; auto: boolean; choice?: SkillChoice }
   /** B-054: the Decider chose the flow (only recorded when it was really asked, or chose something other than `standard`). */

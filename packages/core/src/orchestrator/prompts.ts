@@ -150,6 +150,15 @@ export const COORDINATE_JSON_SCHEMA =
  * B-064: one coordinator turn. `children` / `proposals` are short summaries (never transcripts), one line each.
  * The coordinator only reads; everything it suggests waits for the user.
  */
+/**
+ * B-114: how to read a session line. `progress` is the same six stages for every flow; a coordinator that took it for the
+ * flow's step list reported "the sessions do not run the chosen flow".
+ */
+const SESSION_LINE_LEGEND =
+  'How to read a line: "flow" is the flow the session runs. "progress" is a fixed summary of six stages (plan, approval, implement, gates, review, pr), the same for every flow. ' +
+  'It is not the list of the steps of the flow: a step of the flow that is not named there (a test step, a docs step) still runs. Do not report a wrong flow because of "progress". ' +
+  '"replaced_by=#N": the user ran that session again from the start as session #N; the old one is history, judge the work by session #N.';
+
 export function coordinatePrompt(input: {
   epic: string;
   turn: number;
@@ -171,7 +180,7 @@ export function coordinatePrompt(input: {
       ? [`## Flow of the sessions\nThe user chose the flow "${input.sessionFlow}" for the sessions of this epic: every part of a split runs it. Leave "flow" out of the parts; name another flow for a part only when that part clearly cannot be done with this one.`]
       : []),
     `## Turn\n${input.turn} of at most ${input.maxTurns}.`,
-    `## Sessions of this epic\n${input.children.length ? input.children.join('\n') : '(none yet: propose a split of the epic)'}`,
+    `## Sessions of this epic\n${input.children.length ? `${SESSION_LINE_LEGEND}\n${input.children.join('\n')}` : '(none yet: propose a split of the epic)'}`,
     `## Proposals so far\n${input.proposals.length ? input.proposals.join('\n') : '(none)'}`,
     ...(input.revisions?.length
       ? [`## Changes the user asked for\nThe user sent these proposals back (they are now rejected) and asked you to propose them again with the change described. Make the new proposal(s) in this reply; keep what the user did not ask to change.\n${input.revisions.join('\n')}`]

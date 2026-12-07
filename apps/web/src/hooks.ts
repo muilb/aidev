@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { api } from './lib/api';
 import { isBoardEvent } from './lib/board';
-import { shouldReconnectStream } from './lib/streamReconnect';
+import { shouldReconnectStream, streamEnd } from './lib/streamReconnect';
 import { applyEvents, emptyTimeline, type TimelineModel } from './lib/timeline';
 import type { WireEvent } from './lib/types';
 
@@ -169,10 +169,16 @@ export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream 
       es?.close();
       const source = new EventSource(`/api/tasks/${taskId}/events${lastId > 0 ? `?since=${lastId}` : ''}`);
       es = source;
-      let finished = false;
+      // B-107: the type of the last event received. A replayed `task_finished` is not the end of the stream (a resumed
+      // task has one per run): only the server closing the stream right after one is (`streamEnd`).
+      let lastType: string | undefined;
       source.onopen = () => setStatus('live');
       source.onerror = () => {
-        if (!finished) setStatus('retrying');
+        if (es !== source) return;
+        if (streamEnd(lastType) === 'retry') return setStatus('retrying');
+        source.close();
+        setStatus('complete');
+        watchForResume();
       };
       source.onmessage = (m) => {
         let ev: WireEvent;
@@ -185,12 +191,7 @@ export function useTaskStream(taskId: string, onEvent?: () => void): TaskStream 
         lastId = ev.id;
         buf.push(ev);
         timer ??= setTimeout(flush, 40);
-        if (ev.type === 'task_finished') {
-          finished = true;
-          source.close();
-          setStatus('complete');
-          watchForResume();
-        }
+        lastType = ev.type;
       };
     };
     connect();

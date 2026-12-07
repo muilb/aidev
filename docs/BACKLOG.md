@@ -145,6 +145,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-104 | Live board đợt 2: hàng chờ "Needs you" trên bảng, session đã xong ở lại bảng, tóm tắt epic và chọn epic để hiển thị | M10 | M | B-103 | done |
 | B-105 | Live board đợt 3: cột Harness, sơ đồ luồng chuyển sang trang Harness, phím tắt trên bảng | M10 | M | B-104 | done |
 | B-106 | Duyệt plan / PR theo từng session của epic: chọn khi duyệt split, đổi được sau khi tạo (một session hoặc cả epic) | M10 | M | B-063, B-104 | done |
+| B-107 | Sửa sau lần test thật B-102 / B-106: coordinator chỉ chạy lượt khi session con kết thúc, tải lại trang session đã resume, tổng token, Approvals của epic sau khi coordinator kết thúc, lọc Audit theo loại, plan hiển thị Markdown, ghi chú chi phí khi hỏi agent | M10 | M | B-102, B-106 | done |
 
 ## 4. Chi tiết từng item
 
@@ -883,7 +884,7 @@ Vấn đề người dùng báo: bật "duyệt plan" và "duyệt PR" khi tạo
 - **Form tạo epic:** khi tick "Coordinator (epic)", nhóm Approvals đổi tên thành "Approvals of the sessions of this epic", có một đoạn giải thích (coordinator luôn chờ bạn duyệt đề xuất; hai ô này là mức khởi đầu của các session, chỉnh được khi duyệt split và sau đó), nhãn hai ô thêm "of each session".
 - **Không làm (đã cân nhắc):** coordinator tự đề xuất mức duyệt cho từng phần (để agent quyết định bỏ bước kiểm tra của người là rủi ro); chính sách cố định ở epic ("chỉ session đầu", "chỉ PR cuối"); nút "duyệt mọi plan một lượt" (các session chạy tuần tự nên mỗi lúc chỉ có một plan chờ). Mặc định của skill (`skill.approvals`) cho từng phần vẫn không áp dụng: session con theo epic như trước.
 - **Kiểm chứng:** `pnpm test` (web 391, core 874, server 272), build. Chạy fake mode và bấm thật: form epic; thẻ split bỏ duyệt plan của một phần rồi Approve (request gửi đúng `{"approvals":{"ui":{"plan":false,"pr":true}}}`); thẻ epic tắt duyệt PR cho cả epic (đổi 2 session, session đang chờ plan giữ nguyên mức plan); trang session bật lại duyệt PR; chạy hết chuỗi: session tắt cả hai mức chạy thẳng tới PR không hỏi, session còn bật hỏi đủ plan rồi PR. Ảnh `docs/evidence/` AA1–AA4.
-- **Chưa kiểm:** với provider thật; với epic đang chạy trước khi nâng cấp (về lý thuyết dùng được ngay vì chỉ thêm API, không đổi schema). Checklist bên dưới, gửi người dùng 2026-12-05; chưa có kết quả.
+- **Đã kiểm với provider thật (2026-12-06 và 12-07, epic #57 của project `notes`, session #58 / #59 / #60):** mục 1 đến 6 của checklist bên dưới đạt; kết quả và 8 điểm phát hiện ghi ở cuối checklist, đã sửa ở B-107. **Chưa kiểm:** epic tạo trước khi nâng cấp (mục 7): lúc thử, epic #40 không còn trên bảng nên không có gì để thử.
 
 #### Checklist test B-106 với provider thật
 
@@ -891,41 +892,41 @@ Vấn đề người dùng báo: bật "duyệt plan" và "duyệt PR" khi tạo
 
 **Chuẩn bị**
 
-- [ ] Kéo `main`, `pnpm build`, khởi động lại server vào lúc không có session nào đang chạy giữa chừng (session đang chạy sẽ bị gián đoạn và phải Resume).
+- [x] Kéo `main`, `pnpm build`, khởi động lại server vào lúc không có session nào đang chạy giữa chừng (session đang chạy sẽ bị gián đoạn và phải Resume).
 
 **1. Form tạo epic**
 
-- [ ] Tick "Coordinator (epic)" trên New session. Mong đợi: nhóm Approvals đổi tên thành "Approvals of the sessions of this epic", có đoạn giải thích, hai ô ghi "…of each session". Vì sao: trước đây form không nói hai ô này áp dụng cho mọi session con.
-- [ ] Tick cả hai ô rồi tạo epic.
+- [x] Tick "Coordinator (epic)" trên New session. Mong đợi: nhóm Approvals đổi tên thành "Approvals of the sessions of this epic", có đoạn giải thích, hai ô ghi "…of each session". Vì sao: trước đây form không nói hai ô này áp dụng cho mọi session con.
+- [x] Tick cả hai ô rồi tạo epic.
 
 **2. Chọn theo từng session khi duyệt split**
 
-- [ ] Xem mục "Ask me to approve" trên thẻ split. Mong đợi: `each plan` và `each PR` đều tick (theo epic).
-- [ ] Bấm "Per session…", bỏ tick `plan` của session thứ hai. Mong đợi: `each plan` chuyển sang dạng một phần; dòng tóm tắt đổi số lượng.
-- [ ] Approve, mở trang từng session. Mong đợi: session thứ hai chỉ còn tick `PR`, các session khác tick cả hai. Vì sao: lựa chọn trên thẻ phải áp dụng đúng session, session không đụng tới vẫn theo epic.
+- [x] Xem mục "Ask me to approve" trên thẻ split. Mong đợi: `each plan` và `each PR` đều tick (theo epic).
+- [x] Bấm "Per session…", bỏ tick `plan` của session thứ hai. Mong đợi: `each plan` chuyển sang dạng một phần; dòng tóm tắt đổi số lượng.
+- [x] Approve, mở trang từng session. Mong đợi: session thứ hai chỉ còn tick `PR`, các session khác tick cả hai. Vì sao: lựa chọn trên thẻ phải áp dụng đúng session, session không đụng tới vẫn theo epic.
 
 **3. Đổi cho cả epic khi đang chạy**
 
-- [ ] Approve plan của session đầu.
-- [ ] Trong lúc session đầu đang code, ở thẻ epic mục "◇ Approvals" bỏ tick `the PR`. Mong đợi: "Changed N sessions. New sessions of this epic start with this setting."
-- [ ] Đợi session đầu xong. Mong đợi: tạo PR mà không dừng hỏi; ô `approve-pr` trên swimlane ghi "skipped". Vì sao: session đọc cài đặt mới nhất khi tới bước duyệt; fake mode chạy quá nhanh nên chỗ này cần provider thật.
-- [ ] Session thứ hai chạy. Mong đợi: không hỏi plan (bỏ ở mục 2), không hỏi PR (vừa tắt cho cả epic).
+- [x] Approve plan của session đầu.
+- [x] Trong lúc session đầu đang code, ở thẻ epic mục "◇ Approvals" bỏ tick `the PR`. Mong đợi: "Changed N sessions. New sessions of this epic start with this setting."
+- [x] Đợi session đầu xong. Mong đợi: tạo PR mà không dừng hỏi; ô `approve-pr` trên swimlane ghi "skipped". (Đã thấy session tạo PR không hỏi; chữ "skipped" trên swimlane chưa ghi nhận riêng.) Vì sao: session đọc cài đặt mới nhất khi tới bước duyệt; fake mode chạy quá nhanh nên chỗ này cần provider thật.
+- [x] Session thứ hai chạy. Mong đợi: không hỏi plan (bỏ ở mục 2), không hỏi PR (vừa tắt cho cả epic).
 
 **4. Đổi riêng một session**
 
-- [ ] Trước khi session thứ ba bắt đầu, mở trang của nó và tick lại `PR`. Mong đợi: nó hỏi plan (theo epic) rồi hỏi PR (bật riêng). Vì sao: một session có thể khác phần còn lại của epic, theo cả hai chiều.
-- [ ] Xem lại thẻ epic. Mong đợi: ô `the PR` hiện dạng một phần kèm ghi chú "n of m sessions".
+- [x] Trước khi session thứ ba bắt đầu, mở trang của nó và tick lại `PR`. Mong đợi: nó hỏi plan (theo epic) rồi hỏi PR (bật riêng). Vì sao: một session có thể khác phần còn lại của epic, theo cả hai chiều.
+- [ ] Xem lại thẻ epic. Mong đợi: ô `the PR` hiện dạng một phần kèm ghi chú "n of m sessions". (Chưa ghi nhận riêng trong lần thử thật; đã thấy ở fake mode.)
 
 **5. Các trường hợp bị chặn**
 
-- [ ] Session đang chờ duyệt plan, mở trang của nó. Mong đợi: ô `plan` bị khóa (lời nhắc hãy Approve hoặc Reject), ô `PR` vẫn đổi được. Vì sao: plan đã nằm chờ quyết định; cho tắt thì plan được thông qua mà không có dấu vết duyệt (D-177d).
-- [ ] Cũng lúc đó, trên thẻ epic bỏ tick `the plan`. Mong đợi: thông báo có "#N waits for an approval right now: decide it in Needs you"; session đó vẫn chờ.
-- [ ] Mở một session đã tạo PR. Mong đợi: Approvals chỉ còn là chữ, không có ô tick.
+- [x] Session đang chờ duyệt plan, mở trang của nó. Mong đợi: ô `plan` bị khóa (lời nhắc hãy Approve hoặc Reject), ô `PR` vẫn đổi được. Vì sao: plan đã nằm chờ quyết định; cho tắt thì plan được thông qua mà không có dấu vết duyệt (D-177d).
+- [x] Cũng lúc đó, trên thẻ epic bỏ tick `the plan`. Mong đợi: thông báo có "#N waits for an approval right now: decide it in Needs you"; session đó vẫn chờ.
+- [x] Mở một session đã tạo PR. Mong đợi: Approvals chỉ còn là chữ, không có ô tick.
 
 **6. Dấu vết**
 
-- [ ] Timeline của session vừa bị đổi. Mong đợi: dòng "Approvals changed: plan + PR → PR", hoặc "Approvals changed for the epic: …" khi đổi từ thẻ epic.
-- [ ] Trang Audit, lọc `approvals_changed`. Mong đợi: mỗi lần đổi một dòng, actor `user`, có giá trị trước và sau.
+- [x] Timeline của session vừa bị đổi. Mong đợi: dòng "Approvals changed: plan + PR → PR", hoặc "Approvals changed for the epic: …" khi đổi từ thẻ epic.
+- [x] Trang Audit, chọn Type = `approvals_changed`. Mong đợi: mỗi lần đổi một dòng, actor `user`, có giá trị trước và sau. (Bản checklist đầu ghi "lọc" khi trang Audit chưa có ô lọc theo loại: lỗi của checklist, người dùng báo. Lần thử thật dùng `/api/audit?type=approvals_changed`: 5 dòng, đều actor `user`. Ô lọc Type có từ B-107.)
 
 **7. Epic tạo trước khi nâng cấp (ví dụ #40)**
 
@@ -937,6 +938,29 @@ Vấn đề người dùng báo: bật "duyệt plan" và "duyệt PR" khi tạo
 - Nếu coordinator chia các session chạy song song, thứ tự ở mục 3 và 4 khác đi: phải đổi cài đặt trước khi session tới bước tương ứng.
 - Sau "Revise…", thẻ đề xuất mới bắt đầu lại từ cài đặt của epic; các ô đã chỉnh trên thẻ cũ không được mang sang.
 
+**Kết quả lần thử thật (2026-12-06 và 12-07, epic #57: #58 api, #59 ui, #60 filter)**
+
+- Đạt: form epic; "Revise…" trên thẻ split; chọn theo từng session khi duyệt split; xem plan, hỏi agent rồi "Revise plan…"; "Request changes" ở bước duyệt PR (vòng 2/5); tắt duyệt PR cho cả epic lúc #58 đang chạy (#59 đi thẳng tới PR); bật riêng duyệt PR cho #60 (#60 dừng hỏi PR); ô `plan` bị khóa khi #60 đang chờ plan; thẻ epic báo "#60 waits for an approval right now"; session đã có PR chỉ còn chữ; hỏi session #60 đã Stop rồi Resume; hai dòng "Approvals changed" trên timeline; 5 dòng `approvals_changed` trong audit.
+- Không thử được: mục 7 (epic cũ #40 không còn trên bảng).
+- Phát hiện (sửa ở B-107): (1) tải lại trang của session đã resume thì timeline bị cụt; (2) mục "◇ Approvals" của epic biến mất khi coordinator kết thúc; (3) token của câu hỏi lúc session đang dừng rơi khỏi tổng sau khi session xong (#60: 264.8k → 164.8k); (4) coordinator dùng hết 5/5 lượt trước khi session thứ hai bắt đầu; (5) hỏi một session đã dừng tốn khoảng 100k token đầu vào mà không báo trước; (6) trang Audit không có ô lọc theo loại; (7) câu "No session needed a change" khó hiểu; (8) plan hiện nguyên ký hiệu Markdown.
+
+
+
+### B-107 — Sửa sau lần test thật B-102 / B-106 (2026-12-07)
+
+Tám điểm phát hiện khi người dùng chạy epic #57 với provider thật (danh sách ở cuối checklist B-106). Quyết định ở D-178.
+
+- **(4) Coordinator chỉ chạy lượt khi một session con kết thúc** (tạo PR, FAILED, STOPPED), hoặc khi người dùng bấm "Revise…". Trước đây mỗi lần session con đổi trạng thái (planning, implementing, chờ duyệt…) là một lượt sau 30 giây, nên 5 lượt hết trước khi có kết quả nào để coordinator phản ứng. `orchestrator.ts` `record`: `childChanged` chỉ gọi khi `task_state.to` là state cuối. Debounce, trần lượt, "settled", slot giữ nguyên.
+  - Không làm "gọi một lượt nhỏ để giữ prompt cache" (ý của người dùng): mỗi lượt coordinator là một phiên agent mới với prompt tóm tắt, không nối phiên trước, nên không có ngữ cảnh lớn nào để giữ ấm; lý do đầy đủ và điều kiện để làm lại ở D-178b.
+- **(1) Tải lại trang session đã resume:** `useTaskStream` đóng luồng ngay khi gặp `task_finished` đầu tiên trong phần phát lại, nên mọi thứ sau lần Stop (câu hỏi, Resume, lượt chạy mới, diff) không hiện cho tới khi có sự kiện mới. Giờ chỉ coi là hết khi **server đóng luồng ngay sau `task_finished`** (`lib/streamReconnect.ts` `streamEnd`). Lỗi có từ B-021, lộ ra khi B-102 cho hỏi session đã dừng.
+- **(3) Tổng token:** `buildSummary` cộng `usage` của từng `task_finished` rồi xóa phần "từ lần kết thúc gần nhất"; lượt hỏi lúc session đang dừng không thuộc lượt chạy nào nên bị xóa theo. Giờ các lượt chạy trong lúc task đã kết thúc được giữ riêng và luôn cộng vào tổng. Ngân sách token (đọc thẳng từ audit) vốn đúng, chỉ con số hiển thị sai.
+- **(2) Approvals của epic sau khi coordinator kết thúc:** trang session của coordinator vẫn có mục "◇ Approvals" khi còn session chưa tạo PR (dựng từ `TaskView.children`, nay kèm `approvePlan` / `approvePR`); câu chữ bỏ phần "and for new ones" vì coordinator đã kết thúc thì không tạo session mới. Trên Live board thì chưa: bảng chỉ liệt kê coordinator đang chạy (D-155), vào trang coordinator để đổi.
+- **(5) Ghi chú chi phí khi hỏi agent:** dưới ô hỏi (plan, PR, session đã dừng) có dòng "Each question makes the agent read the whole session again: about 100k input tokens (the size of its last turn)…"; trang session dùng số token đầu vào của lượt gần nhất, trên bảng (không có số đó) ghi "often tens of thousands". Không có với câu hỏi cho coordinator.
+- **(6) Lọc Audit theo loại:** ô "Type" trên trang Audit, liệt kê các loại có trong phạm vi các ô lọc khác kèm số lượng (`GET /api/audit/types`); Export JSONL theo cùng bộ lọc. Sửa bước tương ứng của checklist B-106.
+- **(7) Câu chữ:** "No session needed a change." → "No session was changed."
+- **(8) Plan hiển thị Markdown:** tiêu đề, danh sách (số và gạch đầu dòng lồng nhau, ô việc `[ ]` / `[x]`), bảng, khối code, trích dẫn; ở cả bốn chỗ hiện plan (Needs you trên bảng, Needs you trên đầu trang, trang session, tab Plan của Inspector). Tự viết (`lib/markdown.ts`, `Markdown.tsx`), không thêm thư viện; chỗ nào không nhận ra thì giữ nguyên chữ, không bỏ nội dung. Chưa hỗ trợ: chữ nghiêng, link, danh sách lồng trong bảng.
+- **Kiểm chứng:** `pnpm test` (web 406, core 875, server 275), build. Chạy fake mode: coordinator vẫn ở lượt 1 khi ba session con đổi trạng thái, lên lượt 2 khi một session bị Stop, lượt 3 khi nó tạo PR; Stop → hỏi → Resume → tải lại trang: timeline đủ cả phần sau Resume; tổng token sau khi xong = tổng trong audit (1240, gồm 110 của câu hỏi); dừng coordinator rồi tắt duyệt PR từ trang của nó ("Changed 2 sessions."); ô Type ở Audit; plan Markdown (đặt một plan mẫu vào DB vì plan của fake agent chỉ có hai dòng). Ảnh `docs/evidence/` AB1 (plan), AB2 (Approvals sau khi coordinator kết thúc), AB3 (Audit).
+- **Chưa kiểm:** với provider thật; riêng (4) cần một epic thật để xem số lượt coordinator dùng, (8) cần plan thật của agent (cú pháp có thể đa dạng hơn mẫu).
 
 ## 5. Làm tiếp theo
 

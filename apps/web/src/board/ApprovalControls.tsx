@@ -14,11 +14,10 @@ import {
   splitApprovalsSummary,
   type ApprovalField,
   type Approvals,
+  type EpicApprovalsTarget,
   type GroupState,
   type PartApprovals,
 } from '../lib/approvals';
-import type { BoardCoordinator } from '../lib/board';
-
 /* B-106 (D-177): the controls that choose which sessions ask the user to approve their plan / their PR.
    Logic lives in lib/approvals.ts. */
 
@@ -106,8 +105,11 @@ export function SplitApprovals({ keys, parts, defaults, disabled, onChange }: { 
   );
 }
 
-/** On the epic card / coordinator page: approvals of every session of the epic that has not created its PR, and of new ones. */
-export function EpicApprovals({ c, onChanged }: { c: BoardCoordinator; onChanged: () => void }) {
+/**
+ * On the epic card / coordinator page: approvals of every session of the epic that has not created its PR, and of new ones.
+ * `c` is the coordinator's board entry, or `endedEpic(...)` once the coordinator ended (B-107): its sessions may still run.
+ */
+export function EpicApprovals({ c, onChanged }: { c: EpicApprovalsTarget; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
   const [error, setError] = useState<string>();
@@ -129,7 +131,9 @@ export function EpicApprovals({ c, onChanged }: { c: BoardCoordinator; onChanged
   return (
     <div className="coord-section" data-testid="coordinator-approvals">
       <span className="coord-heading">◇ Approvals</span>
-      <span className="muted small">Ask me to approve, for every session of this epic that has not created its PR and for new ones:</span>
+      <span className="muted small">
+        Ask me to approve, for every session of this epic that has not created its PR{c.ended ? '' : ' and for new ones'}:
+      </span>
       <div className="approvals-pick-row">
         {APPROVAL_FIELDS.map((f) => {
           const s = epicFlag(c, f);

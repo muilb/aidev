@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
-import { reviseDraft, answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH } from './ask';
+import { reviseDraft, answerParts, askCoordinatorLabel, askWho, askHint, askPlaceholder, canAskEnded, askButtonLabel, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, askCostNote, lastTurnInput } from './ask';
 
 describe('asking the agent at an approval (B-102)', () => {
   it('explains a refused or failed question by its code', () => {
@@ -67,5 +67,28 @@ describe('asking the agent at an approval (B-102)', () => {
     expect(reviseDraft([{ question: 'why?' }, { question: 'split it once more' }])).toBe('split it once more');
     expect(reviseDraft([])).toBe('');
     expect(askHint('proposal')).toContain('never changes the proposal');
+  });
+});
+
+describe('askCostNote (B-107)', () => {
+  it('says what a question costs, with the size of the last turn when known', () => {
+    expect(askCostNote('ended', 100_000)).toBe("Each question makes the agent read the whole session again: about 100k input tokens (the size of its last turn). They count in the session's tokens and its token budget.");
+    expect(askCostNote('plan', 8200)).toContain('about 8.2k input tokens');
+    expect(askCostNote('pr')).toContain('about as many input tokens as its last turn, often tens of thousands');
+    expect(askCostNote('ended', 0)).toContain('often tens of thousands');
+  });
+  it('no note for a coordinator: its turns start from a short summary', () => {
+    expect(askCostNote('proposal', 50_000)).toBeUndefined();
+  });
+  it('lastTurnInput: the last implementer turn that used input tokens', () => {
+    const byTurn = [
+      { role: 'implementer', inputTokens: 40_000 },
+      { role: 'implementer', inputTokens: 90_000 },
+      { role: 'reviewer', inputTokens: 30_000 },
+      { role: 'implementer', inputTokens: 0 },
+    ];
+    expect(lastTurnInput({ tokens: { byTurn } })).toBe(90_000);
+    expect(lastTurnInput({ tokens: { byTurn: [] } })).toBeUndefined();
+    expect(lastTurnInput(undefined)).toBeUndefined();
   });
 });

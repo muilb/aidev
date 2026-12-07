@@ -157,6 +157,10 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
   let finishedUsage: Record<Role, Tokens> | undefined;
   const zero = (): Record<Role, Tokens> => ({ implementer: { inputTokens: 0, outputTokens: 0 }, reviewer: { inputTokens: 0, outputTokens: 0 } });
   let sinceFinished = zero();
+  // B-107: turns that ran while the task was ended (a question to a failed / stopped session, B-102). They belong to no
+  // run, so no `task_finished` carries them and the reset below must not drop them.
+  let whileEnded = zero();
+  let ended = false;
   let finishedIterations: number | undefined;
   let diff: TaskSummary['diff'] = null;
   const byTurn: TurnUsage[] = [];
@@ -173,8 +177,10 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
         if (!TERMINAL.has(p.to)) lastActive = p.to;
         if (typeof p.iteration === 'number') iteration = p.iteration;
         finishedIterations = undefined; // a resumed run is in progress again (B-019)
+        ended = false;
         break;
       case 'task_finished':
+        ended = true;
         if (p.usage) {
           finishedUsage ??= zero();
           for (const role of ['implementer', 'reviewer'] as const) {
@@ -201,8 +207,9 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
         const ev = p.event;
         if (ev?.type !== 'usage') break;
         if (p.role === 'implementer' || p.role === 'reviewer') {
-          sinceFinished[p.role as Role].inputTokens += ev.inputTokens ?? 0;
-          sinceFinished[p.role as Role].outputTokens += ev.outputTokens ?? 0;
+          const into = ended ? whileEnded : sinceFinished;
+          into[p.role as Role].inputTokens += ev.inputTokens ?? 0;
+          into[p.role as Role].outputTokens += ev.outputTokens ?? 0;
         }
         const turn = byTurn.find((t) => t.role === p.role && t.phase === p.phase && t.iteration === p.iteration);
         if (turn) {
@@ -223,7 +230,10 @@ export function buildSummary(events: SummaryEvent[], stepKeys: StepKey[] = STEP_
     byTurn.filter((t) => t.role === role).reduce((a, t) => ({ inputTokens: a.inputTokens + t.inputTokens, outputTokens: a.outputTokens + t.outputTokens }), { inputTokens: 0, outputTokens: 0 });
   const plus = (a: Tokens, b: Tokens): Tokens => ({ inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens });
   const byRole = finishedUsage
-    ? { implementer: plus(finishedUsage.implementer, sinceFinished.implementer), reviewer: plus(finishedUsage.reviewer, sinceFinished.reviewer) }
+    ? {
+        implementer: plus(plus(finishedUsage.implementer, sinceFinished.implementer), whileEnded.implementer),
+        reviewer: plus(plus(finishedUsage.reviewer, sinceFinished.reviewer), whileEnded.reviewer),
+      }
     : { implementer: sum('implementer'), reviewer: sum('reviewer') };
   const total = {
     inputTokens: byRole.implementer.inputTokens + byRole.reviewer.inputTokens,

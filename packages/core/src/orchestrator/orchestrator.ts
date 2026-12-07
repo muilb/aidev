@@ -609,7 +609,7 @@ export class Orchestrator {
   }
 
   /**
-   * B-064: wait until a child of the coordinator changed state (debounced), or at once if one already did since the last wait.
+   * B-064: wait until a child of the coordinator ended (debounced; B-107), or at once if one already did since the last wait.
    * B-091 (D-164): the slot is given back for the wait; the next turn takes one with `coordinatorTakeSlot`. Resolves `settled`
    * when a proposal decision left no proposal open and no child session unfinished (D-164).
    */
@@ -736,7 +736,11 @@ export class Orchestrator {
     });
   }
 
-  /** B-064: `taskId` changed state; wake its coordinator after the debounce (each change restarts it). */
+  /**
+   * B-064: child session `taskId` ended; wake its coordinator after the debounce (each one ending restarts it). B-107 (D-178):
+   * called only for a terminal state — a turn for every state change (planning, implementing, waiting…) used up the
+   * coordinator's turns before the sessions had produced anything it could react to.
+   */
   private childChanged(taskId: string): void {
     if (this.coordinators.size === 0) return;
     const parent = this.deps.tasks.get(taskId)?.parentTaskId;
@@ -1676,7 +1680,8 @@ export class Orchestrator {
     }
     // B-058: a task reaching PR_CREATED releases held tasks that waited only for it (queued ones start once its run ends).
     if (body.type === 'task_state' && body.to === 'PR_CREATED' && this.paused.size > 0) this.releasePaused();
-    if (body.type === 'task_state') this.childChanged(body.taskId);
+    // B-107 (D-178): only a session that ended (PR created, failed, stopped) gives its coordinator something to react to.
+    if (body.type === 'task_state' && isTerminalState(body.to)) this.childChanged(body.taskId);
     // B-092: a coordinator waiting at its turn cap ends once its last open proposal is decided.
     if (body.type === 'proposal_decided' && body.taskId === body.coordinatorTaskId) {
       const c = this.coordinators.get(body.taskId);

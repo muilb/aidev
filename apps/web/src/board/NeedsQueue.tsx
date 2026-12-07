@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ProposalCard, epicApprovals } from '../CoordinatorStrip';
 import { ErrorNote } from '../components';
+import { Markdown } from '../Markdown';
 import { api } from '../lib/api';
 import type { BoardData } from '../lib/board';
 import { coordinatorKnown } from '../lib/boardFlow';
@@ -80,9 +81,7 @@ function ApprovalItem({ it, onSelect, onDecided }: { it: Extract<NeedsItem, { ki
         )}
       </div>
       {open && isPlan && (
-        <pre className="pre plan needsq-plan" data-testid="needsq-plan">
-          {it.plan || '(the plan is not available here: open the session)'}
-        </pre>
+        <Markdown className="md-box needsq-plan" testid="needsq-plan" text={it.plan || '(the plan is not available here: open the session)'} />
       )}
       {rejecting && (
         <div className="needsq-reject">

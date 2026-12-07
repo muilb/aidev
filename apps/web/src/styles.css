@@ -839,7 +839,33 @@ textarea.mono, input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .needsq-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .needsq-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 /* A plan is long prose: the open plan gets the whole row, most of the screen height and a readable size. */
-.needsq-plan { margin: 0; max-height: min(70vh, 760px); overflow: auto; font-size: 0.85rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.needsq-plan { margin: 0; max-height: min(70vh, 760px); overflow: auto; }
+
+/* B-107: Markdown of a plan (Markdown.tsx). `md-box` = the framed, scrollable place a plan is shown in. */
+.md { font-size: 0.9rem; line-height: 1.55; overflow-wrap: anywhere; }
+.md-box { margin: 6px 0 0; padding: 10px 14px; background: var(--surface-2); border-radius: 8px; overflow: auto; }
+.md-box.plan { max-height: 280px; }
+.needs-plan .md-box { max-height: 240px; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md-h { margin: 14px 0 4px; line-height: 1.3; }
+.md-h1 { font-size: 1.1rem; }
+.md-h2 { font-size: 1rem; }
+.md-h3, .md-h4, .md-h5, .md-h6 { font-size: 0.9rem; }
+.md-p, .md-quote { margin: 6px 0; white-space: pre-line; }
+.md-quote { padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
+.md-rule { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+.md-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 2px; }
+.md-list > li { display: grid; grid-template-columns: 1.6em minmax(0, 1fr); column-gap: 4px; white-space: pre-line; }
+.md-marker { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.md code { font: 0.85em var(--mono); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+.md-code { margin: 6px 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; white-space: pre; font: 0.82rem/1.5 var(--mono); }
+.md-code code { background: none; border: 0; padding: 0; font: inherit; }
+.md-table-wrap { overflow-x: auto; margin: 6px 0; }
+.md-table { border-collapse: collapse; font-size: 0.85rem; }
+.md-table th, .md-table td { border: 1px solid var(--border); padding: 3px 8px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--surface); font-weight: 600; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .needsq-list > li:has(.needsq-plan) { grid-column: 1 / -1; }
 .needsq-reject { display: flex; flex-direction: column; gap: 6px; }
 .needsq-reject textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.85rem; }

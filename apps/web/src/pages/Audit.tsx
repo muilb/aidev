@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Empty, ErrorNote, Page } from '../components';
 import { useLoad } from '../hooks';
 import { api } from '../lib/api';
-import { formatDateTime, localInputToEndIso, localInputToIso, truncate } from '../lib/format';
+import { auditTypeOptions, formatDateTime, localInputToEndIso, localInputToIso, truncate } from '../lib/format';
 import type { VerifyResult } from '../lib/types';
 
 const PAGE = 50;
@@ -15,11 +15,14 @@ export function AuditPage() {
   const [projectId, setProjectId] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [type, setType] = useState('');
   const [offset, setOffset] = useState(0);
   const [verify, setVerify] = useState<VerifyResult | { error: string } | 'running'>();
 
-  const filter = { taskId, projectId, from: localInputToIso(from), to: localInputToEndIso(to) };
-  const page = useLoad(() => api.audit({ ...filter, limit: PAGE, offset }), [taskId, projectId, from, to, offset]);
+  const filter = { taskId, projectId, from: localInputToIso(from), to: localInputToEndIso(to), type };
+  const page = useLoad(() => api.audit({ ...filter, limit: PAGE, offset }), [taskId, projectId, from, to, type, offset]);
+  // B-107: the types the other filters leave, with counts. An older server has no such route: the filter is then hidden.
+  const types = useLoad(() => api.auditTypes({ ...filter, type: undefined }), [taskId, projectId, from, to]);
   const reset = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
     setOffset(0);
@@ -48,7 +51,7 @@ export function AuditPage() {
       title="Audit log"
       actions={
         <>
-          <button className="btn" onClick={page.reload} data-testid="audit-refresh-button">
+          <button className="btn" onClick={() => { page.reload(); types.reload(); }} data-testid="audit-refresh-button">
             Refresh
           </button>
           <label className="check inline-check">
@@ -110,6 +113,19 @@ export function AuditPage() {
           <span>To</span>
           <input data-testid="audit-to" type="datetime-local" value={to} onChange={(e) => reset(setTo)(e.target.value)} />
         </label>
+        {types.data && (
+          <label>
+            <span>Type</span>
+            <select data-testid="audit-type-filter" value={type} onChange={(e) => reset(setType)(e.target.value)}>
+              <option value="">All types</option>
+              {auditTypeOptions(types.data.types, type).map((t) => (
+                <option key={t.type} value={t.type}>
+                  {t.type} ({t.count})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
       <ErrorNote error={page.error} />

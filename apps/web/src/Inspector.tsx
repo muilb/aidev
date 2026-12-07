@@ -3,6 +3,7 @@ import { agentName, formatDuration, iterationTitle } from './lib/format';
 import { INSPECTOR_TABS, gateRounds, inspectorBadges, latestDiff, relativeText, reviewRounds, reviewTitle } from './lib/timeline';
 import type { InspectorTab, TimelineModel } from './lib/timeline';
 import type { SwimEvent, SwimStep } from './lib/swimlane';
+import { Markdown } from './Markdown';
 import { Swimlane } from './Swimlane';
 
 const TAB_LABELS: Record<InspectorTab, string> = { diff: 'Diff', plan: 'Plan', gates: 'Gates', review: 'Review', flow: 'Flow', logs: 'Logs' };
@@ -117,7 +118,7 @@ export function Inspector({
       </div>
       <div className="insp-body" role="tabpanel" data-testid="inspector-panel">
         {tab === 'diff' && <DiffTab model={model} />}
-        {tab === 'plan' && (plan ? <pre className="pre plan" data-testid="inspector-plan">{relativeText(plan, model.worktree)}</pre> : <p className="muted small">No plan yet.</p>)}
+        {tab === 'plan' && (plan ? <Markdown className="md-box plan" testid="inspector-plan" text={relativeText(plan, model.worktree)} /> : <p className="muted small">No plan yet.</p>)}
         {tab === 'gates' && <GatesTab model={model} />}
         {tab === 'review' && <ReviewTab model={model} reviewer={reviewer} />}
         {tab === 'flow' && (flowSteps ? <Swimlane steps={flowSteps} events={flowEvents ?? []} taskId={taskId} /> : <p className="muted small">Loading the flow…</p>)}

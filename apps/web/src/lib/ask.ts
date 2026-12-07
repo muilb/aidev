@@ -67,6 +67,26 @@ export const askPlaceholder = (kind: AskKind): string => ASK_PLACEHOLDER[kind];
 /** The line next to the send button: what stays as it is. */
 export const askHint = (kind: AskKind): string =>
   kind === 'ended' ? 'Ctrl+Enter sends · the session stays ended until you resume it' : kind === 'proposal' ? 'Ctrl+Enter sends · an answer never changes the proposal: use "Revise…" to get a new one' : kind === 'plan' ? 'Ctrl+Enter sends · an answer never changes the plan: use "Revise plan…" to have it planned again' : 'Ctrl+Enter sends · an answer never changes the code: use "Request changes…" to have it changed';
+/**
+ * B-107: what a question costs, said before it is sent. To answer, the session's agent is given its whole conversation
+ * again, so one question uses about as many input tokens as the session's last turn (seen with a real provider: a
+ * one-line question to a stopped session used 100k). `lastTurnInput` = that turn's input tokens when the page knows them.
+ * Undefined for a coordinator (its turns start from a short summary, D-154).
+ */
+export function askCostNote(kind: AskKind, lastTurnInput?: number): string | undefined {
+  if (kind === 'proposal') return undefined;
+  const size = lastTurnInput && lastTurnInput > 0 ? `about ${compactTokens(lastTurnInput)} input tokens (the size of its last turn)` : 'about as many input tokens as its last turn, often tens of thousands';
+  return `Each question makes the agent read the whole session again: ${size}. They count in the session's tokens and its token budget.`;
+}
+
+const compactTokens = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+
+/** Input tokens of the session's last agent turn (the implementer's), from the summary; undefined when none ran. */
+export function lastTurnInput(summary: { tokens: { byTurn: readonly { role: string; inputTokens: number }[] } } | undefined): number | undefined {
+  const turn = summary?.tokens.byTurn.filter((t) => t.role === 'implementer' && t.inputTokens > 0).at(-1);
+  return turn?.inputTokens;
+}
+
 /** Who answers: the coordinator for a proposal, else the session's agent. */
 export const askWho = (kind: AskKind): string => (kind === 'proposal' ? 'coordinator' : 'agent');
 /** "Ask the coordinator" / "Ask the coordinator · 2". */

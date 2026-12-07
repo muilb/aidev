@@ -80,6 +80,20 @@ describe('buildSummary', () => {
     expect(done.iterations).toBe(1);
   });
 
+  it('tokens of a question asked while the session was ended stay in the total after it is resumed and finishes (B-107)', () => {
+    const fin = (i: number, o: number): SummaryEvent => ({ type: 'task_finished', payload: { iterations: 1, usage: { implementer: { inputTokens: i, outputTokens: o }, reviewer: { inputTokens: 0, outputTokens: 0 } } } });
+    const stopped = [created(), usage('implementer', 'implement', 1, 10, 5), state('STOPPED', 1), fin(10, 5)];
+    // The question runs while the task is STOPPED: no run carries it in its `task_finished`.
+    const asked = [...stopped, usage('implementer', 'ask', 1, 100, 2)];
+    expect(buildSummary(asked).tokens.total).toEqual({ inputTokens: 110, outputTokens: 7 });
+    const resumed = [...asked, state('IMPLEMENTING', 1, 'STOPPED'), usage('implementer', 'implement', 1, 20, 4)];
+    expect(buildSummary(resumed).tokens.total).toEqual({ inputTokens: 130, outputTokens: 11 });
+    const done = buildSummary([...resumed, state('PR_CREATED', 1, 'G4'), fin(20, 4)]);
+    expect(done.tokens.total).toEqual({ inputTokens: 130, outputTokens: 11 });
+    const turns = done.tokens.byTurn.reduce((a, t) => a + t.inputTokens + t.outputTokens, 0);
+    expect(turns).toBe(141);
+  });
+
   it('diff: latest event, +/- counted from the patch, null when truncated', () => {
     const patch = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-old\n+new\n+more\n';
     const d = (iteration: number, truncated: boolean): SummaryEvent => ({

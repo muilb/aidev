@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { reviseDraft, answerParts, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
+import { reviseDraft, answerParts, askCostNote, askHint, askPlaceholder, askWho, askStatus, canAsk, describeAskError, MAX_QUESTION_LENGTH, type AskEntry, type AskKind } from '../lib/ask';
 
 /* B-102 (D-172, D-173): ask the agent a question while a session waits for a plan / PR approval, or after it ended FAILED / STOPPED. The agent answers in one
    read-only turn; the plan, the change and the approval stay as they are. `onBusy` tells the parent an answer is on its way,
    so it can hold its Approve / Reject buttons (the server refuses a decision meanwhile). */
-export function AskAgent({ taskId, proposalId, kind, onBusy, onCount, onLast }: { taskId: string; /** D-174: set = the question goes to the coordinator, about this proposal. */ proposalId?: number; kind: AskKind; onBusy?: (busy: boolean) => void; onCount?: (n: number) => void; /** The latest question of the thread (D-175: the draft of "Revise…"). */ onLast?: (question: string) => void }) {
+export function AskAgent({ taskId, proposalId, kind, lastTurnInput, onBusy, onCount, onLast }: { taskId: string; /** D-174: set = the question goes to the coordinator, about this proposal. */ proposalId?: number; kind: AskKind; /** B-107: input tokens of the session's last turn, for the cost note. */ lastTurnInput?: number; onBusy?: (busy: boolean) => void; onCount?: (n: number) => void; /** The latest question of the thread (D-175: the draft of "Revise…"). */ onLast?: (question: string) => void }) {
+  const cost = askCostNote(kind, lastTurnInput);
   const load = () => (proposalId !== undefined ? api.proposalAsks(proposalId) : api.asks(taskId));
   const [thread, setThread] = useState<AskEntry[]>([]);
   const [question, setQuestion] = useState('');
@@ -88,6 +89,11 @@ export function AskAgent({ taskId, proposalId, kind, onBusy, onCount, onLast }: 
         </button>
         <span className="muted small">{askHint(kind)}</span>
       </div>
+      {cost && (
+        <span className="muted small" data-testid="ask-cost">
+          {cost}
+        </span>
+      )}
       {error && (
         <div className="alert alert-wait" role="alert" data-testid="ask-error">
           {error}

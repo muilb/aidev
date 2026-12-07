@@ -49,7 +49,7 @@ export interface Task {
   reviewerModel: string | null;
   reviewerEffort: string | null;
   /** B-021: why the task cannot resume into each state (blocker code), null = allowed. */
-  resumable?: { reviewing: string | null; implementing: string | null };
+  resumable?: { reviewing: string | null; implementing: string | null; implementingStep?: string };
   /** B-054: `override` (see `flowDef`), a flow name, or `standard`. B-110: for a coordinator, the flow of its sessions (null = chosen per session). */
   flow?: string | null;
   /** B-054: JSON of the full definition when `flow` is `override`. */

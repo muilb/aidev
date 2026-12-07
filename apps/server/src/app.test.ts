@@ -1503,6 +1503,29 @@ describe('POST /api/tasks/:id/resume (B-021)', () => {
     return id;
   }
 
+  it('B-116: the task view names the flow step a resume from implement starts at (flows other than standard)', async () => {
+    const projectId = (await post('/api/projects', { path: repo })).json().project.id as string;
+    const flowOverride = {
+      name: 'two-writes',
+      description: 'two writing steps',
+      steps: [
+        { id: 'code', kind: 'implement' },
+        { id: 'notes', kind: 'implement', prompt: 'Write the notes.' },
+        { id: 'checks', kind: 'gate', gates: ['quick', 'integrity'], on_fail: 'code' },
+        { id: 'review', kind: 'review', on_fail: 'code' },
+        { id: 'verdict', kind: 'gate', gates: ['verdict'], on_fail: 'code' },
+        { id: 'approve-pr', kind: 'approval', point: 'pr' },
+        { id: 'pr', kind: 'pr' },
+      ],
+    };
+    const made = await post('/api/tasks', { projectId, description: 'x', flowOverride, reviewer: { provider: 'codex', model: 'gpt-5.4' } });
+    expect(made.json()).toMatchObject({ task: { description: 'x' } });
+    const id = made.json().task.id as string;
+    await until(async () => (await getJson(`/api/tasks/${id}`)).task.state === 'FAILED');
+    // The review turn failed after `checks` passed: no writing step follows it, so the last one of the flow.
+    expect((await getJson(`/api/tasks/${id}`)).task.resumable).toEqual({ reviewing: null, implementing: null, implementingStep: 'notes' });
+  });
+
   it('review model_unavailable → resume with another model → PR_CREATED; error codes; resumable; SSE', async () => {
     const id = await failedAtReview();
     const failed = (await getJson(`/api/tasks/${id}`)).task;

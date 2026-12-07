@@ -33,7 +33,7 @@ import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSessio
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { askPrompt, askProposalPrompt, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
 import { mergeReviews, parseReview, type ReviewerOutcome } from './review.js';
-import { assertTransition, canResume, resumeBlocker, resumeFlowShape, resumedRunMaxIterations, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
+import { assertTransition, canResume, resumeBlocker, resumeFlowShape, resumeWriteStep, resumedRunMaxIterations, type RecordedGateStage, type ResumeFlowShape, type ResumeState } from './stateMachine.js';
 
 /** Collaborators, all behind interfaces so real implementations can be swapped in (M2–M6). */
 export interface TaskRunnerDeps {
@@ -1516,8 +1516,14 @@ export class TaskRunner {
     let resume: FlowResume;
     if (opts.from === 'REVIEWING') resume = { at: 'REVIEWING', ...(opts.note ? { note: opts.note } : {}) };
     else {
-      const last = lastRoundFindings(deps.audit.list({ taskId: stored.id }), ctx.iteration);
-      resume = { at: 'IMPLEMENTING', findings: last.findings, openReviewFindings: last.open, ...(opts.note ? { note: opts.note } : {}) };
+      const history = deps.audit.list({ taskId: stored.id });
+      const last = lastRoundFindings(history, ctx.iteration);
+      // B-116 (D-187): the writing step the earlier run would have entered next, not always the last one of the flow.
+      const stepId = resumeWriteStep(flow.steps, history);
+      const first = stepId !== undefined ? flow.steps.find((s) => s.id === stepId) : flow.steps.findLast(isWriteStep);
+      // A `repro` step counts the files of its turn against the diff before it; a resumed one has no earlier round to compare with.
+      const diff = first?.kind === 'repro' ? await this.collab(ctx, 'workspace_error', () => deps.workspace.diff(handle, { signal })) : undefined;
+      resume = { at: 'IMPLEMENTING', ...(stepId !== undefined ? { stepId } : {}), ...(diff ? { diff } : {}), findings: last.findings, openReviewFindings: last.open, ...(opts.note ? { note: opts.note } : {}) };
     }
     await runFlow(this.pausable(this.baseSyncable(this.flowHost(flow), flow)), {
       flow,
@@ -2172,7 +2178,7 @@ export class TaskRunner {
         onLockWait: (w) => (waitedMs = (waitedMs ?? 0) + w.waitedMs),
       });
       const waited = waitedMs !== undefined ? { waitedMs } : {};
-      this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, results, ...waited }, 'gate');
+      this.record({ type: 'gate_results', taskId: ctx.task.id, stage, iteration: ctx.iteration, attempt, ...(extra.step ? { step: extra.step } : {}), results, ...waited }, 'gate');
       this.checkStopped(ctx);
       const envErrors = results.filter((r) => r.status === 'env_error');
       if (envErrors.length === 0) return results;

@@ -92,6 +92,11 @@ export function ResumePanel({ task, onResumed, tokensUsed = 0 }: { task: Task; o
                 {a.reason}
               </span>
             )}
+            {a.hint && (
+              <span className="small muted" data-testid="resume-step-hint">
+                {a.hint}
+              </span>
+            )}
           </span>
         ))}
       </div>

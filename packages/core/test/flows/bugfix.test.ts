@@ -184,6 +184,27 @@ const run = async (flow: FlowDefinition, script: Record<string, StepResult[]>, d
 };
 
 describe('runFlow — bugfix (B-053)', () => {
+  it('B-116: a run resumed at `repro` counts the files of its turn against the diff it was given, not the whole diff', async () => {
+    const f = await bugfix();
+    const stats = (files: string[]) => ({ files, patch: 'p', linesChanged: 1, fileStats: files.map((path) => ({ path, added: 1, removed: 0 })) });
+    const x = host({}, []);
+    x.h.implement = async (step) => {
+      x.calls.push(step.id);
+      return { ok: true, diff: stats(['src/old.js', 'test/a.test.js', 'src/fix.js'].slice(0, x.calls.filter((c) => c === 'repro' || c === 'fix').length + 1)), patch: 'p' };
+    };
+    await runFlow(x.h, { flow: f, maxIterations: 6, resume: { at: 'IMPLEMENTING', stepId: 'repro', diff: stats(['src/old.js']), findings: [], openReviewFindings: [] } });
+    expect(x.calls.slice(0, 3)).toEqual(['repro', 'must-fail', 'fix']);
+    expect(x.inputs.find((i) => i.step === 'must-fail')).toMatchObject({ reproFiles: ['test/a.test.js'] });
+    // without the diff every file the branch already had would count as a repro file
+    const z = host({}, []);
+    z.h.implement = async (step) => {
+      z.calls.push(step.id);
+      return { ok: true, diff: stats(['src/old.js', 'test/a.test.js']), patch: 'p' };
+    };
+    await runFlow(z.h, { flow: f, maxIterations: 6, resume: { at: 'IMPLEMENTING', stepId: 'repro', findings: [], openReviewFindings: [] } });
+    expect(z.inputs.find((i) => i.step === 'must-fail')).toMatchObject({ reproFiles: ['src/old.js', 'test/a.test.js'] });
+  });
+
   it('a reproduction that does not fail goes back to repro (a new round), then fix, checks, review, pr; repro files reach the gates and the fix', async () => {
     const f = await bugfix();
     const r = await run(f, { 'must-fail': [failing('the test passed, but it must fail')] }, [['test/a.test.js'], ['test/a.test.js', 'test/b.test.js'], ['test/a.test.js', 'test/b.test.js', 'src/x.js']]);

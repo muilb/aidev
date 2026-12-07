@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { STEP_KINDS, fakeScenario, flowAgentIssues, flowAgentNames, loadFlow, loadRoster, parseAgentsYaml, parseFlowYaml, reviewJson, withSessionAgents, type AgentConfig, type FakeTurn, type FlowDefinition, type ResolvedAgent } from '../../src/index.js';
+import { STEP_KINDS, fakeScenario, gateEnvError, gateFail, gatePass, resumeWriteStep, flowAgentIssues, flowAgentNames, loadFlow, loadRoster, parseAgentsYaml, parseFlowYaml, reviewJson, withSessionAgents, type AgentConfig, type FakeTurn, type FlowDefinition, type ResolvedAgent } from '../../src/index.js';
 import { createHarness, type Harness } from '../helpers.js';
 
 const EXAMPLE = fileURLToPath(new URL('../../../../docs/examples/test-first-flow/', import.meta.url));
@@ -301,5 +301,88 @@ describe('the coordinator has its own Settings model (B-108)', () => {
     const x = harness({ provider: fakeScenario('pass') }, null, { agentDefaults: () => SETTINGS, coordinatorDefault: () => ({ model: 'm-coordinator' }) });
     const a = await x.run();
     expect(prompts(x, a.id).map((p) => p.model)).toEqual(['m-settings-impl', 'm-settings-impl', 'm-settings-rev']);
+  });
+});
+
+describe('B-116 (D-187): resume from implement in a flow with several writing steps', () => {
+  const steps = flow().steps;
+  const ev = (type: string, payload: object) => ({ type, payload });
+  const gates = (stage: string, results: { gate: string; status: string }[], step?: string) => ev('gate_results', { stage, results, ...(step ? { step } : {}) });
+  const ok = (gate: string) => ({ gate, status: 'pass' });
+  const bad = (gate: string) => ({ gate, status: 'fail' });
+
+  it('resumeWriteStep: the step the earlier run would have entered next', () => {
+    // a failed gate step: its on_fail step
+    expect(resumeWriteStep(steps, [gates('g1', [ok('lint'), bad('integrity')], 'checks')])).toBe('build');
+    expect(resumeWriteStep(steps, [gates('g1', [ok('test-scope'), bad('must-fail')], 'must-fail')])).toBe('test');
+    expect(resumeWriteStep(steps, [gates('g3', [bad('verdict')], 'verdict')])).toBe('build');
+    // a passed gate step: the first writing step after it; none after the last one
+    expect(resumeWriteStep(steps, [gates('g1', [ok('test-scope'), ok('must-fail')], 'must-fail')])).toBe('build');
+    expect(resumeWriteStep(steps, [gates('g1', [ok('test-passes')], 'test-passes')])).toBe('docs');
+    expect(resumeWriteStep(steps, [gates('g2', [ok('unit')], 'checks-full')])).toBeUndefined();
+    // env_error: the gate runs again after the writing step before it
+    expect(resumeWriteStep(steps, [gates('g1', [{ gate: 'lint', status: 'env_error' }], 'checks')])).toBe('docs');
+    // a writing turn that never reached a gate, a broken step guard: that step again
+    expect(resumeWriteStep(steps, [gates('g1', [bad('integrity')], 'checks'), ev('agent_prompt', { phase: 'implement', step: 'build' })])).toBe('build');
+    expect(resumeWriteStep(steps, [ev('agent_prompt', { phase: 'implement', step: 'test' }), ev('agent_prompt', { phase: 'ask' })])).toBe('test');
+    expect(resumeWriteStep(steps, [ev('step_guard_failed', { step: 'docs' })])).toBe('docs');
+    // the plan gate and a review turn decide nothing; nothing recorded = no answer
+    expect(resumeWriteStep(steps, [gates('g1', [bad('integrity')], 'checks'), gates('plan', [ok('plan')], 'plan-gate'), ev('agent_prompt', { phase: 'review', step: 'review' })])).toBe('build');
+    expect(resumeWriteStep(steps, [])).toBeUndefined();
+  });
+
+  it('resumeWriteStep: a run recorded without its step is matched by stage and gate names', () => {
+    // `checks` is the only g1 step that runs `integrity` and has no named gates of its own
+    expect(resumeWriteStep(steps, [gates('g1', [ok('lint'), ok('typecheck'), bad('integrity')])])).toBe('build');
+    expect(resumeWriteStep(steps, [gates('g1', [ok('test-scope'), bad('must-fail')])])).toBe('test');
+    expect(resumeWriteStep(steps, [gates('g1', [bad('test-passes')])])).toBe('build');
+    expect(resumeWriteStep(steps, [gates('g2', [bad('unit')])])).toBe('build');
+    expect(resumeWriteStep(steps, [gates('g4', [bad('diff-size')])])).toBe('build');
+    // a writing turn recorded before turns carried their step: no answer (the last writing step, as before)
+    expect(resumeWriteStep(steps, [ev('agent_prompt', { phase: 'implement' })])).toBeUndefined();
+    // two gate steps that fit and disagree: no answer
+    const twice = [...steps.slice(0, -1), { id: 'checks-2', kind: 'gate' as const, stage: 'g1' as const, gates: ['quick', 'integrity'], on_fail: 'docs' }, steps.at(-1)!];
+    expect(resumeWriteStep(twice, [gates('g1', [bad('integrity')])])).toBeUndefined();
+    expect(resumeWriteStep(twice, [gates('g1', [bad('integrity')], 'checks-2')])).toBe('docs');
+  });
+
+  it('a session that ended after a failed integrity check goes on at `build`: no new plan, no new test', async () => {
+    let checks = 0;
+    const x = harness({
+      gates: {
+        stages: {
+          g1: (input) => (input.step !== 'checks' ? [gatePass(input.step ?? 'g1')] : checks++ === 0 ? [gatePass('lint'), gateFail('integrity', 'package.json: the scripts section changed')] : [gatePass('lint'), gatePass('integrity')]),
+        },
+      },
+    });
+    const init = x.gates.init.bind(x.gates);
+    x.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":"start"}' });
+    // test = round 1, build = 2, docs = 3; `checks` fails in round 3, the last one allowed
+    const failed = await x.run({ flowDef: JSON.stringify(flow()), description: 'greeting missing', maxIterations: 3 });
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'max_iterations', iteration: 3 });
+    expect(x.audit.list({ taskId: failed.id }).filter((e) => e.type === 'gate_results').map((e) => (e.payload as { step?: string }).step)).toEqual(['plan-gate', 'must-fail', 'test-passes', 'checks']);
+    expect(x.orchestrator.resumeCheck(failed.id, 'REVIEWING')).toBe('integrity_failed');
+    expect(x.orchestrator.resumeCheck(failed.id, 'IMPLEMENTING')).toBeNull();
+    expect(x.orchestrator.resumeStep(failed.id)).toBe('build');
+
+    const before = x.audit.list({ taskId: failed.id }).length;
+    await x.orchestrator.resume(failed.id, { from: 'IMPLEMENTING' });
+    await x.orchestrator.whenIdle();
+    expect(x.tasks.get(failed.id)).toMatchObject({ state: 'PR_CREATED', iteration: 5 });
+    const after = x.audit.list({ taskId: failed.id }).slice(before);
+    const turns = after.filter((e) => e.type === 'agent_prompt').map((e) => e.payload as { phase: string; step?: string; agent?: string; prompt: string });
+    // the builder first, with what the integrity check found; then the docs step and the two reviewers. No planner, no tester.
+    expect(turns.map((t) => `${t.step}:${t.agent ?? '-'}`)).toEqual(['build:builder', 'docs:-', 'review:reviewer', 'review:security']);
+    expect(turns[0]!.prompt).toContain('package.json: the scripts section changed');
+    expect(after.filter((e) => e.type === 'gate_results').map((e) => (e.payload as { step?: string }).step)).toEqual(['test-passes', 'checks', 'checks-full', 'verdict', 'diff-size']);
+  });
+
+  it('an env_error at `checks` resumes at the step before it, not at the start of the flow', async () => {
+    const x = harness({ gates: { stages: { g1: (input) => (input.step === 'checks' ? [gateEnvError('lint')] : [gatePass(input.step ?? 'g1')]) } } });
+    const init = x.gates.init.bind(x.gates);
+    x.gates.init = async (input) => ({ ...(await init(input)), exportBaseline: () => '{"v":"start"}' });
+    const failed = await x.run({ flowDef: JSON.stringify(flow()), description: 'greeting missing' });
+    expect(failed).toMatchObject({ state: 'FAILED', endReason: 'gate_env_error' });
+    expect(x.orchestrator.resumeStep(failed.id)).toBe('docs');
   });
 });

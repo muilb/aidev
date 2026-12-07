@@ -23,6 +23,10 @@ describe('coordinator card (B-086)', () => {
   it('counts children: done = PR_CREATED, running = started and not ended', () => {
     expect(childCounts([])).toEqual({ done: 0, running: 0, waiting: 0, ended: 0, total: 0 });
     expect(childCounts([child(1, 'PR_CREATED'), child(2, 'IMPLEMENTING'), child(3, 'AWAITING_PR_APPROVAL'), child(4, 'CREATED'), child(5, 'FAILED'), child(6, 'STOPPED')])).toEqual({ done: 1, running: 2, waiting: 1, ended: 2, total: 6 });
+    // B-115: a session that was run again is history; only the session that replaced it counts
+    expect(childCounts([{ ...child(5, 'FAILED'), replacedBy: 7 }, child(6, 'PR_CREATED'), child(7, 'IMPLEMENTING')])).toEqual({ done: 1, running: 1, waiting: 0, ended: 0, total: 2 });
+    expect(childStatus({ state: 'FAILED', waitingOn: [], replacedBy: 7 })).toEqual({ text: 'failed · run again as #7', tone: 'idle' });
+    expect(childStatus({ state: 'STOPPED', waitingOn: [], replacedBy: 9 })).toEqual({ text: 'stopped · run again as #9', tone: 'idle' });
     expect(isChildRunning('REVIEWING')).toBe(true);
     expect(isChildRunning('CREATED')).toBe(false);
     expect(isChildRunning('PR_CREATED')).toBe(false);
@@ -81,6 +85,14 @@ describe('coordinator card (B-086)', () => {
       [14, 'ui', 'waiting for #12', 'on top of #12'],
       [15, '', 'waiting for #14', ''],
       [null, 'gone', 'no session', 'after #14'],
+    ]);
+    // B-115: a session that runs another one again carries that one's split name (also over two runs)
+    const rerun = [{ ...child(12, 'FAILED'), replacedBy: 16 }, { ...child(16, 'STOPPED'), replacedBy: 17 }, child(17, 'IMPLEMENTING'), child(14, 'CREATED')];
+    expect(epicSessionRows({ children: rerun, split: split.slice(0, 2) }).map((r) => [r.seq, r.name, r.status])).toEqual([
+      [12, 'api', 'failed · run again as #16'],
+      [14, 'ui', 'queued'],
+      [16, 'api', 'stopped · run again as #17'],
+      [17, 'api', 'running'],
     ]);
     expect(epicSessionRows({ children: [] })).toEqual([]);
     expect(depNote('waiting for #3, #5', 'after #3, after #5')).toBe('');

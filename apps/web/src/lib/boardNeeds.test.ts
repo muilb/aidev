@@ -54,6 +54,9 @@ describe('finished sessions (B-104)', () => {
     expect(groupSummary(sessions, finished)).toBe('2 / 8 PRs created · 1 running · 1 needs you · 2 waiting · 1 failed · 1 stopped');
     expect(groupSummary([session(), session({ seq: 2, pendingApproval: 'pr' }), session({ seq: 3, pendingApproval: 'pr' })], [])).toBe('0 / 3 PRs created · 1 running · 2 need you');
     expect(groupSummary([], [fin()])).toBe('1 / 1 PR created');
+    // B-115: a session that was run again is not counted; the session that replaced it is
+    expect(groupSummary([session({ seq: 5 })], [fin({ state: 'FAILED', replacedBy: 5 }), fin({ state: 'STOPPED' })])).toBe('0 / 2 PRs created · 1 running · 1 stopped');
+    expect(finishedStatus(fin({ state: 'FAILED', endReason: 'agent_error', replacedBy: 5 }))).toEqual({ text: 'failed · run again as #5', tone: 'idle' });
   });
 });
 

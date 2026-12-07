@@ -51,6 +51,8 @@ export interface BoardFinishedSession {
   prUrl: string | null;
   /** When it reached that state (`updatedAt`). */
   endedAt: string;
+  /** B-115: `#seq` of the session the user started to run this one again. */
+  replacedBy?: number;
   epic?: { taskId: string; seq: number; description: string; ended?: 'signed_off' | 'ended' };
 }
 
@@ -190,7 +192,7 @@ export interface BoardCoordinator {
   /** B-110 (D-181): the flow the sessions of this epic run unless a part of a split names its own; null = chosen per session. */
   sessionFlow: string | null;
   /** `approvePlan` / `approvePR` (B-106): what this session asks to approve, as stored now. */
-  children: { taskId: string; seq: number; state: string; approvePlan: boolean; approvePR: boolean; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
+  children: { taskId: string; seq: number; state: string; approvePlan: boolean; approvePR: boolean; /** B-115: `#seq` of the session the user started to run this one again */ replacedBy?: number; waitingOn: { taskId: string; seq: number; state: string; kind: string }[] }[];
   openProposals: { id: number; kind: string; payload: unknown; rationale?: string }[];
   /** B-086: waiting in the queue for a slot (not started yet). */
   queued: boolean;
@@ -352,7 +354,7 @@ export async function buildBoard(ctx: AppContext, projectId: string | undefined,
       const running = epic ? !isTerminalState(epic.state) : false;
       const ended = epic && !running ? epicEnd(epic.id) : undefined;
       if (!keepsFinished(t.updatedAt, epic ? { running } : null, now)) return [];
-      const f: BoardFinishedSession = { finished: true, taskId: t.id, seq: t.seq, projectId: t.projectId, description: t.description, state: t.state, endReason: t.endReason ?? null, flow: t.flowDef ? 'override' : (t.flow ?? 'standard'), prUrl: t.prUrl ?? null, endedAt: t.updatedAt };
+      const f: BoardFinishedSession = { finished: true, taskId: t.id, seq: t.seq, projectId: t.projectId, description: t.description, state: t.state, endReason: t.endReason ?? null, flow: t.flowDef ? 'override' : (t.flow ?? 'standard'), prUrl: t.prUrl ?? null, endedAt: t.updatedAt, ...(ctx.tasks.list({ rerunOf: t.id })[0] ? { replacedBy: ctx.tasks.list({ rerunOf: t.id })[0]!.seq } : {}) };
       if (epic) f.epic = { taskId: epic.id, seq: epic.seq, description: epic.description, ...(ended ? { ended } : {}) };
       return [f];
     })
@@ -471,7 +473,7 @@ function buildCoordinators(ctx: AppContext, projectId: string | undefined): Boar
         approvePlan: t.approvePlan,
         approvePR: t.approvePR,
         sessionFlow: epicSessionFlow(t) ?? null,
-        children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR, waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
+        children: children.map((c) => ({ taskId: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR, ...(ctx.tasks.list({ rerunOf: c.id })[0] ? { replacedBy: ctx.tasks.list({ rerunOf: c.id })[0]!.seq } : {}), waitingOn: orchestrator.waitingOn(c.id).map((w) => ({ taskId: w.taskId, seq: w.seq, state: w.state, kind: w.kind })) })),
         openProposals: proposals.filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: p.kind, payload: p.payload, ...(rationales.has(p.id) ? { rationale: rationales.get(p.id) } : {}) })),
         queued: queued.has(t.id),
         ...(orchestrator.coordinatorSlot(t.id) ? { slot: orchestrator.coordinatorSlot(t.id) } : {}),

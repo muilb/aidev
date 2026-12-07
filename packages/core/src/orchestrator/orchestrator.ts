@@ -182,6 +182,18 @@ export interface ForkOptions {
   budgetCap?: number | null;
 }
 
+/** B-115: thrown by Orchestrator.rerun; `code` is machine-readable (API 404/409). */
+export type RerunBlocker = 'not_found' | 'coordinator' | 'not_ended' | 'finished' | 'already_rerun';
+export class RerunError extends Error {
+  constructor(
+    readonly code: RerunBlocker,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RerunError';
+  }
+}
+
 /** Thrown by Orchestrator.forkTask; `code` is machine-readable (API 404/409). */
 export class ForkError extends Error {
   constructor(
@@ -1127,6 +1139,81 @@ export class Orchestrator {
       flow: src.flow,
       flowDef: src.flowDef,
     });
+  }
+
+  /** B-115: why `taskId` cannot be run again from the start (null = it can). Synchronous; the views show it. */
+  rerunCheck(taskId: string): RerunBlocker | null {
+    const t = this.deps.tasks.get(taskId);
+    if (!t) return 'not_found';
+    if (t.kind === 'coordinator') return 'coordinator';
+    if (t.state === 'PR_CREATED') return 'finished';
+    if (t.state !== 'FAILED' && t.state !== 'STOPPED') return 'not_ended';
+    return this.deps.tasks.list({ rerunOf: t.id }).length > 0 ? 'already_rerun' : null;
+  }
+
+  /**
+   * B-115 (D-185): run an ended session again from the start. The old session is not touched (its branch, worktree and audit
+   * stay): a new session is created with the same settings, on the commit the repository is at now, and takes the old one's
+   * place — same epic (`parentTaskId`), the same dependencies, and every session that waited for the old one now waits for
+   * the new one. Only a FAILED or STOPPED session, once (`already_rerun` names the session that replaced it).
+   */
+  rerun(taskId: string): Task {
+    const old = this.deps.tasks.get(taskId);
+    const blocker = this.rerunCheck(taskId);
+    if (!old || blocker) {
+      const by = old && this.deps.tasks.list({ rerunOf: old.id })[0];
+      const why: Record<RerunBlocker, string> = {
+        not_found: `task not found: ${taskId}`,
+        coordinator: 'an epic cannot be run again; create it again',
+        finished: `session #${old?.seq} created its PR; there is nothing to run again`,
+        not_ended: `session #${old?.seq} is ${old?.state}; only a failed or stopped session can be run again`,
+        already_rerun: `session #${old?.seq} was already run again as session #${by?.seq}`,
+      };
+      throw new RerunError(blocker ?? 'not_found', why[blocker ?? 'not_found']);
+    }
+    const run = (): Task => {
+      const task = this.createTask(
+        {
+          projectId: old.projectId,
+          description: old.description,
+          // The skill as requested (null = Auto), not the one the Decider picked last time.
+          skill: old.skill,
+          approvePlan: old.approvePlan,
+          approvePR: old.approvePR,
+          maxIterations: old.maxIterations,
+          budgetCap: old.budgetCap,
+          implementerProvider: old.implementerProvider,
+          implementerModel: old.implementerModel,
+          implementerEffort: old.implementerEffort,
+          reviewerProvider: old.reviewerProvider,
+          reviewerModel: old.reviewerModel,
+          reviewerEffort: old.reviewerEffort,
+          forkedFrom: old.forkedFrom,
+          forkPoint: old.forkPoint,
+          flow: old.flow,
+          flowDef: old.flowDef,
+          parentTaskId: old.parentTaskId,
+          rerunOf: old.id,
+        },
+        { dependsOn: this.dependencies(old.id).map((d) => ({ taskId: d.dependsOn, kind: d.kind })) },
+      );
+      // Sessions that waited for the old one would wait for ever (a FAILED dependency never becomes PR_CREATED).
+      const moved: { taskId: string; seq: number }[] = [];
+      for (const d of this.deps.taskDeps?.list({ dependsOn: old.id }) ?? []) {
+        const waiting = this.deps.tasks.get(d.taskId);
+        if (!waiting || waiting.state === 'PR_CREATED') continue;
+        this.depStore().remove(d.taskId, old.id);
+        this.record({ type: 'deps_changed', taskId: d.taskId, removed: { dependsOn: old.id, kind: d.kind }, deps: this.dependencies(d.taskId) }, 'user');
+        this.storeDependency(d.taskId, { taskId: task.id, kind: d.kind });
+        moved.push({ taskId: waiting.id, seq: waiting.seq });
+      }
+      this.record({ type: 'task_rerun', taskId: old.id, by: task.id, bySeq: task.seq }, 'user');
+      this.record({ type: 'task_rerun_of', taskId: task.id, of: old.id, ofSeq: old.seq, moved }, 'user');
+      return task;
+    };
+    const task = this.atomic(run);
+    this.depsChanged();
+    return task;
   }
 
   /**

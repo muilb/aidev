@@ -316,6 +316,13 @@ export function applyEvent(model: TimelineModel, ev: WireEvent): TimelineModel {
       const label = (x: { approvePlan?: unknown; approvePR?: unknown } | undefined) => [x?.approvePlan && 'plan', x?.approvePR && 'PR'].filter(Boolean).join(' + ') || 'none';
       return addItem(m, it, { ...base, kind: 'info', title: `Approvals changed${d.epicTaskId ? ' for the epic' : ''}: ${label(d.previous)} → ${label(d)}` });
     }
+    case 'task_rerun':
+      // B-115: the user started a new session for this one; this session itself did not change.
+      return addItem(m, it, { ...base, kind: 'info', title: `Run again from the start as session #${d.bySeq ?? '?'}` });
+    case 'task_rerun_of': {
+      const moved = Array.isArray(d.moved) ? (d.moved as { seq?: unknown }[]).map((x) => `#${String(x.seq ?? '?')}`) : [];
+      return addItem(m, 0, { ...base, kind: 'info', title: `Started to run session #${d.ofSeq ?? '?'} again from the start`, ...(moved.length ? { detail: `${moved.join(', ')} now wait${moved.length === 1 ? 's' : ''} for this session` } : {}) });
+    }
     case 'task_warning':
       return addItem({ ...m, warnings: [...m.warnings, ...((d.warnings ?? []) as string[])] }, 0, { ...base, kind: 'info', title: `Warning: ${(d.warnings ?? []).join('; ')}` });
     case 'pr_created':

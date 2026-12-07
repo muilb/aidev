@@ -42,7 +42,9 @@ export const approveLabel = (kind: 'plan' | 'pr'): string => (kind === 'plan' ? 
 /* ---- finished sessions ---- */
 
 /** Status of a finished card, in the board vocabulary: "PR created", "failed · max iterations reached", "stopped". */
-export function finishedStatus(f: Pick<BoardFinished, 'state' | 'endReason'>): { text: string; tone: StatusTone } {
+export function finishedStatus(f: Pick<BoardFinished, 'state' | 'endReason' | 'replacedBy'>): { text: string; tone: StatusTone } {
+  // B-115: "failed · run again as #81" says more than the old reason once the session was run again.
+  if (f.replacedBy && f.state !== 'PR_CREATED') return childStatus({ state: f.state, waitingOn: [], replacedBy: f.replacedBy });
   const st = childStatus({ state: f.state, waitingOn: [] });
   const why = f.state === 'PR_CREATED' ? '' : reasonLabel(f.endReason);
   return { text: why ? `${st.text} · ${why}` : st.text, tone: st.tone };
@@ -61,7 +63,9 @@ export interface BoardGroup extends SessionGroup<BoardSession> {
 }
 
 /** Progress of a group in one line; zero counts are left out (the PR count always shows). */
-export function groupSummary(sessions: readonly BoardSession[], finished: readonly Pick<BoardFinished, 'state'>[]): string {
+export function groupSummary(sessions: readonly BoardSession[], all: readonly Pick<BoardFinished, 'state' | 'replacedBy'>[]): string {
+  // B-115: a session that was run again is history; the session that replaced it is the one counted.
+  const finished = all.filter((f) => !f.replacedBy);
   const total = sessions.length + finished.length;
   const done = finished.filter((f) => f.state === 'PR_CREATED').length;
   const failed = finished.filter((f) => f.state === 'FAILED').length;

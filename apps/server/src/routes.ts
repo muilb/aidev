@@ -1,4 +1,4 @@
-import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowAgentNames, flowUsesAgents, loadRoster, withSessionAgents, type ResolvedAgent, loadFlow, loadFlowAt, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
+import { ApprovalsError, AskError, AgentsConfigError, FlowsConfigError, flowAgentIssues, flowAgentNames, flowUsesAgents, loadRoster, withSessionAgents, type ResolvedAgent, loadFlow, loadFlowAt, loadFlows, parseFlow, type FlowDefinition, type FlowIssue, type Project, type Skill, type Task, GateSelfTestError, BaseSyncError, DependencyError, ForkError, GatesConfigError, RerunError, ResumeError, getAuthStatuses, implementerProviderError, isTerminalState, selfTestGate, type ForkOptions, type OrchestratorEvent, type ResumeOptions } from '@aidev/core';
 import { basename } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -156,7 +156,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     }
     return typeof p.to === 'string' && typeof p.iteration === 'number' ? { to: p.to, iteration: p.iteration } : undefined;
   };
-  const agentCtx = { settings, env: ctx.env, seqOf: (id: string) => tasks.get(id)?.seq, skillOf, lastResumed };
+  const agentCtx = {
+    settings,
+    env: ctx.env,
+    seqOf: (id: string) => tasks.get(id)?.seq,
+    skillOf,
+    lastResumed,
+    // B-115: the session started to run `id` again, if any.
+    replacedBy: (id: string) => {
+      const by = tasks.list({ rerunOf: id })[0];
+      return by ? { id: by.id, seq: by.seq } : undefined;
+    },
+  };
   const getTask = (id: string) => {
     const t = tasks.get(id);
     if (!t) throw new HttpError(404, 'task not found');
@@ -440,6 +451,44 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       return { task: await view(task.id) };
     } catch (e) {
       if (!(e instanceof ForkError)) throw e;
+      return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code });
+    }
+  });
+
+  /**
+   * B-115 (D-185): `POST /api/tasks/:id/rerun` → 201 `{task, warnings}`: run a FAILED or STOPPED session again from the start.
+   * A new session with the same settings starts on the commit the repository is at now and takes the old one's place (epic,
+   * dependencies, the sessions that waited for it). The old session is not touched. The same checks as at creation run first
+   * (skill, flow and agents as committed, models). Errors `{error, code}`: 404 not_found; 409 coordinator | not_ended |
+   * finished | already_rerun | no_project; 400 as `POST /api/tasks` (e.g. not_committed); 422 model unavailable.
+   */
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/rerun', async (req, reply) => {
+    const src = getTask(req.params.id);
+    const blocker = orchestrator.rerunCheck(src.id);
+    const project = projects.get(src.projectId);
+    if (!blocker && !project) return reply.code(409).send({ error: 'the project of this session no longer exists', code: 'no_project' });
+    if (!blocker && project) {
+      const chosenSkill = src.skill ? await skills.get(src.skill, project.path) : undefined;
+      if (src.skill && !chosenSkill) throw new HttpError(400, `unknown skill: ${src.skill}`);
+      if (chosenSkill?.source === 'project' && (await committedFile(project.path, `.aidev/skills/${chosenSkill.name}/skill.yaml`)) === null && !(await skills.get(chosenSkill.name))) {
+        return reply.code(400).send({ error: `skill "${chosenSkill.name}" is not committed yet: it is in .aidev/skills of your working directory, but a session runs on the last commit. ${COMMIT_AIDEV}`, code: 'not_committed' });
+      }
+      const flowChoice = await resolveFlowChoice(src.flowDef ? { flowOverride: JSON.parse(src.flowDef) as Record<string, unknown> } : { flow: src.flow }, project.path, chosenSkill);
+      if (flowChoice.reply) return reply.code(400).send(flowChoice.reply);
+      const sel = { implementerProvider: src.implementerProvider, implementerModel: src.implementerModel, implementerEffort: src.implementerEffort, reviewerProvider: src.reviewerProvider, reviewerModel: src.reviewerModel, reviewerEffort: src.reviewerEffort };
+      const blocked = unavailableAgent(sel, undefined, chosenSkill);
+      if (blocked) return reply.code(422).send(blocked);
+      const blockedAgent = flowChoice.agents && unavailableFlowAgent(flowChoice.agents, sel, chosenSkill);
+      if (blockedAgent) return reply.code(422).send(blockedAgent);
+    }
+    try {
+      const warnings = project ? await aidevWarnings(project.path).catch(() => []) : [];
+      const task = orchestrator.rerun(src.id);
+      if (warnings.length > 0) audit.append({ taskId: task.id, actor: 'system', type: 'task_warning', payload: { warnings } });
+      void reply.code(201);
+      return { task: await view(task.id), warnings };
+    } catch (e) {
+      if (!(e instanceof RerunError)) throw e;
       return reply.code(e.code === 'not_found' ? 404 : 409).send({ error: e.message, code: e.code });
     }
   });

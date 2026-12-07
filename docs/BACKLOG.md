@@ -152,6 +152,8 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-111 | Flow, agent, skill của project chưa commit: báo ngay lúc tạo session/epic (trước đây tạo được rồi session hỏng `config_error` ở bước đầu); form đánh dấu "not committed"; coordinator được biết lý do session con lỗi | M10 | S | B-054, B-066, B-110 | done |
 | B-112 | Lượt agent hỏng vì lỗi tạm thời của provider (529 Overloaded, 5xx, rớt kết nối): aidev tự chờ rồi chạy lại lượt đó (30 s, 90 s, 3 phút) thay vì cho cả session FAILED; giao diện nói rõ đang chờ chạy lại | M10 | S | B-111 | done |
 | B-113 | Thẻ lượt agent ghi tên bước của flow ("step test", "step build") thay cho chữ "implementing" khi bước không tên là implement; sự kiện của lượt có thêm `step` | M10 | S | B-066, B-112 | done |
+| B-114 | Coordinator được biết flow của từng session và được giải thích rằng dãy 6 chặng tiến độ không phải danh sách bước của flow (trước đây nó báo nhầm "session không chạy flow đã chọn") | M10 | S | B-064, B-110 | done |
+| B-115 | Nút "Run again from the start" cho session FAILED / STOPPED: tạo session mới cùng cấu hình trên commit hiện tại, thay chỗ session cũ trong epic (session đang chờ session cũ chuyển sang chờ session mới) | M10 | M | B-058, B-063, B-111 | done |
 
 ## 4. Chi tiết từng item
 
@@ -1046,6 +1048,30 @@ Từ lần test thật sau B-112: session #77 (flow `test-first`), lượt `@tes
 - **Kiểm chứng:** `pnpm test` (web 425, core 916, server 288). Test: flow `bugfix` ghi `step` = `repro`, `fix`, `review` trên các lượt; lượt `ask` không có `step`; `agent_retry` có `step`; `turnLabel`; mục timeline giữ `step`. 12 snapshot chuỗi sự kiện (`eventSequence.test.ts`) cập nhật: đã so lại, chỉ đổi mã băm payload của `agent_prompt` / `agent_event` (thêm `step`), thứ tự và loại sự kiện không đổi. Fake mode trên trình duyệt: flow `bugfix` hiện "step repro", "step fix", "reviewing"; flow `standard` vẫn "planning", "implementing", "reviewing" (`docs/evidence/AH1-turn-card-names-flow-step.png`).
 - **Chưa kiểm:** chưa chạy với provider thật và flow `test-first` của người dùng (fake mode không chạy qua được bước `test` của flow đó); chưa chạy trên Windows.
 - **Giới hạn:** session chạy trước bản này (như #77) không có `step` trong sự kiện đã ghi, nên vẫn hiện "implementing". Ô tiến độ ở đầu trang session ("Implement round N") và tên trạng thái `IMPLEMENTING` không đổi.
+
+### B-114 — Coordinator biết flow của session, không nhầm dãy tiến độ với bước của flow (2026-12-07)
+
+Từ lần test thật: coordinator của một epic flow `test-first` gửi Brief "#79 và #80 chỉ hiển thị các bước plan, approval, implement, gates, review, pr … có thể hai session đang chạy flow khác". Hai session đó thực ra chạy đúng `test-first` (lượt `@tester` bị chặn ghi `src/render.js` vì bước `test` chỉ cho ghi file test). Quyết định ở D-186.
+
+- **Nguyên nhân:** dòng mô tả mỗi session trong prompt của coordinator có `steps=plan:done,approval:skipped,implement:running,…`: đây là dãy 6 chặng cố định dùng cho thanh tiến độ, giống nhau với mọi flow, nhưng mang tên `steps` và không kèm tên flow của session. Coordinator đọc `.aidev/flows/test-first.yaml`, so với dãy đó và kết luận sai.
+- **Sửa:** dòng session có thêm `flow=<tên>` (flow đã lưu, tên trong flow đã sửa, `standard` khi session đã chạy mà không lưu flow; session chưa chạy và để Auto thì không ghi). `steps=` đổi tên thành `progress=`. Phần "Sessions of this epic" của prompt có thêm một đoạn cách đọc: `progress` là 6 chặng cố định, không phải danh sách bước của flow, không được báo sai flow dựa vào nó.
+- **Kiểm chứng:** test core (dòng session với các trường hợp flow; đoạn giải thích trong prompt, không có khi chưa có session) và test server (prompt lượt 2 của coordinator có `flow=… progress=plan:…`, không còn `steps=`).
+- **Chưa kiểm:** chưa chạy với provider thật, nên chưa biết coordinator thật còn báo nhầm hay không.
+- **Chưa làm:** coordinator vẫn chưa được cho biết session đang ở bước nào của flow (chỉ có 6 chặng); phần tiến độ theo bước flow hiện chỉ tính ở web (`swimlane.ts`).
+
+### B-115 — "Run again from the start" cho session hỏng hoặc bị dừng (2026-12-07)
+
+Mục "Chưa làm" (1) của B-111 và B-112: session hỏng trước khi có plan không Resume được; trong epic, các session chờ nó đứng mãi. Người dùng yêu cầu làm. Quyết định ở D-185.
+
+- **Cách làm:** không chạy lại tại chỗ. Bấm nút thì tạo **một session mới** với cùng cấu hình (mô tả, skill đã chọn, flow / flow đã sửa, approvals, số vòng tối đa, ngân sách token, agent, điểm fork), chạy trên commit hiện tại của repo. Session cũ, nhánh, worktree và lịch sử của nó giữ nguyên. Session mới thay chỗ session cũ: cùng epic (`parentTaskId`), cùng các phụ thuộc; mọi session đang chờ session cũ (chưa PR_CREATED) được chuyển sang chờ session mới, giữ kiểu `after` / `stack`. Vì là session mới nên có **số mới** (ví dụ #76 → #81).
+- **Điều kiện:** chỉ session FAILED hoặc STOPPED; không áp dụng cho epic (coordinator), session đang chạy / đang xếp hàng, session đã có PR; mỗi session chỉ chạy lại một lần (muốn chạy lại nữa thì bấm trên session mới). Trước khi tạo, server kiểm lại như lúc tạo session: skill, flow và agent theo commit cuối (B-111), model khả dụng.
+- **Core:** `Orchestrator.rerun` / `rerunCheck`, `RerunError`; cột `tasks.rerun_of` (migration 14); sự kiện `task_rerun` (trên session cũ) và `task_rerun_of` (trên session mới, kèm danh sách session được chuyển sang chờ nó). Tất cả trong một transaction.
+- **Server:** `POST /api/tasks/:id/rerun` → 201 `{task, warnings}`; lỗi 404 `not_found`, 409 `coordinator | not_ended | finished | already_rerun | no_project`, 400 như lúc tạo (ví dụ `not_committed`), 422 model. TaskView có `rerunOfSeq`, `replacedBy`, `rerunBlocker`; session con trong epic và session đã kết thúc trên board có `replacedBy`.
+- **Giao diện:** trong khung lỗi của session có nút "Run again from the start" kèm câu nói rõ điều sẽ xảy ra; bấm xong chuyển sang session mới. Session cũ hiện "This session was run again from the start as session #N" (không còn nút). Session mới hiện "This session runs session #M again from the start". Trên board: session cũ ghi "failed · run again as #N", không còn được đếm trong "x / y PRs created"; session mới mang tên phần split của session cũ. Timeline của hai session có dòng tương ứng.
+- **Coordinator:** dòng của session cũ có `replaced_by=#N`, prompt giải thích session cũ là lịch sử, đánh giá theo session #N.
+- **Kiểm chứng:** `pnpm test` (web 429, core 921, server 289). Test core `rerun.test.ts`: session hỏng → session mới chạy tới PR, session cũ không đổi; các trường hợp bị từ chối; trong epic: giữ parent và phụ thuộc, session chờ được chuyển (`after` và `stack`) rồi chạy sau khi session mới có PR. Test server: route với một session con bị dừng của epic (201, 409 `not_ended` / `already_rerun` / `coordinator`, 404, view và board). Fake mode trên trình duyệt với epic 3 session: dừng #2 (session #3 đang chờ nó), bấm nút → #5 được tạo, #3 chuyển sang chờ #5, board ghi "0 / 3 PRs created" và "stopped · run again as #5" (`docs/evidence/AI1-run-again-button.png`, `AI2-new-session-runs-again.png`, `AI3-board-epic-after-run-again.png`).
+- **Chưa kiểm:** chưa chạy với provider thật, chưa chạy trên Windows. Trường hợp chạy lại bị từ chối vì flow chưa commit dùng chung hàm kiểm của lúc tạo session (đã có test ở B-111) nhưng chưa có test riêng cho route này.
+- **Giới hạn:** (1) Session mới bắt đầu từ đầu, không lấy lại phần việc trên nhánh của session cũ (muốn giữ thì dùng Resume hoặc Fork). (2) Session cũ vẫn Resume được nếu đủ điều kiện; khi đó cả hai cùng chạy, và các session khác chỉ còn chờ session mới. (3) Flow do Decider chọn ở lần chạy trước (Auto) được giữ nguyên cho session mới, không hỏi lại. (4) Dòng đầu trang board ("4 child sessions") vẫn đếm cả session cũ.
 
 ## 5. Làm tiếp theo
 

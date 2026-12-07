@@ -27,7 +27,8 @@ import type { DiffResult, Workspace, WorkspaceHandle } from '../workspace/types.
 import type { AgentRole, OrchestratorEventBody, ResumeAgentOverride, UsageTotals } from './events.js';
 import { implementerProviderError, type ResolveProvider } from './agentProviders.js';
 import { budgetTokens, effectiveBudgetCap, tokensUsedBy } from './budget.js';
-import { childLine, proposalLine, runCoordinatorLoop } from './coordinator.js';
+import { childLine, epicSessionFlow, proposalLine, runCoordinatorLoop } from './coordinator.js';
+export { epicSessionFlow };
 import { lastCommitSha, openBaseSync, type BaseSyncPending } from './crossSession.js';
 import { dedupeFindings, findingSetKey, gateFindings, lastRoundFindings } from './findings.js';
 import { askPrompt, askProposalPrompt, implementPrompt, planPrompt, reviewPrompt, reviewRetryPrompt, truncateText, withHandoffs, type HandoffSection } from './prompts.js';
@@ -445,20 +446,6 @@ function isStandardTask(task: Pick<Task, 'flow' | 'flowDef'>): boolean {
   return !task.flowDef && (task.flow === null || task.flow === DEFAULT_FLOW);
 }
 
-/**
- * B-110 (D-181): the name of the flow a coordinator task carries for its sessions (`tasks.flow`, or the name inside an
- * edited definition in `flow_def`); undefined when the user chose none (each session then gets its flow as before).
- */
-export function epicSessionFlow(task: Pick<Task, 'flow' | 'flowDef'>): string | undefined {
-  if (!task.flowDef) return task.flow ?? undefined;
-  try {
-    const name = (JSON.parse(task.flowDef) as { name?: unknown }).name;
-    return typeof name === 'string' && name ? name : 'custom';
-  } catch {
-    return 'custom';
-  }
-}
-
 /** Most tasks whose resume shape is cached at once (oldest-used dropped first). */
 const FLOW_SHAPE_CACHE_MAX = 64;
 
@@ -762,7 +749,7 @@ export class TaskRunner {
       epic: ctx.task.description,
       proposal: `proposal ${proposal.id} ${proposal.kind}: ${truncateText(JSON.stringify(proposal.payload, null, 1), 8000)}`,
       rationale,
-      children: co.children(this.taskId).map((c) => childLine(c, co.dependsOn(c.id), this.deps.childSummary?.(c))),
+      children: co.children(this.taskId).map((c) => childLine(c, co.dependsOn(c.id), this.deps.childSummary?.(c), this.deps.tasks.list({ rerunOf: c.id })[0])),
       others: (co.proposals?.list({ coordinatorTaskId: this.taskId }) ?? []).filter((p) => p.id !== proposal.id).map(proposalLine),
     });
     const done = this.answer(ctx, 'proposal', asked + 1, question, { proposalId: proposal.id, prompt });
@@ -1579,7 +1566,7 @@ export class TaskRunner {
       epic: task.description,
       ...(epicSessionFlow(task) ? { sessionFlow: epicSessionFlow(task)! } : {}),
       maxTurns: () => co.maxTurns(),
-      childLines: () => co.children(task.id).map((c) => childLine(c, co.dependsOn(c.id), deps.childSummary?.(c))),
+      childLines: () => co.children(task.id).map((c) => childLine(c, co.dependsOn(c.id), deps.childSummary?.(c), deps.tasks.list({ rerunOf: c.id })[0])),
       allChildrenEnded: () => {
         const kids = co.children(task.id);
         return kids.length > 0 && kids.every((c) => isTerminalState(c.state));

@@ -20,6 +20,7 @@ import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
 import { Markdown } from '../Markdown';
 import { ResumePanel } from '../ResumePanel';
+import { RerunButton, RerunOf } from '../RerunButton';
 import { ErrorCard, Timeline } from '../Timeline';
 
 /** B-102 (D-173): ask the agent about a session that ended FAILED / STOPPED, before deciding to resume or fork it. */
@@ -378,8 +379,10 @@ export function TaskDetailPage() {
           {t.endDetail ? ` (${relativeText(t.endDetail, model.worktree)})` : ''}
           <ErrorCard message={t.endDetail ?? ''} endReason={t.endReason} taskId={t.id} />
           {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={budgetUsed(summary.data)} />}
+          {!coordinator && <RerunButton task={t} />}
         </div>
       )}
+      <RerunOf task={t} />
       {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} cost={askCost(summary.data)} onAnswered={summary.reload} />}
       {model.warnings.length > 0 && (
         <div className="alert alert-wait" data-testid="task-warnings">

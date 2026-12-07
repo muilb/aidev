@@ -80,12 +80,31 @@ export function parseCoordinatorOutput(text: string): CoordinatorOutput {
   return { ok: false, issues: issues ?? [jsonError ?? 'no JSON object found'] };
 }
 
+/**
+ * B-110 (D-181): the name of the flow a coordinator task carries for its sessions (`tasks.flow`, or the name inside an
+ * edited definition in `flow_def`); undefined when the user chose none (each session then gets its flow as before).
+ */
+export function epicSessionFlow(task: Pick<Task, 'flow' | 'flowDef'>): string | undefined {
+  if (!task.flowDef) return task.flow ?? undefined;
+  try {
+    const name = (JSON.parse(task.flowDef) as { name?: unknown }).name;
+    return typeof name === 'string' && name ? name : 'custom';
+  } catch {
+    return 'custom';
+  }
+}
+
 /** One line per child session for the prompt: state, end, round, dependencies and the server's summary (never a transcript). */
-export function childLine(t: Task, dependsOn: Task[], extra?: string): string {
+export function childLine(t: Task, dependsOn: Task[], extra?: string, /** B-115: the session the user started to run this one again */ replacedBy?: Pick<Task, 'seq'>): string {
   const title = (t.description.split('\n')[0] ?? '').slice(0, 160);
   const parts = [`- #${t.seq} id=${t.id} state=${t.state}`];
   if (t.endReason) parts.push(`end=${t.endReason}`);
   if (t.iteration > 0) parts.push(`round=${t.iteration}`);
+  // B-114: the flow the session runs. Without it the coordinator compared the fixed six-stage progress (`extra`) with the flow
+  // file and reported a wrong flow. A session left to the Decider has no flow until it starts.
+  const flow = epicSessionFlow(t) ?? (t.state === 'CREATED' ? undefined : 'standard');
+  if (flow) parts.push(`flow=${flow}`);
+  if (replacedBy) parts.push(`replaced_by=#${replacedBy.seq}`);
   if (dependsOn.length) parts.push(`after=${dependsOn.map((d) => `#${d.seq}`).join(',')}`);
   if (extra) parts.push(extra);
   // B-111: why a session failed (the harness's own one-line reason), so the coordinator can say what to fix instead of guessing.

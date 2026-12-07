@@ -23,7 +23,7 @@ export * from './audit/auditLog.js';
 
 // Orchestrator
 export * from './orchestrator/orchestrator.js';
-export { TaskRunner, epicSessionFlow, type TaskRunnerConfig, type TaskRunnerDeps, type TaskRunnerHost } from './orchestrator/taskRunner.js';
+export { TaskRunner, epicSessionFlow, isTransientAgentError, type TaskRunnerConfig, type TaskRunnerDeps, type TaskRunnerHost } from './orchestrator/taskRunner.js';
 export * from './orchestrator/agentProviders.js';
 export type * from './orchestrator/events.js';
 export * from './orchestrator/stateMachine.js';

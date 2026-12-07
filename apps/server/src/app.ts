@@ -56,6 +56,8 @@ export interface AppOptions {
   now?: () => number;
   /** B-064: coordinator debounce (ms). Default AIDEV_COORDINATOR_DEBOUNCE_MS or the core default (30 s). */
   coordinatorDebounceMs?: number;
+  /** B-112 (D-183): waits before an agent turn is retried after a temporary provider error (tests pass short ones); default in core. */
+  agentRetryDelaysMs?: readonly number[];
 }
 
 export interface AppContext {
@@ -150,6 +152,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     providerConcurrency: saved.providerConcurrency,
     coordinatorMaxTurns: saved.coordinatorMaxTurns,
     // B-064: tests and fake runs may shorten the debounce (AIDEV_COORDINATOR_DEBOUNCE_MS); default 30 s.
+    ...(opts.agentRetryDelaysMs ? { agentRetryDelaysMs: opts.agentRetryDelaysMs } : {}),
     ...(opts.coordinatorDebounceMs !== undefined ? { coordinatorDebounceMs: opts.coordinatorDebounceMs } : env.AIDEV_COORDINATOR_DEBOUNCE_MS && Number.isFinite(Number(env.AIDEV_COORDINATOR_DEBOUNCE_MS)) ? { coordinatorDebounceMs: Number(env.AIDEV_COORDINATOR_DEBOUNCE_MS) } : {}),
   });
   // D-07: tasks left mid-run by a previous process are marked FAILED (interrupted).

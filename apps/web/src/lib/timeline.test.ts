@@ -380,3 +380,23 @@ describe('stopped agent turn (real run, session #7)', () => {
   });
 });
 
+
+describe('agent retry (B-112)', () => {
+  it('shows the failed attempt, a line saying the turn runs again, then the new attempt as its own turn', () => {
+    n = 0;
+    const plan = { role: 'implementer', providerId: 'claude', phase: 'plan', iteration: 0, agent: 'planner' };
+    const m = applyEvents(emptyTimeline, [
+      ev('agent_prompt', { ...plan, prompt: 'p' }),
+      ev('agent_event', { ...plan, event: { type: 'error', message: 'claude: API Error: 529 Overloaded' } }),
+      ev('agent_retry', { ...plan, attempt: 1, retries: 3, waitMs: 30_000, error: 'claude: API Error: 529 Overloaded' }),
+      ev('agent_prompt', { ...plan, prompt: 'p' }),
+      ev('agent_event', { ...plan, event: { type: 'done', sessionId: 's', finalText: 'the plan' } }),
+    ]);
+    const items = m.sections.flatMap((s) => s.items);
+    expect(items.map((i) => i.kind)).toEqual(['agent', 'info', 'agent']);
+    expect(items[1]).toMatchObject({ title: 'Temporary provider error: trying this turn again in 30 s (retry 1 of 3)', detail: 'claude: API Error: 529 Overloaded' });
+    // The failed attempt's own card carries the retry (an event line alone is folded away); the new attempt does not.
+    expect(items[0]).toMatchObject({ kind: 'agent', agent: 'planner', retry: { attempt: 1, retries: 3, waitMs: 30_000 } });
+    expect(items[2]).not.toHaveProperty('retry');
+  });
+});

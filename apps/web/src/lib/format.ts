@@ -83,7 +83,7 @@ export interface HintAction {
 }
 
 export interface ErrorHint {
-  kind: 'quota' | 'auth' | 'model';
+  kind: 'quota' | 'auth' | 'model' | 'temporary';
   text: string;
   /** Route to link to, if any. */
   link?: string;
@@ -125,7 +125,18 @@ export function errorHint(message: string | null | undefined, ctx: { endReason?:
       ...(model ? { model } : {}),
     };
   }
+  // B-112 (D-183): server overload, 5xx or a dropped connection. The harness already ran the turn again a few times.
+  if (isTemporaryProviderError(raw)) {
+    const what = 'The provider was overloaded or could not be reached. This is usually temporary.';
+    return { kind: 'temporary', text: ctx.taskId ? `${what} aidev tried the turn again and it kept failing: start the session again in a few minutes.` : what, actions: clone };
+  }
   return undefined;
+}
+
+/** B-112: the web's copy of core `isTransientAgentError` (the web does not import core); keep the two in step. */
+export function isTemporaryProviderError(message: string): boolean {
+  if (/usage limit|quota|credit|billing|rate.?limit|\b4\d\d\b/i.test(message)) return false;
+  return /\boverloaded(_error)?\b|\b(api error|status( code)?|http):? ?(500|502|503|504|529)\b|\binternal server error\b|\bbad gateway\b|\bservice unavailable\b|\bgateway time-?out\b|\bECONNRESET\b|\bETIMEDOUT\b|\bEAI_AGAIN\b|\bsocket hang up\b|\bfetch failed\b|\bconnection error\b/i.test(message);
 }
 
 export function reasonLabel(reason: string | null | undefined): string {
@@ -217,4 +228,10 @@ export function auditTypeOptions(types: readonly { type: string; count: number }
   const list = [...types].sort((a, b) => a.type.localeCompare(b.type));
   if (selected && !list.some((t) => t.type === selected)) list.push({ type: selected, count: 0 });
   return list.sort((a, b) => a.type.localeCompare(b.type));
+}
+
+/** B-112: a wait in words: "30 s", "90 s", "3 min". */
+export function waitText(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s >= 120 && s % 60 === 0 ? `${s / 60} min` : `${s} s`;
 }

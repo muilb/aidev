@@ -4,7 +4,7 @@ import type { SummaryStep } from './summary.js';
 import type { EffectiveAgent, TaskView } from './taskView.js';
 
 /** B-061: audit types worth showing in the harness log (besides every event of actor `gate`). */
-export const HARNESS_LOG_TYPES = ['gate_results', 'overlap_detected', 'flow_selected', 'decider_error', 'workspace_restored', 'task_warning', 'task_state', 'awaiting_approval', 'pr_created', 'handoff_proposed', 'handoff_applied'] as const;
+export const HARNESS_LOG_TYPES = ['gate_results', 'overlap_detected', 'flow_selected', 'decider_error', 'agent_retry', 'workspace_restored', 'task_warning', 'task_state', 'awaiting_approval', 'pr_created', 'handoff_proposed', 'handoff_applied'] as const;
 /** Newest entries per epic group (each coordinator's epic, and "other"), D-163: one noisy epic cannot hide the others. */
 export const HARNESS_LOG_LIMIT = 50;
 

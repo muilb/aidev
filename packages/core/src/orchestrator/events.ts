@@ -104,6 +104,8 @@ export type OrchestratorEventBody =
   /** `diff.patch` is capped (OrchestratorConfig.maxPatchChars); `truncated` says whether it was cut. */
   | { type: 'diff'; taskId: string; iteration: number; diff: DiffResult; truncated: boolean }
   /** The Decider threw; the orchestrator used the fallback answer instead (D-38). */
+  /** B-112 (D-183): an agent turn ended with a temporary provider error and is run again after `waitMs` (`attempt` of `retries`). */
+  | { type: 'agent_retry'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; agent?: string; attempt: number; retries: number; waitMs: number; error: string }
   | { type: 'decider_error'; taskId: string; call: 'chooseSkill' | 'chooseFlow' | 'isFindingResolved' | 'isSameFinding'; error: string; fallback: unknown }
   | { type: 'finding_check'; taskId: string; iteration: number; finding: Finding; resolution: FindingResolution }
   | { type: 'review'; taskId: string; iteration: number; attempt: number; role?: 'reviewer'; providerId?: string; agent?: string; /** B-067: one reviewer's vote of a `review_merged` step. */ vote?: true; review?: ReviewResult; parseError?: string }

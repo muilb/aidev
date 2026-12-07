@@ -124,6 +124,8 @@ export const api = {
   history: (id: string) => request<{ events: WireEvent[] }>(`/api/tasks/${id}/history`).then((r) => r.events),
   audit: (f: Record<string, string | number | undefined>) =>
     request<{ total: number; limit: number; offset: number; events: AuditRow[] }>(`/api/audit${auditQueryString(f)}`),
+  /** B-107: the event types among the events matching `f` (its `type` ignored), with their counts. */
+  auditTypes: (f: Record<string, string | number | undefined>) => request<{ types: { type: string; count: number }[] }>(`/api/audit/types${auditQueryString(f)}`),
   auditExportUrl: (f: Record<string, string | number | undefined>) => `/api/audit/export${auditQueryString(f)}`,
   verifyAudit: () => request<VerifyResult>('/api/audit/verify'),
   settings: () => request<SettingsData>('/api/settings'),

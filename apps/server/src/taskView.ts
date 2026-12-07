@@ -88,7 +88,8 @@ export interface TaskView extends Task {
   /** B-058: running but held at a step boundary until `waitingOn` is empty. */
   paused: boolean;
   /** B-063: the tasks a coordinator created (its `split` approvals); empty for other tasks. */
-  children: { id: string; seq: number; state: TaskState }[];
+  /** B-107: `approvePlan` / `approvePR` of each one, so the epic's approvals can still be changed after the coordinator ended. */
+  children: { id: string; seq: number; state: TaskState; approvePlan: boolean; approvePR: boolean }[];
 }
 
 /**
@@ -146,6 +147,6 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     dependsOn: orch.dependencies(task.id),
     waitingOn: orch.waitingOn(task.id),
     paused: orch.pausedTaskIds().includes(task.id),
-    children: orch.children(task.id).map((c) => ({ id: c.id, seq: c.seq, state: c.state })),
+    children: orch.children(task.id).map((c) => ({ id: c.id, seq: c.seq, state: c.state, approvePlan: c.approvePlan, approvePR: c.approvePR })),
   };
 }

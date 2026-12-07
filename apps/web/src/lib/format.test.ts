@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { taskToFormValues, fromParam } from './cloneTask';
-import { cloneRoute, errorHint, extractModelName } from './format';
+import { cloneRoute, errorHint, extractModelName, auditTypeOptions } from './format';
 
 const REAL = 'model: codex: Project `proj_TEST` does not have access to model `gpt-5.4`';
 
@@ -54,5 +54,18 @@ describe('cloneTask', () => {
     expect(fromParam(new URLSearchParams('from=abc'))).toBe('abc');
     expect(fromParam(new URLSearchParams('from=%20'))).toBeUndefined();
     expect(fromParam(new URLSearchParams(''))).toBeUndefined();
+  });
+});
+
+describe('auditTypeOptions (B-107)', () => {
+  it('by name; the selected type stays listed when the other filters leave none of it', () => {
+    const types = [{ type: 'task_state', count: 12 }, { type: 'approvals_changed', count: 5 }];
+    expect(auditTypeOptions(types, '').map((t) => t.type)).toEqual(['approvals_changed', 'task_state']);
+    expect(auditTypeOptions(types, 'approvals_changed')).toHaveLength(2);
+    expect(auditTypeOptions(types, 'plan_approved')).toEqual([
+      { type: 'approvals_changed', count: 5 },
+      { type: 'plan_approved', count: 0 },
+      { type: 'task_state', count: 12 },
+    ]);
   });
 });

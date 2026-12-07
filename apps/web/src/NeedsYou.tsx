@@ -5,6 +5,7 @@ import { api } from './lib/api';
 import { reasonLabel, truncate } from './lib/format';
 import { NEEDS_LABEL, roundsText, sessionTitle, type NeedsKind, type SessionRow } from './lib/sessions';
 import type { Task } from './lib/types';
+import { Markdown } from './Markdown';
 
 /** One row of "Needs you": approve or reject a plan/PR right here (same API as the session page), or open a failed session to resume it. */
 export function NeedsYouItem({ task, kind, onDone }: { task: Task & SessionRow; kind: NeedsKind; onDone: () => void }) {
@@ -55,9 +56,7 @@ export function NeedsYouItem({ task, kind, onDone }: { task: Task & SessionRow; 
           {isPlan && (
             <details className="needs-plan">
               <summary>Show plan</summary>
-              <pre className="pre plan" data-testid="needs-plan-text">
-                {task.plan || '(empty plan)'}
-              </pre>
+              <Markdown className="md-box plan" testid="needs-plan-text" text={task.plan || '(empty plan)'} />
             </details>
           )}
           {!isPlan && (

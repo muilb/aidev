@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from './app.js';
 import { ASK_TYPES, askThread } from './asks.js';
-import { iterateAuditJsonl, queryAudit, type AuditFilter } from './auditQuery.js';
+import { iterateAuditJsonl, queryAudit, queryAuditTypes, type AuditFilter } from './auditQuery.js';
 import { DependsOnBody, dependencyHttpError, registerDepRoutes } from './deps.js';
 import { flowErrors, flowSummary, registerFlowRoutes, unknownFlowGates } from './flows.js';
 import { listConfiguredGates } from './gateListing.js';
@@ -674,6 +674,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { total, items } = queryAudit(db, auditFilter(q), { limit, offset, order: q.order === 'asc' ? 'asc' : 'desc' });
     return { total, limit, offset, events: items };
   });
+
+  /** B-107: `GET /api/audit/types` (same filters as `/api/audit`, `type` ignored) → `{types: [{type, count}]}`. */
+  app.get<{ Querystring: Record<string, string | undefined> }>('/api/audit/types', async (req) => ({ types: queryAuditTypes(db, auditFilter(req.query)) }));
 
   app.get<{ Querystring: Record<string, string | undefined> }>('/api/audit/export', async (req, reply: FastifyReply) => {
     const lines = [...iterateAuditJsonl(db, auditFilter(req.query))].join('');

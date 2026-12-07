@@ -1,6 +1,6 @@
 import { EpicApprovals, SplitApprovals } from './board/ApprovalControls';
 import { AskAgent } from './board/AskAgent';
-import { approvalsBody, initialPartApprovals, splitPartKeys, type Approvals, type PartApprovals } from './lib/approvals';
+import { approvalsBody, endedEpic, initialPartApprovals, splitPartKeys, type Approvals, type PartApprovals } from './lib/approvals';
 import { askCoordinatorLabel } from './lib/ask';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -337,7 +337,20 @@ export function CoordinatorStrip({ coordinators, onDecided }: { coordinators: Bo
  * B-083: the proposals of one coordinator on its session page, with the same Approve/Reject as the board (D-155).
  * `c` is the coordinator's board entry; undefined once it ended (the board lists active coordinators only).
  */
-export function CoordinatorSessionPanel({ c, sessions, onDecided }: { c: BoardCoordinator | undefined; sessions: { id: string; seq: number; state: string }[]; onDecided: () => void }) {
+export function CoordinatorSessionPanel({
+  c,
+  task,
+  sessions,
+  onDecided,
+}: {
+  c: BoardCoordinator | undefined;
+  /** B-107: the coordinator's own task, for the approvals control after it ended. */
+  task?: { id: string; approvePlan?: boolean; approvePR?: boolean };
+  sessions: { id: string; seq: number; state: string; approvePlan?: boolean; approvePR?: boolean }[];
+  onDecided: () => void;
+}) {
+  // B-107: an ended coordinator is off the board, but its sessions may still run: the epic control stays for them.
+  const epic = c ?? (task ? endedEpic(task, sessions) : undefined);
   const known = [...sessions.map((k) => ({ taskId: k.id, seq: k.seq })), ...(c ? c.children.flatMap((k) => k.waitingOn.map((w) => ({ taskId: w.taskId, seq: w.seq }))) : [])];
   if (c) known.push({ taskId: c.taskId, seq: c.seq });
   const open = c?.openProposals ?? [];
@@ -358,7 +371,7 @@ export function CoordinatorSessionPanel({ c, sessions, onDecided }: { c: BoardCo
           {c ? 'No open proposal.' : 'No open proposal: the coordinator has ended.'}
         </p>
       )}
-      {c && <EpicApprovals c={c} onChanged={onDecided} />}
+      {epic && <EpicApprovals c={epic} onChanged={onDecided} />}
       <h3 className="small" style={{ marginTop: 12 }}>
         Sessions
       </h3>

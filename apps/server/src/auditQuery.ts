@@ -77,6 +77,15 @@ export function queryAudit(
   return { total, items: rows.map(toEvent) };
 }
 
+/**
+ * B-107: the event types present among the events matching `f` (its own `type` is ignored), with how many of each, by
+ * name. Feeds the Type filter of the Audit page, so it offers only what the current selection holds.
+ */
+export function queryAuditTypes(db: Db, f: AuditFilter): { type: string; count: number }[] {
+  const { sql, params } = where({ ...f, type: undefined });
+  return db.prepare(`SELECT type, COUNT(*) AS count FROM audit_events ${sql} GROUP BY type ORDER BY type`).all(...params) as { type: string; count: number }[];
+}
+
 /** Streams every matching event (oldest first) as JSONL — same line format as AuditLog.exportJsonl. */
 export function* iterateAuditJsonl(db: Db, f: AuditFilter): Generator<string> {
   const { sql, params } = where(f);

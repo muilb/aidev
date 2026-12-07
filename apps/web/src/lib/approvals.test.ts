@@ -6,6 +6,7 @@ import {
   canChangeApproval,
   describeApprovalsError,
   describeEpicChange,
+  endedEpic,
   epicFlag,
   groupState,
   initialPartApprovals,
@@ -102,7 +103,7 @@ describe('approvals of an epic (B-106)', () => {
     expect(describeEpicChange({ changed: ['c', 't5'], skipped: [{ taskId: 't4', reason: 'waiting' }, { taskId: 'zz', reason: 'finished' }] }, epic)).toBe(
       'Changed 1 session. #4 waits for an approval right now: decide it in Needs you. New sessions of this epic start with this setting.',
     );
-    expect(describeEpicChange({ changed: ['c'], skipped: [] }, epic)).toBe('No session needed a change. New sessions of this epic start with this setting.');
+    expect(describeEpicChange({ changed: ['c'], skipped: [] }, epic)).toBe('No session was changed. New sessions of this epic start with this setting.');
   });
 });
 
@@ -159,5 +160,26 @@ describe('timeline shows approvals_changed (B-106)', () => {
         .map((i) => (i.kind === 'info' ? i.title : i.kind));
     expect(titles({ approvePlan: false, approvePR: true, previous: { approvePlan: true, approvePR: true } })).toEqual(['Approvals changed: plan + PR → PR']);
     expect(titles({ approvePlan: false, approvePR: false, previous: { approvePlan: true, approvePR: false }, epicTaskId: 'c' })).toEqual(['Approvals changed for the epic: plan → none']);
+  });
+
+  it('B-107: the epic of an ended coordinator, from its session page', () => {
+    const task = { id: 'c', approvePlan: true, approvePR: true };
+    const sessions = [
+      { id: 't1', seq: 58, state: 'PR_CREATED', approvePlan: true, approvePR: true },
+      { id: 't2', seq: 59, state: 'IMPLEMENTING', approvePlan: true, approvePR: false },
+      { id: 't3', seq: 60, state: 'AWAITING_PLAN_APPROVAL', approvePlan: true, approvePR: true },
+    ];
+    const epic = endedEpic(task, sessions)!;
+    expect(epic).toMatchObject({ taskId: 'c', ended: true });
+    // The sessions without a PR decide the checkboxes, as on the board.
+    expect(epicFlag(epic, 'plan')).toEqual({ state: 'all', note: '' });
+    expect(epicFlag(epic, 'pr')).toEqual({ state: 'mixed', note: '1 of 2 sessions' });
+    // No "new sessions" sentence: an ended coordinator creates none.
+    expect(describeEpicChange({ changed: ['c', 't3'], skipped: [] }, epic)).toBe('Changed 1 session.');
+    expect(describeEpicChange({ changed: ['c'], skipped: [{ taskId: 't3', reason: 'waiting' }] }, epic)).toBe('No session was changed. #60 waits for an approval right now: decide it in Needs you.');
+    // Nothing left to change (every session created its PR), or an older server without the sessions' flags: no control.
+    expect(endedEpic(task, [sessions[0]!])).toBeUndefined();
+    expect(endedEpic(task, [{ id: 't2', seq: 59, state: 'IMPLEMENTING' }])).toBeUndefined();
+    expect(endedEpic(task, [])).toBeUndefined();
   });
 });

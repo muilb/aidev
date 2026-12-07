@@ -77,7 +77,7 @@ describe('coordinator tasks (B-064)', () => {
     await until(() => ids.every((id) => ctx.tasks.get(id)!.state === 'STOPPED'));
   });
 
-  it('on: the coordinator runs, its proposals appear (open), a flow is refused, a child wakes turn 2, stop ends it', async () => {
+  it('on: the coordinator runs, its proposals appear (open), a flow is refused, a child that ended wakes turn 2, stop ends it', async () => {
     expect((await put('/api/settings', { coordinatorEnabled: true, coordinatorMaxTurns: 3 })).json()).toMatchObject({ coordinatorEnabled: true, coordinatorMaxTurns: 3 });
     expect((await post('/api/tasks', { projectId, description: 'epic', kind: 'coordinator', flow: 'quick' })).statusCode).toBe(400);
     const r = await post('/api/tasks', { projectId, description: 'Epic: greeting API', kind: 'coordinator', approvePlan: true });
@@ -92,8 +92,13 @@ describe('coordinator tasks (B-064)', () => {
     ]);
     await until(() => ctx.tasks.get(id)!.state === 'AWAITING_PLAN_APPROVAL');
     expect(ctx.audit.list({ taskId: id }).some((e) => e.type === 'proposals_created')).toBe(true);
-    // Approving a split creates a child (waits at its plan approval, inherited); its start wakes turn 2 with its stepper summary.
+    // Approving a split creates a child (waits at its plan approval, inherited). B-107: its state changes start no turn;
+    // once it ended (stopped here), turn 2 runs with its stepper summary.
     expect((await post(`/api/proposals/${proposals[1].id}/approve`)).statusCode).toBe(200);
+    const [child] = ctx.orchestrator.children(id);
+    await until(() => ctx.tasks.get(child!.id)!.state === 'AWAITING_PLAN_APPROVAL');
+    expect(ctx.audit.list({ taskId: id }).filter((e) => e.type === 'agent_prompt')).toHaveLength(1);
+    expect((await post(`/api/tasks/${child!.id}/stop`)).statusCode).toBe(200);
     await until(() => ctx.audit.list({ taskId: id }).filter((e) => e.type === 'agent_prompt').length >= 2);
     const prompt = (ctx.audit.list({ taskId: id }).filter((e) => e.type === 'agent_prompt')[1]!.payload as { prompt: string }).prompt;
     expect(prompt).toMatch(/steps=plan:\w+/);

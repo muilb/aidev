@@ -208,3 +208,13 @@ export function agentName(role: string, providerId?: string, reviewer?: string):
   if (role === 'reviewer' && reviewer && PROVIDER_NAMES[reviewer]) return PROVIDER_NAMES[reviewer]!;
   return ROLE_NAMES[role] ?? role;
 }
+
+/**
+ * B-107: options of the Audit page's Type filter: the types the server reports, by name. The selected type stays listed
+ * (count 0) when the other filters no longer match any event of it, so the select never shows a value it does not offer.
+ */
+export function auditTypeOptions(types: readonly { type: string; count: number }[], selected: string): { type: string; count: number }[] {
+  const list = [...types].sort((a, b) => a.type.localeCompare(b.type));
+  if (selected && !list.some((t) => t.type === selected)) list.push({ type: selected, count: 0 });
+  return list.sort((a, b) => a.type.localeCompare(b.type));
+}

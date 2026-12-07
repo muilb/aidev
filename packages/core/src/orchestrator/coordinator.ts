@@ -119,7 +119,7 @@ export interface CoordinatorLoopHost {
   /** One read-only agent turn; `changed` = files the turn changed (already discarded and audited). */
   turn(prompt: string, sessionId?: string): Promise<{ finalText: string; sessionId: string; changed: string[] }>;
   /**
-   * Resolves once a child session changed state (debounced); rejects on stop. B-091 (D-164): the `maxParallel` slot is given
+   * Resolves once a child session ended — PR created, failed or stopped (debounced; B-107, D-178); rejects on stop. B-091 (D-164): the `maxParallel` slot is given
    * back for the wait (`takeSlot` takes one for the next turn). D-164: `settled` (no slot taken) = a
    * proposal decision left no proposal open and no child session unfinished, so there is nothing left to react to.
    */
@@ -142,8 +142,8 @@ export interface CoordinatorLoopHost {
 }
 
 /**
- * The loop: turn 1 at once; after each turn wait (AWAITING_PLAN_APPROVAL, no slot held: B-091) for a child session to change
- * state, then the next turn. At `maxTurns` turns (B-092): with proposals still open the coordinator waits (no slot) until
+ * The loop: turn 1 at once; after each turn wait (AWAITING_PLAN_APPROVAL, no slot held: B-091) for a child session to end
+ * (B-107; or for a change the user asked for, D-175), then the next turn. At `maxTurns` turns (B-092): with proposals still open the coordinator waits (no slot) until
  * the user decided every one of them, then ends STOPPED `coordinator_done` — unless the cap was raised meanwhile, then it
  * carries on. An invalid reply is retried once in the same session (as the review, SPEC §4); still invalid, or files changed
  * → the turn ends without proposals (audited) and the loop waits as after any turn.

@@ -12,17 +12,18 @@ import { stepsFromFlowDef } from '../lib/swimlane';
 import { useLoad, useMeta, useTaskStream } from '../hooks';
 import { api, ApiError } from '../lib/api';
 import { AskAgent } from '../board/AskAgent';
-import { askButtonLabel, canAskEnded } from '../lib/ask';
+import { askButtonLabel, canAskEnded, lastTurnInput } from '../lib/ask';
 import { formatTokens, outcomeLabel, reasonLabel } from '../lib/format';
 import { budgetBar, roleTokens } from '../lib/budget';
 import { buildStepper, totalTokens } from '../lib/stepper';
 import { currentModel, relativeText, type InspectorTab } from '../lib/timeline';
 import { isTerminal, type Task } from '../lib/types';
+import { Markdown } from '../Markdown';
 import { ResumePanel } from '../ResumePanel';
 import { ErrorCard, Timeline } from '../Timeline';
 
 /** B-102 (D-173): ask the agent about a session that ended FAILED / STOPPED, before deciding to resume or fork it. */
-function EndedAsk({ task }: { task: Task }) {
+function EndedAsk({ task, lastTurnInput }: { task: Task; lastTurnInput?: number }) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState(0);
   return (
@@ -33,7 +34,7 @@ function EndedAsk({ task }: { task: Task }) {
         </button>
         <span className="muted small">Ask why it ended or what is left. The agent only reads; nothing changes until you resume.</span>
       </div>
-      {open && <AskAgent taskId={task.id} kind="ended" onCount={setAsked} />}
+      {open && <AskAgent taskId={task.id} kind="ended" lastTurnInput={lastTurnInput} onCount={setAsked} />}
     </div>
   );
 }
@@ -76,9 +77,7 @@ function Approvals({ task, onDone }: { task: Task; onDone: () => void }) {
     <div className="card approval" data-testid="approval-panel" data-kind={kind}>
       <h2>{isPlan ? 'Approve the plan?' : 'Approve the pull request?'}</h2>
       {isPlan ? (
-        <pre className="pre plan" data-testid="plan-text">
-          {task.plan || '(empty plan)'}
-        </pre>
+        <Markdown className="md-box plan" testid="plan-text" text={task.plan || '(empty plan)'} />
       ) : (
         <p className="muted">All gates and the review passed. Check the latest diff below, then approve to push branch {task.branch ? <code>{task.branch}</code> : 'the branch'} and open the PR.</p>
       )}
@@ -370,7 +369,7 @@ export function TaskDetailPage() {
           {!coordinator && <ResumePanel task={t} onResumed={task.reload} tokensUsed={totalTokens(summary.data)} />}
         </div>
       )}
-      {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} />}
+      {canAskEnded(t) && <EndedAsk key={`${t.id}:${t.updatedAt}`} task={t} lastTurnInput={lastTurnInput(summary.data)} />}
       {model.warnings.length > 0 && (
         <div className="alert alert-wait" data-testid="task-warnings">
           {model.warnings.map((w, i) => (
@@ -386,7 +385,7 @@ export function TaskDetailPage() {
       )}
       {t.queued && <div className="alert alert-wait">{queuedNote(t)}</div>}
 
-      {coordinator ? <CoordinatorSessionPanel c={boardCoord} sessions={t.children ?? []} onDecided={() => { reloadBoard(); task.reload(); }} /> : <Approvals task={t} onDone={task.reload} />}
+      {coordinator ? <CoordinatorSessionPanel c={boardCoord} task={t} sessions={t.children ?? []} onDecided={() => { reloadBoard(); task.reload(); }} /> : <Approvals task={t} onDone={task.reload} />}
 
       <h2 className="section-title">Timeline</h2>
       <Timeline model={model} reviewer={meta.data?.reviewer} onInspect={inspect} />

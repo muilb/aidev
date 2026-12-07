@@ -122,6 +122,37 @@ describe('approvals of the sessions of an epic (B-106)', () => {
     expect(done.json()).toMatchObject({ code: 'finished' });
   }, 30_000);
 
+  it('B-107: the task view lists the sessions with their approvals; the epic control still works after the coordinator ended', async () => {
+    const c = epic();
+    const [a, b] = (await post(`/api/proposals/${split(c.id).id}/approve`, { approvals: { b: { pr: false } } })).json().createdTasks as [string, string, string];
+    ctx.tasks.update(c.id, { state: 'STOPPED', endReason: 'coordinator_done' });
+    // Off the board (it lists running coordinators only)…
+    expect(await boardEpic(c.id)).toBeUndefined();
+    // …but its page still has what the control needs.
+    const view = (await getJson(`/api/tasks/${c.id}`)).task;
+    expect(view.children.map((k: { approvePlan: boolean; approvePR: boolean }) => [k.approvePlan, k.approvePR])).toEqual([[true, true], [true, false], [true, true]]);
+    const r = (await post(`/api/tasks/${c.id}/approvals`, { approvePR: false, children: true })).json();
+    expect(r.changed).toHaveLength(3); // the coordinator, a and c (b was off already)
+    expect(flagsOf(a)).toEqual([true, false]);
+    expect(flagsOf(b)).toEqual([true, false]);
+  });
+
+  it('B-107: GET /api/audit/types counts the types the other filters leave; ?type= filters the list', async () => {
+    const c = epic();
+    const [a] = (await post(`/api/proposals/${split(c.id).id}/approve`)).json().createdTasks as [string];
+    await post(`/api/tasks/${a}/approvals`, { approvePR: false });
+    await post(`/api/tasks/${c.id}/approvals`, { approvePR: false, children: true });
+    const all = (await getJson('/api/audit/types')).types as { type: string; count: number }[];
+    expect(all.map((t) => t.type)).toEqual([...all.map((t) => t.type)].sort());
+    expect(all.find((t) => t.type === 'approvals_changed')?.count).toBe(4); // a, then the coordinator and the two other sessions
+    // Narrowed by session; a `type` in the query does not narrow the list of types.
+    const ofA = (await getJson(`/api/audit/types?taskId=${a}&type=task_state`)).types as { type: string; count: number }[];
+    expect(ofA.find((t) => t.type === 'approvals_changed')?.count).toBe(1);
+    const page = await getJson('/api/audit?type=approvals_changed');
+    expect(page.total).toBe(4);
+    expect(page.events.every((e: { type: string; actor: string }) => e.type === 'approvals_changed' && e.actor === 'user')).toBe(true);
+  });
+
   it('the stepper and the swimlane follow a change (approvals_changed is read like task_created)', () => {
     expect(reduceAuditEvent('approvals_changed', { approvePlan: false, approvePR: true, previous: {} })).toEqual({ approvePlan: false, approvePR: true });
     const ev = (type: string, payload: unknown) => ({ type, payload, ts: '2026-01-01T00:00:00.000Z' }) as Parameters<typeof buildSummary>[0][number];

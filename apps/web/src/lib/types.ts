@@ -70,7 +70,7 @@ export interface Task {
   /** B-063/B-064: `coordinator` for an epic coordinator (runs no flow, D-154); otherwise a normal session. */
   kind?: string;
   /** B-063: the sessions a coordinator created (its approved `split` proposals). */
-  children?: { id: string; seq: number; state: string }[];
+  children?: { id: string; seq: number; state: string; approvePlan?: boolean; approvePR?: boolean }[];
   createdAt: string;
   updatedAt: string;
 }

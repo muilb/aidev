@@ -97,18 +97,43 @@ export function epicFlag(epic: { approvePlan?: boolean; approvePR?: boolean; chi
   return { state, note: state === 'mixed' ? `${open.filter((c) => flagOf(c, field)).length} of ${open.length} sessions` : '' };
 }
 
+/** What the epic control needs: the coordinator's board entry, or `endedEpic` once the coordinator is off the board. */
+export interface EpicApprovalsTarget {
+  taskId: string;
+  approvePlan?: boolean;
+  approvePR?: boolean;
+  children: readonly Child[];
+  /** The coordinator has ended: it creates no further session, so the change reaches the existing ones only. */
+  ended?: boolean;
+}
+
+/**
+ * B-107: the epic of a coordinator that has ended, built from its session page (the board lists running coordinators
+ * only). Undefined when no session is left that could take a change (each one created its PR), or on an older server
+ * that does not send the sessions' approvals.
+ */
+export function endedEpic(
+  task: { id: string; approvePlan?: boolean; approvePR?: boolean },
+  sessions: readonly { id: string; seq: number; state: string; approvePlan?: boolean; approvePR?: boolean }[],
+): EpicApprovalsTarget | undefined {
+  const children = sessions.map((k) => ({ taskId: k.id, seq: k.seq, state: k.state, approvePlan: k.approvePlan, approvePR: k.approvePR }));
+  if (!openChildren(children).some((k) => k.approvePlan !== undefined && k.approvePR !== undefined)) return undefined;
+  return { taskId: task.id, approvePlan: task.approvePlan, approvePR: task.approvePR, children, ended: true };
+}
+
 export interface ApprovalsResult {
   changed: string[];
   skipped: { taskId: string; reason: 'finished' | 'waiting' | string }[];
 }
 
 /** What a change on the epic did, in one line; names the sessions that kept an approval because they wait for it now. */
-export function describeEpicChange(r: ApprovalsResult, epic: { taskId: string; children: readonly Pick<Child, 'taskId' | 'seq'>[] }): string {
+export function describeEpicChange(r: ApprovalsResult, epic: { taskId: string; children: readonly Pick<Child, 'taskId' | 'seq'>[]; ended?: boolean }): string {
   const sessions = r.changed.filter((id) => id !== epic.taskId).length;
   const waiting = r.skipped.filter((s) => s.reason === 'waiting').map((s) => epic.children.find((c) => c.taskId === s.taskId)?.seq).filter((n): n is number => typeof n === 'number');
-  const head = sessions === 0 ? 'No session needed a change.' : `Changed ${sessions} ${sessions === 1 ? 'session' : 'sessions'}.`;
+  const head = sessions === 0 ? 'No session was changed.' : `Changed ${sessions} ${sessions === 1 ? 'session' : 'sessions'}.`;
   const tail = waiting.length ? ` ${waiting.map((n) => `#${n}`).join(', ')} ${waiting.length === 1 ? 'waits' : 'wait'} for an approval right now: decide it in Needs you.` : '';
-  return `${head}${tail} New sessions of this epic start with this setting.`;
+  // An ended coordinator creates no further session (B-107).
+  return `${head}${tail}${epic.ended ? '' : ' New sessions of this epic start with this setting.'}`;
 }
 
 const ERRORS: Record<string, string> = {

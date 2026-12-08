@@ -9,6 +9,8 @@ export type ResumeFrom = 'REVIEWING' | 'IMPLEMENTING';
 export interface Resumable {
   reviewing: string | null;
   implementing: string | null;
+  /** B-116: the flow step a resume from implement starts at (flows other than `standard`, when it is allowed). */
+  implementingStep?: string;
 }
 
 /** Same bound as the server (`MAX_RESUME_NOTE_CHARS`). */
@@ -22,7 +24,7 @@ export const BLOCKER_TEXT: Record<string, string> = {
   not_resumable_state: 'The task is not in a failed or stopped state (it may be running, queued or already finished).',
   no_worktree: 'The task worktree no longer exists, so there is nothing to continue from.',
   no_baseline: 'The task has no saved baseline for the integrity check.',
-  integrity_failed: 'The integrity check failed in the last round (protected files were changed), so the task cannot continue.',
+  integrity_failed: 'The integrity check failed in the last round (protected files were changed), so there is nothing ready to review. Resume from implement instead: the agent gets the findings of that check.',
   integrity_unverified: 'The integrity check never ran for the last round, so the code cannot be trusted for review.',
   gates_not_passed: 'The latest quick and full checks did not all pass, so there is nothing ready to review yet.',
   verifying_findings: 'The task ended while it was verifying review findings. Resume from implement instead.',
@@ -39,8 +41,19 @@ export const BLOCKER_TEXT: Record<string, string> = {
   budget_exhausted: 'The token budget is used up. Enter a higher budget to resume.',
 };
 
-export function blockerText(code: string): string {
-  return BLOCKER_TEXT[code] ?? `The task cannot be resumed (${code}).`;
+/** B-116: a blocker that reads differently for one target. */
+const BLOCKER_TEXT_FROM: Record<string, string> = {
+  'integrity_failed:IMPLEMENTING':
+    'The integrity check failed in the last round (protected files were changed) and this flow does not run it again after its last writing step, so the task cannot continue.',
+};
+
+export function blockerText(code: string, from?: ResumeFrom): string {
+  return (from && BLOCKER_TEXT_FROM[`${code}:${from}`]) ?? BLOCKER_TEXT[code] ?? `The task cannot be resumed (${code}).`;
+}
+
+/** B-116: where a resume from implement starts in a flow with several writing steps. */
+export function resumeStepHint(step: string): string {
+  return `Continues at step "${step}" of the flow, with the findings of the last round. Steps before it are not run again.`;
 }
 
 export interface ResumeAction {
@@ -50,6 +63,8 @@ export interface ResumeAction {
   blocker: string | null;
   /** Why it is locked, in plain words. */
   reason?: string;
+  /** B-116: where an open resume from implement starts (`resumeStepHint`). */
+  hint?: string;
 }
 
 /** The two buttons of the error card; a locked one carries the reason. Empty when `resumable` is unknown. */
@@ -57,7 +72,8 @@ export function resumeActions(resumable: Resumable | null | undefined): ResumeAc
   if (!resumable) return [];
   return (['REVIEWING', 'IMPLEMENTING'] as const).map((from) => {
     const blocker = from === 'REVIEWING' ? resumable.reviewing : resumable.implementing;
-    return { from, label: FROM_BUTTON[from], blocker, ...(blocker ? { reason: blockerText(blocker) } : {}) };
+    const step = from === 'IMPLEMENTING' && !blocker ? resumable.implementingStep : undefined;
+    return { from, label: FROM_BUTTON[from], blocker, ...(blocker ? { reason: blockerText(blocker, from) } : {}), ...(step ? { hint: resumeStepHint(step) } : {}) };
   });
 }
 

@@ -5,6 +5,7 @@ import { DEFAULT_COORDINATOR_DEBOUNCE_MS, DEFAULT_COORDINATOR_MAX_TURNS } from '
 import type { HandoffEventPayload } from './crossSession.js';
 import { HandoffDetector, OverlapDetector, closesCycle, lastCommitSha, openBaseSync, startOrder } from './crossSession.js';
 import { isTestFile } from '../gates/integrity.js';
+import { isWriteStep } from '../flows/validate.js';
 import type { BaseSyncReason } from '../workspace/types.js';
 import { redactSecrets } from '../providers/errors.js';
 import type { Actor, EndReason, TaskState } from '../types.js';
@@ -14,7 +15,7 @@ import { effectiveBudgetCap, tokensUsedBy } from './budget.js';
 import type { Skill } from '../skills/types.js';
 import { KeyedSemaphores } from './semaphore.js';
 import { DEFAULT_MAX_PATCH_CHARS, type HandoffSection } from './prompts.js';
-import { assertTransition, resumeBlocker, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
+import { assertTransition, resumeBlocker, resumeWriteStep, type RecordedGateStage, type ResumeBlocker, type ResumeState } from './stateMachine.js';
 import {
   AskError,
   TaskRunner,
@@ -1338,6 +1339,17 @@ export class Orchestrator {
       if (rebased >= 0 && !history.slice(rebased + 1).some((e) => e.type === 'gate_results' && (e.payload as RecordedGateStage).stage === 'g1')) return 'gates_not_passed';
     }
     return existsSync(task.worktreePath!) ? null : 'no_worktree';
+  }
+
+  /**
+   * B-116 (D-187): the id of the flow step a resume into IMPLEMENTING starts at, for the task view. undefined for
+   * `standard` (its only writing step) and when the flow cannot be read.
+   */
+  resumeStep(taskId: string): string | undefined {
+    const task = this.deps.tasks.get(taskId);
+    const shape = task && task.kind !== 'coordinator' ? taskResumeFlowShape(this.deps, task) : undefined;
+    if (!shape) return undefined;
+    return resumeWriteStep(shape.steps, this.deps.audit.list({ taskId })) ?? shape.steps.findLast(isWriteStep)?.id;
   }
 
   /**

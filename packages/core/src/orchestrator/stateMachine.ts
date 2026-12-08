@@ -2,8 +2,8 @@ import type { TaskState } from '../types.js';
 import { TASK_STATES, isTerminalState } from '../types.js';
 import type { GateResult, GateStage } from '../gates/types.js';
 import { INTEGRITY_GATE } from '../gates/integrity.js';
-import type { FlowDefinition } from '../flows/schema.js';
-import { internalGateOf, isWriteStep } from '../flows/validate.js';
+import type { FlowDefinition, FlowStep, GateStep } from '../flows/schema.js';
+import { gateStepStage, internalGateOf, isWriteStep, onFailTarget } from '../flows/validate.js';
 
 /**
  * Allowed transitions (B-052; widens the SPEC §4 table). A flow (D-123) decides the order of its steps and the
@@ -66,6 +66,8 @@ export interface RecordedGateStage {
   results: readonly Pick<GateResult, 'gate' | 'status'>[];
   /** Attempt of the run (env_error re-runs, D-21); 1 starts a new gate step run. Used with a flow shape (B-052). */
   attempt?: number;
+  /** B-116: id of the flow step that ran the gates (absent on runs recorded before it). */
+  step?: string;
 }
 
 /**
@@ -78,6 +80,8 @@ export interface ResumeFlowShape {
   review: boolean;
   /** B-080: the flow has a `plan` step; without one, resuming into IMPLEMENTING needs no plan (D-141). */
   plan: boolean;
+  /** B-116: the steps of the flow, for `resumeWriteStep`. */
+  steps: readonly FlowStep[];
 }
 
 /** The resume shape of a flow (B-052). */
@@ -91,13 +95,66 @@ export function resumeFlowShape(flow: FlowDefinition): ResumeFlowShape {
       ? [{ id: s.id, stage: s.stage ?? ('g1' as const), integrity: s.gates.some((g) => (typeof g === 'string' ? g : g.name) === INTEGRITY_GATE) }]
       : [],
   );
-  return { gateSteps, review: reviewAt >= 0, plan: steps.some((s) => s.kind === 'plan') };
+  return { gateSteps, review: reviewAt >= 0, plan: steps.some((s) => s.kind === 'plan'), steps };
+}
+
+const gateNamesOf = (s: GateStep): string[] => s.gates.map((g) => (typeof g === 'string' ? g : g.name));
+
+/**
+ * B-116 (D-187): the writing step a run resumed into IMPLEMENTING starts at: the step the earlier run would have
+ * entered next. `entries` is the task's audit, oldest first; read from the end, the first of these decides:
+ *  - `step_guard_failed`, or a writing turn (`agent_prompt` of phase `implement`): that step (it runs again);
+ *  - a gate run (`gate_results` of g1..g4) with a failed gate: the `on_fail` step of its gate step;
+ *  - a gate run that passed: the first writing step after its gate step;
+ *  - any other gate run (env_error): the last writing step before its gate step.
+ * The gate step of a run is its recorded `step`. A run recorded before that field existed is matched to the gate
+ * steps of its stage by gate names (the step's own named gates all ran, `integrity` ran exactly when the step lists
+ * it, and a step with named gates only ran nothing else); several matches count when they agree on the answer.
+ * undefined = no answer (an event without a step, a target that is not a writing step, `on_fail: fail`): the run
+ * starts at the last writing step of the flow as before (D-130).
+ */
+export function resumeWriteStep(steps: readonly FlowStep[], entries: readonly { type: string; payload: unknown }[]): string | undefined {
+  const writeId = (id: string | undefined): string | undefined => (id !== undefined && steps.some((s) => s.id === id && isWriteStep(s)) ? id : undefined);
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const { type, payload } = entries[i]!;
+    const p = payload as { step?: string; phase?: string; stage?: GateStage; results?: Pick<GateResult, 'gate' | 'status'>[] };
+    if (type === 'step_guard_failed') return writeId(p.step);
+    if (type === 'agent_prompt') {
+      if (p.phase !== 'implement') continue;
+      return writeId(p.step);
+    }
+    if (type !== 'gate_results' || p.stage === 'plan') continue;
+    const results = p.results ?? [];
+    const ran = new Set(results.map((r) => r.gate));
+    const fits = (s: GateStep): boolean => {
+      if (gateStepStage(s) !== p.stage) return false;
+      if (p.step !== undefined) return s.id === p.step;
+      if (internalGateOf(s)) return true;
+      const names = gateNamesOf(s);
+      const own = s.gates.flatMap((g) => (typeof g === 'string' ? [] : [g.name]));
+      if (!own.every((n) => ran.has(n)) || names.includes(INTEGRITY_GATE) !== ran.has(INTEGRITY_GATE)) return false;
+      return own.length < names.length || [...ran].every((n) => own.includes(n));
+    };
+    const failed = results.some((r) => r.status === 'fail');
+    const passed = results.every((r) => r.status === 'pass');
+    const answers = new Set<string | undefined>();
+    steps.forEach((s, at) => {
+      if (s.kind !== 'gate' || !fits(s)) return;
+      if (failed) answers.add(writeId(onFailTarget(s)));
+      else if (passed) answers.add(steps.slice(at + 1).find(isWriteStep)?.id);
+      else answers.add(steps.slice(0, at).findLast(isWriteStep)?.id);
+    });
+    return answers.size === 1 ? [...answers][0] : undefined;
+  }
+  return undefined;
 }
 
 /**
  * `resumeBlocker` for a flow other than `standard` (B-052). The recorded g1/g2 runs are grouped into gate step
  * runs (a new run starts at `attempt` 1; the last attempt counts).
- *  - integrity_failed (any resume): the last run that has an `integrity` result failed it;
+ *  - integrity_failed: the last run that has an `integrity` result failed it. Not into IMPLEMENTING when a gate
+ *    step after the last writing step runs `integrity` (B-116, D-187): the resumed run goes on as the loop would have
+ *    (the writing step gets the findings) and nothing reaches the review before that gate passes;
  *  REVIEWING only:
  *  - no_review_step: the flow has no review step after its last implement step;
  *  - integrity_unverified: none of the flow's gate steps before the review runs `integrity` (nothing verified that
@@ -115,7 +172,7 @@ function flowResumeBlocker(
 ): ResumeBlocker | null {
   const integrityOf = (s: RecordedGateStage) => s.results.find((r) => r.gate === INTEGRITY_GATE)?.status;
   const lastIntegrity = gateStages.findLast((s) => integrityOf(s) !== undefined);
-  if (lastIntegrity && integrityOf(lastIntegrity) === 'fail') return 'integrity_failed';
+  if (lastIntegrity && integrityOf(lastIntegrity) === 'fail' && (to !== 'IMPLEMENTING' || !flow.gateSteps.some((g) => g.integrity))) return 'integrity_failed';
   if (to !== 'REVIEWING') return null;
   if (!flow.review) return 'no_review_step';
   if (!flow.gateSteps.some((g) => g.integrity) || !lastIntegrity || integrityOf(lastIntegrity) !== 'pass') return 'integrity_unverified';
@@ -164,6 +221,9 @@ export type ResumeBlocker =
  *    checked when the field is given (the orchestrator always passes `TaskStore.getGateBaseline()`);
  *  - integrity_failed: the most recent G1 run (last `g1` entry of `gateStages`, in audit order) has an
  *    `integrity` result with status `fail`. Resuming would let REVIEWING/PR follow a failed integrity check.
+ *    Not into IMPLEMENTING (B-116, D-187; was a blocker there too, D-116): the implementer gets the findings of
+ *    that run and G1 checks `integrity` again against the same baseline before anything is reviewed, exactly as
+ *    the loop does after a failed round. A session that only ran out of budget or rounds can go on.
  *  - no_plan (B-080): into IMPLEMENTING only, when `plan` is given and empty and the task ended in CREATED/PLANNING: no plan was ever
  *    produced, so there is nothing to implement; start a new session instead;
  *  REVIEWING only (B-019) — the review continues on the last commit without re-running G1/G2:
@@ -196,7 +256,7 @@ export function resumeBlocker(
   if (flow) return flowResumeBlocker(task, gateStages, to, flow);
   const g1Index = gateStages.findLastIndex((s) => s.stage === 'g1');
   const lastG1 = g1Index >= 0 ? gateStages[g1Index] : undefined;
-  if (lastG1?.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail')) return 'integrity_failed';
+  if (to !== 'IMPLEMENTING' && lastG1?.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'fail')) return 'integrity_failed';
   if (to !== 'REVIEWING') return null;
   if (!lastG1?.results.some((r) => r.gate === INTEGRITY_GATE && r.status === 'pass')) return 'integrity_unverified';
   const lastG2 = gateStages.slice(g1Index + 1).findLast((s) => s.stage === 'g2');

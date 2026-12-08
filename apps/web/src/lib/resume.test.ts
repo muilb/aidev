@@ -31,6 +31,21 @@ describe('resumeActions', () => {
   it('is empty when unknown', () => {
     expect(resumeActions(undefined)).toEqual([]);
   });
+  it('B-116: after a failed integrity check the review is locked and points to implement; implement is open', () => {
+    const a = resumeActions({ reviewing: 'integrity_failed', implementing: null, implementingStep: 'build' });
+    expect(a[0]!.reason).toMatch(/Resume from implement instead/);
+    expect(a[1]).toMatchObject({ blocker: null, hint: 'Continues at step "build" of the flow, with the findings of the last round. Steps before it are not run again.' });
+    expect(a[1]!.reason).toBeUndefined();
+    // `standard` names no step: no hint
+    expect(resumeActions({ reviewing: 'integrity_failed', implementing: null })[1]).not.toHaveProperty('hint');
+  });
+  it('B-116: implement locked by the integrity check says why this flow cannot go on; a locked target never has a hint', () => {
+    const a = resumeActions({ reviewing: 'integrity_failed', implementing: 'integrity_failed', implementingStep: 'build' });
+    expect(a[1]!.reason).toMatch(/does not run it again after its last writing step/);
+    expect(a[1]!.reason).not.toBe(a[0]!.reason);
+    expect(a[1]).not.toHaveProperty('hint');
+    expect(blockerText('integrity_failed')).toBe(BLOCKER_TEXT.integrity_failed);
+  });
 });
 
 describe('note and max iterations', () => {

@@ -17,6 +17,12 @@ export interface EffectiveAgents {
   reviewer: EffectiveAgent;
 }
 
+function resumableOf(orch: Orchestrator, taskId: string): TaskView['resumable'] {
+  const implementing = orch.resumeCheck(taskId, 'IMPLEMENTING');
+  const step = implementing === null ? orch.resumeStep(taskId) : undefined;
+  return { reviewing: orch.resumeCheck(taskId, 'REVIEWING'), implementing, ...(step ? { implementingStep: step } : {}) };
+}
+
 /**
  * B-007/B-031: the agent each role runs with: task > skill `agents.<role>` > Settings default (only when its provider
  * matches) > env > built-in. `skill` is the skill the task uses (explicit or resolved), if any. A skill's model/effort
@@ -84,7 +90,8 @@ export interface TaskView extends Task {
    */
   /** B-023: `#seq` of the task this one was forked from (`forkedFrom` is its id, `forkPoint` the commit sha); null = not a fork. */
   forkedFromSeq: number | null;
-  resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null };
+  /** `implementingStep` (B-116): the flow step a resume into IMPLEMENTING starts at (flows other than `standard`, when it is allowed). */
+  resumable: { reviewing: ResumeBlocker | null; implementing: ResumeBlocker | null; implementingStep?: string };
   /** B-030: the stepper of the summary (same shape, `stepsFor`), computed from state/plan/iteration only (no audit read). For FAILED/STOPPED the failed step is a guess (`guessLastActive`). */
   steps: SummaryStep[];
   /** B-058: what the task depends on (`after` / `stack`). */
@@ -155,7 +162,7 @@ export async function toTaskView(task: Task, project: Project | undefined, orch:
     // B-110 (D-181): a coordinator runs no flow; what it carries is the flow of its sessions (null = chosen per session).
     flow: task.kind === 'coordinator' ? (epicSessionFlow(task) ?? null) : task.flowDef ? 'override' : (task.flow ?? 'standard'),
     forkedFromSeq: (task.forkedFrom && agentCtx.seqOf?.(task.forkedFrom)) || null,
-    resumable: { reviewing: orch.resumeCheck(task.id, 'REVIEWING'), implementing: orch.resumeCheck(task.id, 'IMPLEMENTING') },
+    resumable: resumableOf(orch, task.id),
     steps: stepsFor(task.state, guessLastActive(task, stepKeys), task.approvePlan, task.iteration, stepKeys),
     dependsOn: orch.dependencies(task.id),
     waitingOn: orch.waitingOn(task.id),

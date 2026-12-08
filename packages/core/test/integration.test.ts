@@ -329,8 +329,9 @@ loop: { max_iterations: 2 }
     // The plan ran once; one commit per implementing round.
     expect(ofType(env.events, 'agent_prompt').filter((e) => e.phase === 'plan')).toHaveLength(1);
     expect(sh(env.repo, 'rev-list', '--count', `HEAD..aidev/${t.id}`)).toBe('2');
-    // A failed integrity check blocks any further resume.
+    // A failed integrity check blocks the review; the implementer may go on (B-116, D-187).
     expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBe('integrity_failed');
+    expect(env.orchestrator.resumeCheck(t.id, 'IMPLEMENTING')).toBeNull();
     expect(env.audit.verify().ok).toBe(true);
   });
 
@@ -533,7 +534,7 @@ steps:
     expect(await ws.readBaseFile(handle, '.aidev/flows/mine.yaml')).toBe(mine);
     expect(await ws.readBaseFile(handle, '.aidev/flows/none.yaml')).toBeNull();
     // The synchronous path of resumeCheck (nothing cached for this id) also reads the base commit, not the worktree.
-    expect(taskResumeFlowShape({}, { ...task, id: `${t.id}-uncached` })).toEqual({ gateSteps: [{ id: 'g1', stage: 'g1', integrity: true }], review: true, plan: false });
+    expect(taskResumeFlowShape({}, { ...task, id: `${t.id}-uncached` })).toMatchObject({ gateSteps: [{ id: 'g1', stage: 'g1', integrity: true }], review: true, plan: false });
     sh(task.worktreePath!, 'checkout', '--', '.aidev/flows/mine.yaml');
     // No G2 in this flow: REVIEWING is allowed once G1 (with integrity) passed in the last round.
     expect(env.orchestrator.resumeCheck(t.id, 'REVIEWING')).toBeNull();

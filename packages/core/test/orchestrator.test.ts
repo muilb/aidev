@@ -1167,15 +1167,22 @@ describe('Orchestrator — resume from REVIEWING (B-019)', () => {
     expect(resumedRunMaxIterations(done.maxIterations!, resumed)).toBe(3);
   });
 
-  it('B-020: common blockers still apply to IMPLEMENTING; note is validated', async () => {
+  it('B-020: common blockers still apply to IMPLEMENTING (not a failed integrity check, B-116); note is validated', async () => {
     h = createHarness({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } }, gates: { stages: { g1: G1_OK } } });
     const noBaseline = await h.run();
     await expectCode(() => h.orchestrator.resume(noBaseline.id, { from: 'IMPLEMENTING' }), 'no_baseline');
     h.close();
 
-    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateFail('integrity', 'test deleted')]] } } });
+    // B-116 (D-187): a failed integrity check is not a blocker here any more. The implementer gets its findings and G1
+    // checks integrity again; the review still cannot start on that commit.
+    h = resumable({ provider: fakeScenario('pass'), gates: { stages: { g1: [[gateFail('integrity', 'test deleted')], [gatePass('integrity')]] } } });
     const integ = await h.run({ maxIterations: 1 });
-    await expectCode(() => h.orchestrator.resume(integ.id, { from: 'IMPLEMENTING' }), 'integrity_failed');
+    expect(integ).toMatchObject({ state: 'FAILED', endReason: 'max_iterations' });
+    expect(h.orchestrator.resumeCheck(integ.id, 'REVIEWING')).toBe('integrity_failed');
+    expect(h.orchestrator.resumeStep(integ.id)).toBeUndefined(); // `standard` has one writing step
+    const fixed = await resumeAndWait(integ.id, { from: 'IMPLEMENTING' });
+    expect(fixed).toMatchObject({ state: 'PR_CREATED', iteration: 2 });
+    expect((afterResume(integ.id).find((e) => e.type === 'agent_prompt')!.payload as { phase: string; prompt: string })).toMatchObject({ phase: 'implement', prompt: expect.stringContaining('test deleted') });
     h.close();
 
     h = resumable({ provider: { phases: { plan: PLAN, implement: IMPL, review: { error: UNAVAILABLE } } } });

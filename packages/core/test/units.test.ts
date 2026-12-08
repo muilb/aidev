@@ -113,7 +113,7 @@ describe('state machine', () => {
     expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'IMPLEMENTING' }, [], 'IMPLEMENTING')).toBeNull();
     expect(resumeBlocker({ ...base, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING')).toBeNull();
     // a flow with no plan step whose setup failed in PLANNING (flow picked late) may still resume into IMPLEMENTING
-    const noPlanFlow = { gateSteps: [], review: false, plan: false };
+    const noPlanFlow = { gateSteps: [], review: false, plan: false, steps: [] };
     expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => noPlanFlow)).toBeNull();
     expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => ({ ...noPlanFlow, plan: true }))).toBe('no_plan');
     expect(resumeBlocker({ ...base, plan: null, lastActiveState: 'PLANNING' }, [], 'IMPLEMENTING', () => undefined)).toBe('no_plan');
@@ -133,7 +133,8 @@ describe('state machine', () => {
     expect(resumeBlocker({ ...task, gateBaseline: null }, [], 'REVIEWING', flow)).toBe('no_baseline');
     expect(resumeBlocker(task, passed, 'IMPLEMENTING', flow)).toBeNull();
     expect(calls).toBe(0);
-    expect(resumeBlocker(task, failedRun, 'IMPLEMENTING', flow)).toBe('integrity_failed');
+    // B-116 (D-187): a failed integrity run no longer blocks IMPLEMENTING (the flow is still asked: its shape decides).
+    expect(resumeBlocker(task, failedRun, 'IMPLEMENTING', flow)).toBeNull();
     expect(calls).toBe(1);
     resumeBlocker(task, passed, 'REVIEWING', flow);
     expect(calls).toBe(2);
@@ -192,7 +193,14 @@ describe('state machine', () => {
     expect(resumeBlocker(task, [g1('env_error')], 'IMPLEMENTING')).toBeNull();
     expect(resumeBlocker(task, [], 'REVIEWING')).toBe('integrity_unverified');
     expect(resumeBlocker(task, [g1('fail'), g2('pass')], 'REVIEWING')).toBe('integrity_failed');
-    expect(resumeBlocker(task, [g1('fail')], 'IMPLEMENTING')).toBe('integrity_failed');
+    // B-116 (D-187): IMPLEMENTING may follow a failed integrity check: G1 checks it again before any review.
+    expect(resumeBlocker(task, [g1('fail')], 'IMPLEMENTING')).toBeNull();
+    expect(resumeBlocker(task, [g1('fail')])).toBe('integrity_failed');
+    // A flow other than `standard`: only when a gate step after its last writing step runs `integrity` again.
+    const shape = (integrity: boolean) => ({ gateSteps: [{ id: 'checks', stage: 'g1' as const, integrity }], review: true, plan: true, steps: [] });
+    expect(resumeBlocker(task, [g1('fail')], 'IMPLEMENTING', shape(true))).toBeNull();
+    expect(resumeBlocker(task, [g1('fail')], 'IMPLEMENTING', shape(false))).toBe('integrity_failed');
+    expect(resumeBlocker(task, [g1('fail')], 'REVIEWING', shape(true))).toBe('integrity_failed');
     // Reviewing skips G1/G2, so they must have passed entirely, in the current iteration.
     expect(resumeBlocker(task, [g1('pass', 2, 'fail')], 'REVIEWING')).toBe('gates_not_passed');
     expect(resumeBlocker(task, [g1('pass')], 'REVIEWING')).toBe('gates_not_passed');

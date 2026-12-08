@@ -91,7 +91,8 @@ export type OrchestratorEventBody =
   /** A tool call denied by G0; also present as the `agent_event` it came from (D-69). */
   | { type: 'tool_blocked'; taskId: string; role: AgentRole; providerId: string; phase: AgentPhase; iteration: number; name: string; blocked: unknown }
   /** `waitedMs` (B-027): time this attempt queued for the project's gate lock; only present when it had to queue. */
-  | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; results: GateResult[]; waitedMs?: number }
+  /** `step` (B-116): id of the flow step that ran the gates. */
+  | { type: 'gate_results'; taskId: string; stage: GateStage; iteration: number; attempt: number; step?: string; results: GateResult[]; waitedMs?: number }
   /**
    * B-048: the `on: edit` gates run after the implementer wrote `file` (Claude only). Recorded only when at least
    * one gate matched the file. `status` `timeout` = skipped after its time limit. Not a round, never blocks.

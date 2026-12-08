@@ -99,7 +99,15 @@ export type FlowResume =
    * of the last failed round. Stuck detection starts fresh: the first round after a resume is never compared
    * with the one before it.
    */
-  | { at: 'IMPLEMENTING'; stepId?: string; findings: Finding[]; openReviewFindings: Finding[]; note?: string };
+  | {
+      at: 'IMPLEMENTING';
+      stepId?: string;
+      /** B-116: the committed diff at the resume, given when the step is a `repro` step: the files of its turn are counted against it. */
+      diff?: DiffResult;
+      findings: Finding[];
+      openReviewFindings: Finding[];
+      note?: string;
+    };
 
 export interface FlowRunInput {
   flow: FlowDefinition;
@@ -187,6 +195,7 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
   let changeRequest: string | undefined; // next writing step only (D-176)
   let cap = maxIterations;
   let alreadyEntered = false;
+  let resumeDiff: DiffResult | undefined; // B-116: what the diff already had when the run was resumed
   let pc = 0;
 
   if (resume) {
@@ -199,6 +208,7 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
       round = diff;
     } else {
       alreadyEntered = true;
+      resumeDiff = resume.diff;
       findings = resume.findings;
       openReviewFindings = resume.openReviewFindings;
     }
@@ -225,7 +235,7 @@ export async function runFlow(host: FlowHost, input: FlowRunInput): Promise<void
         note = undefined;
         const asked = changeRequest;
         changeRequest = undefined;
-        const before = round?.diff;
+        const before = round?.diff ?? resumeDiff;
         const r = await host.implement(step, {
           plan,
           findings,

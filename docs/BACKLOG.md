@@ -155,6 +155,7 @@ Tổng: **75 item**. Phần để sau nằm ở [mục 7](#7-để-sau).
 | B-114 | Coordinator được biết flow của từng session và được giải thích rằng dãy 6 chặng tiến độ không phải danh sách bước của flow (trước đây nó báo nhầm "session không chạy flow đã chọn") | M10 | S | B-064, B-110 | done |
 | B-115 | Nút "Run again from the start" cho session FAILED / STOPPED: tạo session mới cùng cấu hình trên commit hiện tại, thay chỗ session cũ trong epic (session đang chờ session cũ chuyển sang chờ session mới) | M10 | M | B-058, B-063, B-111 | done |
 | B-116 | Resume from implement sau khi gate cuối trượt integrity (trước đây bị khóa); trong flow có nhiều bước ghi, Resume vào đúng bước mà lần chạy trước sẽ quay lại, không phải bước ghi cuối | M10 | M | B-020, B-052, B-072, B-115 | done |
+| B-117 | Gate `integrity`: mục `scripts` của `package.json` xét theo từng script. Script có từ đầu vẫn được bảo vệ; thêm script mới (`start`, `dev`, `build`…) được phép, trừ hook của script cũ và script npm tự chạy khi install | M10 | S | B-116 | done |
 
 ## 4. Chi tiết từng item
 
@@ -1089,6 +1090,21 @@ Session #80 (flow `test-first`, provider thật) dừng vì hết ngân sách to
 - **Kiểm chứng:** `pnpm test` (web 431, core 926, server 290). Test core: `resumeBlocker` (standard và theo flow shape), `resumeWriteStep` trên flow mẫu `test-first` (có và không có `step`), session `test-first` hỏng ở `checks` vì integrity rồi resume: các lượt sau resume là `build` (builder, prompt có finding của integrity), `docs`, hai reviewer, không có planner và tester; flow `standard`: integrity trượt → resume → PR. Test web: chữ trên hai nút. Test server: `implementingStep` trong view. Trình duyệt, server thử với gate thật và repo git thật: session `test-first` mà lượt `build` sửa `scripts` trong `package.json`, `checks` trượt integrity, session dừng vì ngân sách ở vòng 3; "Resume from review" khóa, "Resume from implement" mở và ghi bước `build`; bấm resume với ngân sách cao hơn → `build`, `docs`, review, tới "Branch ready" ở vòng 5 (`docs/evidence/AJ1-resume-from-implement-after-integrity.png`, `AJ2-resumed-at-step-build.png`).
 - **Chưa kiểm:** chưa chạy với provider thật, chưa chạy trên Windows. Chưa thử trên chính session #80 của người dùng: nó được ghi trước khi có `step`, nên bước resume được suy từ tên gate; flow trong repo `notes` có thể khác flow mẫu.
 - **Giới hạn:** (1) Lượt ghi của session cũ (trước B-113) không có `step`: session dừng giữa một lượt ghi vẫn resume vào bước ghi cuối. (2) Session hỏng trong lúc review mà resume from implement vẫn vào bước ghi cuối, không có findings. (3) Gate trượt mà `on_fail` trỏ về bước `plan` hoặc `fail`: vẫn vào bước ghi cuối. (4) Nếu agent không sửa được phần integrity báo (ví dụ nhiệm vụ thật sự cần đổi `scripts` trong `package.json`), session sẽ lại trượt và kết thúc `stuck`; chưa có cách để người dùng chấp nhận một thay đổi như vậy.
+
+### B-117 — Integrity cho phép thêm script mới vào `package.json` (2026-12-08)
+
+Session #80 sau khi Resume (B-116) chạy hết vòng 5 và hỏng ở review. Reviewer báo MAJOR: nhiệm vụ và plan bước 5 yêu cầu thêm `"start": "node src/main.js"` vào `package.json`, nhưng diff để nguyên `package.json` và thêm một file `server.js` ở gốc để dựa vào hành vi mặc định của `npm start`. Đây là giới hạn (4) của B-116. Quyết định ở D-188.
+
+- **Nguyên nhân:** gate `integrity` so cả mục `scripts` của `package.json` với lúc bắt đầu; thêm một script cũng bị coi là "Protected section(s) scripts … changed". Plan (đã qua G_PLAN) yêu cầu thêm script, integrity cấm, reviewer đòi phải có: ba thành phần của harness mâu thuẫn nhau nên session không thể xong. Agent đi vòng bằng file `server.js`, reviewer bác, mỗi vòng tốn thêm token.
+- **Sửa:** `scriptsViolations` xét từng script.
+  - Script có trong baseline bị sửa hoặc xóa: vẫn trượt (đây là cách làm yếu `npm test` / `npm run lint`).
+  - Script mới: được phép. Ngoại lệ: `pre<x>` / `post<x>` của một script `x` có từ đầu (npm chạy kèm `x`), và các script npm tự chạy khi install / pack (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`, `prepublishOnly`, `prepack`, `postpack`, `dependencies`).
+  - Mục `scripts` không phải object chuỗi: so cả mục như cũ. Các mục khác (`jest`, `vitest`, `eslintConfig`…) và `pyproject.toml` không đổi.
+  - Finding nói rõ script nào và rằng thêm script mới được phép, để agent không phải đi vòng. `INTEGRITY_VERSION` lên `builtin:integrity@4`.
+  - Baseline đã lưu của session cũ dùng được nguyên (nó giữ nguyên văn mục `scripts`), nên #80 Resume lại là áp dụng quy tắc mới.
+- **Kiểm chứng:** `pnpm test` (web 431, core 927, server 290). Test gate thật (`review.test.ts`): thêm `start` / `dev` / `build` / `preview` → pass; sửa hoặc xóa `test`, bỏ cả mục → fail với tên script; `pretest`, `posttest`, `postinstall` → fail, `prestart` khi `start` là script mới → pass; mục không phải object và mục `jest` → như cũ. Server thử với gate thật và repo git thật, flow `test-first`: lượt `build` thêm `"start": "node server.js"`; trước B-117 `checks` trượt integrity (ảnh AJ1), sau B-117 session tới "Branch ready" ở vòng 3 (`docs/evidence/AK1-new-script-passes-integrity.png`).
+- **Chưa kiểm:** chưa chạy với provider thật, chưa chạy trên Windows, chưa thử trên chính #80.
+- **Giới hạn:** (1) Nhiệm vụ cần **sửa** một script có sẵn (ví dụ đổi lệnh `test`) vẫn không làm được trong một session; chưa có cách để người dùng cho phép. (2) Planner và implementer vẫn không được báo trước những gì integrity bảo vệ; chỉ biết khi gate trượt. (3) Một script mới tên `test` trong repo chưa có script `test` được phép; nội dung của nó do reviewer và phép đếm test xét, không phải integrity. (4) Chỉ `package.json`; `pyproject.toml` vẫn so cả bảng.
 
 ## 5. Làm tiếp theo
 

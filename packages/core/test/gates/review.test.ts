@@ -180,9 +180,38 @@ describe('integrity hardening', () => {
     r.write('package.json', JSON.stringify({ name: 'fx', scripts: { test: 'echo ok' }, dependencies: { a: '2.0.0' } }));
     const [res] = await s.run('g1', input(r));
     expect(res!.status).toBe('fail');
-    expect(res!.findings[0]!.message).toBe('Protected section(s) scripts of package.json changed (test/lint configuration).');
+    expect(res!.findings[0]!.message).toBe(
+      'Existing script(s) "test" in package.json were changed. Scripts that existed at the start are protected (test/lint configuration): put them back as they were. Adding a new script is allowed.',
+    );
     r.write('package.json', JSON.stringify({ name: 'fx', scripts: { test: 'vitest run' }, jest: { testMatch: [] } }));
     expect((await s.run('g1', input(r)))[0]!.findings[0]!.message).toContain('jest');
+  });
+
+  it('B-117: package.json scripts are judged entry by entry: a new script is allowed, an existing one and its hooks are not', async () => {
+    const r = repo(BASE);
+    const s = await init(r);
+    const pkg = (scripts: unknown, extra: object = {}) => r.write('package.json', JSON.stringify({ name: 'fx', scripts, dependencies: { a: '1.0.0' }, ...extra }));
+    const messages = async () => (await s.run('g1', input(r)))[0]!.findings.map((f) => f.message);
+    // the task adds how to start and build the app: allowed (also in another order)
+    pkg({ start: 'node src/main.js', test: 'vitest run', dev: 'node --watch src/main.js', build: 'tsc -b', preview: 'vite preview' });
+    expect(await messages()).toEqual([]);
+    // an existing script removed, or the whole section dropped
+    pkg({ start: 'node src/main.js' });
+    expect(await messages()).toEqual([expect.stringMatching(/^Existing script\(s\) "test" in package\.json were removed\./)]);
+    r.write('package.json', JSON.stringify({ name: 'fx' }));
+    expect(await messages()).toEqual([expect.stringMatching(/"test" in package\.json were removed/)]);
+    // hooks of an existing script, and npm's install-time scripts
+    pkg({ test: 'vitest run', pretest: 'rm -rf test', posttest: 'true', postinstall: 'node x.js', prestart: 'true', start: 'node src/main.js' });
+    expect(await messages()).toEqual([
+      'Script "postinstall" was added to package.json: npm runs it on its own during install, so it is protected. Remove it.',
+      'Script "posttest" was added to package.json: npm runs it with the existing script "test", which is protected. Remove it.',
+      'Script "pretest" was added to package.json: npm runs it with the existing script "test", which is protected. Remove it.',
+    ]);
+    // a section that is not an object of strings is compared as a whole; other protected sections are unchanged
+    pkg(['x']);
+    expect(await messages()).toEqual(['Protected section(s) scripts of package.json changed (test/lint configuration).']);
+    pkg({ test: 'vitest run', start: 'node src/main.js' }, { jest: { testMatch: [] } });
+    expect(await messages()).toEqual(['Protected section(s) jest of package.json changed (test/lint configuration).']);
   });
 
   it('pyproject.toml: [tool.pytest*] protected, [project] edits allowed', async () => {

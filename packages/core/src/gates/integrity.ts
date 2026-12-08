@@ -4,7 +4,9 @@
  *    neither in total nor in any baseline test file (a removed/renamed file counts as removed)
  *  - no newly added skip / only / disabled markers in test files
  *  - lint/test config files unchanged; in manifests only the test/lint sections are protected
- *    (package.json `scripts`/`jest`/`vitest`/…, pyproject.toml `[tool.pytest…]`/`[tool.ruff…]`/…)
+ *    (package.json `scripts`/`jest`/`vitest`/…, pyproject.toml `[tool.pytest…]`/`[tool.ruff…]`/…).
+ *    package.json `scripts` (B-117): the scripts of the baseline must stay as they are; a new script may be added
+ *    unless it is a hook npm runs with an existing script or on install (`scriptsViolations`)
  *  - script files referenced by gate commands unchanged
  *  - checksum of `.aidev/**` unchanged
  * All checks are heuristics on file content; nothing is executed.
@@ -17,7 +19,7 @@ import type { GateResult } from './types.js';
 
 export const INTEGRITY_GATE = 'integrity';
 /** Recorded as the scriptHash of the built-in gate; bump when the rules change. */
-export const INTEGRITY_VERSION = 'builtin:integrity@3';
+export const INTEGRITY_VERSION = 'builtin:integrity@4';
 
 // ------------------------------------------------------------------ languages
 
@@ -337,6 +339,49 @@ export function manifestSections(path: string, text: string): Map<string, string
   return sections;
 }
 
+/** Scripts npm runs on its own during install / pack / publish: adding one changes what a gate's `npm install` does. */
+const NPM_LIFECYCLE_SCRIPTS = new Set(['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'prepack', 'postpack', 'dependencies']);
+
+/**
+ * B-117 (D-188): what changed in the `scripts` section of a package.json that the integrity gate does not allow, as
+ * finding messages (empty = allowed). `before` / `after` are the section texts of `manifestSections` (JSON of the
+ * `scripts` value; undefined = no such section).
+ *  - a script of the baseline was changed or removed: that is how `npm test` / `npm run lint` are weakened;
+ *  - an added script is a hook: `pre<x>` / `post<x>` of a baseline script `x` (npm runs it with `x`), or one of npm's
+ *    install-time scripts.
+ * Any other added script (`start`, `dev`, `build`, …) runs only when someone calls it and is allowed. A section that is
+ * not an object of strings is compared as a whole, as before.
+ */
+export function scriptsViolations(path: string, before: string | undefined, after: string | undefined): string[] {
+  if (before === after) return [];
+  const parse = (text: string | undefined): Record<string, string> | undefined => {
+    if (text === undefined) return {};
+    try {
+      const v: unknown = JSON.parse(text);
+      if (!v || typeof v !== 'object' || Array.isArray(v) || Object.values(v).some((x) => typeof x !== 'string')) return undefined;
+      return v as Record<string, string>;
+    } catch {
+      return undefined;
+    }
+  };
+  const old = parse(before);
+  const now = parse(after);
+  if (!old || !now) return [`Protected section(s) scripts of ${path} changed (test/lint configuration).`];
+  const out: string[] = [];
+  const touched = Object.keys(old).filter((k) => old[k] !== now[k]).sort();
+  if (touched.length > 0) {
+    out.push(
+      `Existing script(s) ${touched.map((k) => `"${k}"`).join(', ')} in ${path} were ${touched.every((k) => !(k in now)) ? 'removed' : 'changed'}. Scripts that existed at the start are protected (test/lint configuration): put them back as they were. Adding a new script is allowed.`,
+    );
+  }
+  for (const name of Object.keys(now).filter((k) => !(k in old)).sort()) {
+    const hooked = /^(?:pre|post)(.+)$/.exec(name)?.[1];
+    if (NPM_LIFECYCLE_SCRIPTS.has(name)) out.push(`Script "${name}" was added to ${path}: npm runs it on its own during install, so it is protected. Remove it.`);
+    else if (hooked !== undefined && hooked in old) out.push(`Script "${name}" was added to ${path}: npm runs it with the existing script "${hooked}", which is protected. Remove it.`);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ baseline + check
 
 interface TestFileStats {
@@ -475,7 +520,10 @@ export async function runIntegrityGate(cwd: string, baseline: IntegrityBaseline,
     const now = manifests.get(path);
     if (now?.hash === base.hash) continue;
     const keys = new Set([...base.sections.keys(), ...(now?.sections.keys() ?? [])]);
-    const changed = [...keys].filter((k) => base.sections.get(k) !== now?.sections.get(k)).sort();
+    // B-117: `scripts` of a package.json that still exists is judged entry by entry (new scripts are allowed).
+    const byEntry = now !== undefined && path.endsWith('package.json');
+    if (byEntry) for (const m of scriptsViolations(path, base.sections.get('scripts'), now.sections.get('scripts'))) findings.push(finding(path, m));
+    const changed = [...keys].filter((k) => !(byEntry && k === 'scripts') && base.sections.get(k) !== now?.sections.get(k)).sort();
     if (changed.length === 0) continue;
     findings.push(
       finding(path, now
